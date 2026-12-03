@@ -1,0 +1,30 @@
+#!/bin/zsh
+set -e
+cd "${0:A:h}"
+
+if [[ ! -x ".venv/bin/python" ]]; then
+  print "The project virtual environment is missing. Create it and install requirements first."
+  read "?Press Return to close..."
+  exit 1
+fi
+
+if ! .venv/bin/python -c 'import PyInstaller' >/dev/null 2>&1; then
+  .venv/bin/python -m pip install -r requirements.txt
+fi
+
+.venv/bin/python assets/make_app_icon.py
+.venv/bin/python -m PyInstaller \
+  --clean \
+  --noconfirm \
+  --windowed \
+  --name "Roblox Task Assistant" \
+  --osx-bundle-identifier "com.robloxtaskassistant.rta" \
+  --icon "assets/RobloxTaskAssistant.icns" \
+  --add-data "vision_ocr.swift:." \
+  --hidden-import AppKit \
+  --hidden-import Quartz \
+  roblox_task_assistant_qt.py
+.venv/bin/python assets/finalize_macos_app.py
+
+print "Built: dist/Roblox Task Assistant.app"
+read "?Press Return to close..."

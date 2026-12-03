@@ -5,9 +5,15 @@ from __future__ import annotations
 import os
 import random
 import html
+import base64
+import json
 import queue
+import re
+import subprocess
 import sys
+import threading
 import time
+import urllib.request
 from pathlib import Path
 
 import pyautogui
@@ -25,9 +31,9 @@ except ImportError:
     NSEventModifierFlagShift = 0
 from PySide6.QtCore import (
     Qt, QEvent, QTimer, QPropertyAnimation, QParallelAnimationGroup, QEasingCurve, Property,
-    QSettings, Signal,
+    QSettings, Signal, QObject, QUrl,
 )
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication, QAbstractSpinBox, QBoxLayout, QCheckBox, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QLayout,
     QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QScrollArea,
@@ -37,6 +43,64 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import QRectF
 
 from roblox_task_assistant import APP_NAME, APP_VERSION, TaskAssistant
+
+GITHUB_REPOSITORY = "jurritskyy/Roblox-Task-Assistant"
+GITHUB_REPOSITORY_URL = f"https://github.com/{GITHUB_REPOSITORY}"
+
+
+def latest_repository_version():
+    """Read the private repository version using the user's Git Keychain login."""
+    environment = os.environ.copy()
+    environment.update({
+        "GIT_TERMINAL_PROMPT": "0",
+        "GCM_INTERACTIVE": "never",
+        "GIT_ASKPASS": "/usr/bin/false",
+    })
+    try:
+        credential_result = subprocess.run(
+            ["git", "credential", "fill"],
+            input="protocol=https\nhost=github.com\n\n",
+            capture_output=True, text=True, timeout=3.0, env=environment,
+        )
+        credentials = dict(
+            line.split("=", 1) for line in credential_result.stdout.splitlines()
+            if "=" in line
+        )
+        token = credentials.get("password", "")
+        if credential_result.returncode or not token:
+            return ""
+
+        request = urllib.request.Request(
+            f"https://api.github.com/repos/{GITHUB_REPOSITORY}/contents/roblox_task_assistant.py?ref=main",
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {token}",
+                "User-Agent": "Roblox-Task-Assistant-Update-Check",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=4.0) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        source = base64.b64decode(payload["content"]).decode("utf-8", errors="replace")
+        match = re.search(
+            r"(?m)^APP_VERSION\s*=\s*['\"](\d+(?:\.\d+){1,3})['\"]", source
+        )
+        if not match:
+            return ""
+        remote_version = tuple(int(part) for part in match.group(1).split("."))
+        local_version = tuple(int(part) for part in APP_VERSION.split("."))
+        width = max(len(remote_version), len(local_version))
+        if remote_version + (0,) * (width - len(remote_version)) > local_version + (0,) * (width - len(local_version)):
+            return match.group(1)
+    except Exception:
+        # A missing Keychain credential or offline connection should never
+        # prevent the main app from opening.
+        return ""
+    return ""
+
+
+class UpdateCheckSignals(QObject):
+    finished = Signal(str)
 
 
 class ModernSpinBox(QSpinBox):
@@ -424,6 +488,7 @@ class BootSplash(QWidget):
         self._started = time.monotonic()
         self._progress = 0.0
         self._dots = 0
+        self._status_text = "Checking for updates"
         self._ready_to_close = False
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._advance)
@@ -442,6 +507,10 @@ class BootSplash(QWidget):
     def set_ready(self):
         self._ready_to_close = True
         self._progress = 1.0
+        self.update()
+
+    def set_status(self, text):
+        self._status_text = text
         self.update()
 
     def paintEvent(self, event):
@@ -474,7 +543,7 @@ class BootSplash(QWidget):
         painter.setFont(QFont("Arial", 11))
         painter.drawText(
             QRectF(30, 118, 390, 26), Qt.AlignmentFlag.AlignVCenter,
-            "Starting" + "." * self._dots,
+            self._status_text + "." * self._dots,
         )
 
         track = QRectF(30, 170, self.width() - 60, 8)
@@ -539,6 +608,20 @@ class TaskAssistantWindow(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._drain_events)
         self.timer.start(140)
+
+    def show_update_notice(self, version):
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Update available")
+        dialog.setIcon(QMessageBox.Icon.Information)
+        dialog.setText(f"Roblox Task Assistant v{version} is available on GitHub.")
+        dialog.setInformativeText(
+            "Open the repository to review the update. The app will not replace files automatically."
+        )
+        open_button = dialog.addButton("Open repository", QMessageBox.ButtonRole.AcceptRole)
+        dialog.addButton("Later", QMessageBox.ButtonRole.RejectRole)
+        dialog.exec()
+        if dialog.clickedButton() is open_button:
+            QDesktopServices.openUrl(QUrl(GITHUB_REPOSITORY_URL))
 
     def _build_ui(self):
         root = StarBackdrop()
@@ -1862,6 +1945,21 @@ def main():
     splash = BootSplash()
     splash.show()
     splash.raise_()
+    update_signals = UpdateCheckSignals()
+    startup_state = {"window": None, "update_version": ""}
+
+    def update_check_finished(version):
+        splash.set_status("Starting")
+        startup_state["update_version"] = version
+        window = startup_state["window"]
+        if version and window and window.isVisible():
+            QTimer.singleShot(250, lambda: window.show_update_notice(version))
+
+    update_signals.finished.connect(update_check_finished)
+    threading.Thread(
+        target=lambda: update_signals.finished.emit(latest_repository_version()),
+        name="RTA-update-check", daemon=True,
+    ).start()
 
     def initialize_main_window():
         try:
@@ -1877,12 +1975,16 @@ def main():
             return
 
         window = TaskAssistantWindow()
+        startup_state["window"] = window
 
         def finish_startup():
             splash._timer.stop()
             splash.set_ready()
             window.show()
             splash.close()
+            if startup_state["update_version"]:
+                version = startup_state["update_version"]
+                QTimer.singleShot(250, lambda: window.show_update_notice(version))
 
         remaining = max(0, 900 - int((time.monotonic() - splash._started) * 1000))
         QTimer.singleShot(remaining, finish_startup)

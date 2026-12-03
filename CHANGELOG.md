@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.59 — Check private GitHub updates and package macOS app
+
+- Check the private repository version during startup through the macOS Git Keychain credential helper and show a link when a newer version is available.
+- Add a PyInstaller build script for a Finder-launchable macOS app bundle.
+
 ## 0.4.58 — Use the RTA splash logo
 
 - Replace the single-letter launch mark with an RTA badge.

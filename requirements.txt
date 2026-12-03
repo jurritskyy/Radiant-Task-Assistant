@@ -5,3 +5,4 @@ pytesseract
 Pillow
 PySide6-Essentials>=6.8
 pyobjc-framework-Cocoa
+PyInstaller>=6.22

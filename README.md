@@ -38,6 +38,10 @@ source .venv/bin/activate
 python3 roblox_task_assistant_qt.py
 ```
 
+## Build a macOS app
+
+Run `build_macos_app.command` to create `dist/Roblox Task Assistant.app`, which can be launched from Finder. The app still needs Tesseract installed (`brew install tesseract`) and Screen Recording, Accessibility, and optional Input Monitoring permissions. The private-repository update check uses the GitHub credential saved in macOS Keychain by Git; it never stores a token in the app bundle. Update notices link to the repository and do not replace files automatically.
+
 ## Use
 
 1. Open Roblox and bring the task dialogue or action prompt into view.

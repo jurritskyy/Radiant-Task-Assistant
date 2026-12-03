@@ -36,7 +36,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Roblox Task Assistant"
-APP_VERSION = "0.4.58"
+APP_VERSION = "0.4.59"
 
 # Performance: one coordinate-aware Vision fast pass per scan; Tesseract handles focused fallbacks.
 SCAN_INTERVAL = 0.25
