@@ -1,0 +1,2251 @@
+#!/usr/bin/env python3
+"""
+Roblox Task Assistant for macOS
+Experimental screen-based automation. Keep Roblox in the foreground.
+Unknown tasks are never acted on. Walking tasks are dismissed only through a clear decline response.
+"""
+
+from __future__ import annotations
+
+import difflib
+import json
+import os
+import random
+import re
+import subprocess
+import shutil
+import sys
+import struct
+import tempfile
+import select
+import threading
+import time
+import queue
+from dataclasses import dataclass
+from typing import Optional
+
+import cv2
+import numpy as np
+import pyautogui
+import pytesseract
+from PIL import Image, ImageDraw, ImageTk
+from pytesseract import Output
+from AppKit import NSWorkspace
+
+import tkinter as tk
+from tkinter import ttk, messagebox
+
+APP_NAME = "Roblox Task Assistant"
+APP_VERSION = "0.4.58"
+
+# Performance: one coordinate-aware Vision fast pass per scan; Tesseract handles focused fallbacks.
+SCAN_INTERVAL = 0.25
+TASK_SCAN_INTERVAL = 0.35
+TASK_STEP_ROI = (0.30, 0.10, 0.70, 0.23)
+STABLE_FRAMES = 2
+ACTION_COOLDOWN = 1.0
+TASK_FOLLOWUP_DELAY = 0.20
+E_HOLD_MIN_SECONDS = 3.0
+E_HOLD_MAX_SECONDS = 5.0
+E_PROMPT_POLL_SECONDS = 0.24
+E_PROMPT_OCR_TIMEOUT = 1.25
+E_RETRY_DELAY_SECONDS = 1.25
+E_MAX_ATTEMPTS = 3
+OCR_TIMEOUT_SECONDS = 2.2
+LOG_THROTTLE_SECONDS = 3.0
+
+# Restrict OCR to the central game area. This excludes the macOS menu bar,
+# most screen-edge HUD elements, and the bottom inventory strip.
+ROI_LEFT, ROI_TOP, ROI_RIGHT, ROI_BOTTOM = 0.12, 0.13, 0.88, 0.88
+PROMPT_ROI = (0.25, 0.25, 0.75, 0.75)
+RESPONSE_ROI = (0.08, 0.32, 0.92, 0.94)
+RESPONSE_FALLBACK_ROIS = ((0.40, 0.30, 0.995, 0.90), (0.40, 0.43, 0.995, 0.92))
+DIALOGUE_FALLBACK_ROI = (0.02, 0.04, 0.99, 0.96)
+MAX_OCR_WIDTH = 1450
+
+KNOWN_POSITIVE = {
+    "sure thing", "on it", "will do", "no problem", "i'll do it", "ill do it",
+    "sounds good", "got it", "absolutely", "of course", "oni", "onit", "restart the pc", "i'll restart the pc",
+    "ill restart the pc", "i will restart the pc", "i'll get right to it",
+    "ill get right to it", "i will get right to it", "i'll handle that",
+}
+NEGATIVE_MARKERS = (
+    "not sure", "no thanks", "maybe later", "rather not", "can't", "cannot",
+    "dont want", "don't want", "on break", "later", "isnt that a job",
+    "isn't that a job", "keep the copy", "delete the report", "not my job",
+    "delete", "system32", "format", "wipe",
+)
+POSITIVE_STARTS = (
+    "sure", "yes", "yep", "yeah", "okay", "ok ", "alright", "no problem",
+    "will do", "on it", "sounds good", "got it", "absolutely", "of course",
+    "happy to", "certainly", "i can do that", "lets do it", "let's do it",
+    "i'll get right to it", "ill get right to it", "i will get right to it",
+    "i'll handle that", "i'll take care of it", "i'll look into it",
+    "i'll restart", "ill restart", "i will restart", "restart the pc", "i'll check", "ill check",
+    "i will check", "i'll run", "ill run", "i will run", "i'll open", "ill open",
+    "i will open", "i'll send", "ill send", "i will send", "i'll review",
+    "ill review", "i will review", "i'll respond", "ill respond", "i will respond",
+    "i am on it", "im on it",
+)
+REFUSAL_MARKERS = (
+    "maybe later", "nah", "no thanks", "not now", "on break", "keep the copy",
+    "delete the report", "job for the new hires", "not sure", "rather not",
+    "cant do", "can't do", "cannot do", "dont want", "don't want",
+    "i wont", "i won't", "later",
+)
+WALKING_DISMISSAL_CHOICES = (
+    "maybe later",
+    "nah",
+    "im on break",
+    "im a little busy at the moment",
+    "isnt that a job for the new hires",
+    "ill keep the copy",
+    "its probably fine",
+    "ill just email the pdf",
+    "ill email the pdf",
+    "ill send the pdf",
+    "ill delete the report",
+)
+ACTION_WORDS = {
+    "open", "run", "check", "view", "access", "interact", "start", "restart",
+    "submit", "send", "inspect", "review", "complete", "read", "repair",
+    "fix", "update", "print", "use", "collect", "answer", "continue",
+    # Common Tesseract transposition when it reads the "Answer Call" prompt.
+    "anwser",
+    "pay", "buy", "purchase", "select", "install", "verify", "confirm",
+    "respond", "reply", "enter", "talk", "speak", "call", "grab", "pick",
+    "place", "deliver", "upload", "download", "sign", "approve", "accept",
+}
+DIALOGUE_MARKERS = ("email from", "message from", "request from", "notification from")
+
+PROMPT_ACTION_VERBS = {
+    "open", "answer", "anwser", "call", "respond", "run", "check", "view",
+    "access", "interact", "start", "restart", "submit", "send", "inspect",
+    "review", "complete", "read", "repair", "fix", "use", "continue",
+    "pay", "purchase", "select", "install", "verify", "confirm", "reply",
+    "enter", "talk", "speak", "upload", "download", "sign", "approve", "accept",
+    "resend",
+}
+PROMPT_FILLER_WORDS = {"a", "an", "the", "to", "your", "my", "this", "that", "at", "for", "with"}
+
+
+@dataclass
+class OCRWord:
+    text: str
+    x: int
+    y: int
+    w: int
+    h: int
+    conf: float
+
+    @property
+    def right(self): return self.x + self.w
+    @property
+    def bottom(self): return self.y + self.h
+    @property
+    def cx(self): return self.x + self.w / 2
+    @property
+    def cy(self): return self.y + self.h / 2
+
+
+@dataclass
+class OCRLine:
+    text: str
+    words: list[OCRWord]
+    x: int
+    y: int
+    w: int
+    h: int
+    confidence: float
+
+    @property
+    def cx(self): return self.x + self.w // 2
+    @property
+    def cy(self): return self.y + self.h // 2
+    @property
+    def bottom(self): return self.y + self.h
+
+
+@dataclass
+class OCRSnapshot:
+    text: str
+    words: list[OCRWord]
+    image: np.ndarray
+    roi: tuple[int, int, int, int]
+
+
+class ModernScrollbar(tk.Canvas):
+    """Slim, rounded vertical scrollbar for Tk text and canvas widgets."""
+
+    def __init__(self, master, command, background="#20162D"):
+        super().__init__(
+            master, width=12, background=background,
+            highlightthickness=0, bd=0, takefocus=False,
+        )
+        self.command = command
+        self.first = 0.0
+        self.last = 1.0
+        self.thumb_start = 0.0
+        self.thumb_end = 0.0
+        self.drag_offset = None
+        self.hovered = False
+        self.bind("<Configure>", self.redraw)
+        self.bind("<Button-1>", self.begin_drag)
+        self.bind("<B1-Motion>", self.drag)
+        self.bind("<ButtonRelease-1>", self.end_drag)
+        self.bind("<Enter>", self.on_enter)
+        self.bind("<Leave>", self.on_leave)
+        self.bind("<MouseWheel>", self.on_mousewheel)
+
+    def set(self, first, last):
+        self.first, self.last = float(first), float(last)
+        self.redraw()
+
+    def redraw(self, _event=None):
+        self.delete("all")
+        height = max(1, self.winfo_height())
+        center = max(1, self.winfo_width() // 2)
+        top, bottom = 6, max(7, height - 6)
+        self.create_line(
+            center, top, center, bottom, fill="#30243E", width=4,
+            capstyle="round",
+        )
+        if self.last - self.first >= 0.999:
+            return
+        track_length = max(1, bottom - top)
+        thumb_length = max(24, round((self.last - self.first) * track_length))
+        thumb_length = min(track_length, thumb_length)
+        start = top + round(self.first * track_length)
+        start = min(max(top, start), bottom - thumb_length)
+        end = start + thumb_length
+        self.thumb_start, self.thumb_end = start, end
+        self.create_line(
+            center, start, center, end,
+            fill="#8B5CF6" if self.hovered or self.drag_offset is not None else "#654887",
+            width=8, capstyle="round",
+        )
+
+    def begin_drag(self, event):
+        if self.last - self.first >= 0.999:
+            return
+        if self.thumb_start <= event.y <= self.thumb_end:
+            self.drag_offset = event.y - self.thumb_start
+        elif event.y < self.thumb_start:
+            self.command("scroll", -1, "pages")
+        else:
+            self.command("scroll", 1, "pages")
+
+    def drag(self, event):
+        if self.drag_offset is None:
+            return
+        top, bottom = 6, max(7, self.winfo_height() - 6)
+        travel = max(1, bottom - top - (self.thumb_end - self.thumb_start))
+        fraction = (event.y - self.drag_offset - top) / travel
+        self.command("moveto", f"{min(1.0, max(0.0, fraction)):.4f}")
+
+    def end_drag(self, _event=None):
+        self.drag_offset = None
+        self.redraw()
+
+    def on_enter(self, _event=None):
+        self.hovered = True
+        self.redraw()
+
+    def on_leave(self, _event=None):
+        self.hovered = False
+        if self.drag_offset is None:
+            self.redraw()
+
+    def on_mousewheel(self, event):
+        if event.delta:
+            self.command("scroll", -1 if event.delta > 0 else 1, "units")
+
+
+def norm(value: str) -> str:
+    value = value.lower().replace("’", "'").replace("–", "-").replace("—", "-")
+    value = re.sub(r"\bi'ii\b", "i'll", value)
+    value = value.replace("|", " ")
+    value = re.sub(r"[^a-z0-9+'% ]+", " ", value)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def capture_screen() -> np.ndarray:
+    shot = pyautogui.screenshot()
+    return cv2.cvtColor(np.array(shot), cv2.COLOR_RGB2BGR)
+
+
+def read_screen(
+    image: np.ndarray, roi=None, timeout=OCR_TIMEOUT_SECONDS, psm=11,
+    max_width=MAX_OCR_WIDTH, min_confidence=18,
+) -> OCRSnapshot:
+    height, width = image.shape[:2]
+    left, top, right, bottom = roi or (ROI_LEFT, ROI_TOP, ROI_RIGHT, ROI_BOTTOM)
+    x0, y0 = int(width * left), int(height * top)
+    x1, y1 = int(width * right), int(height * bottom)
+    crop = image[y0:y1, x0:x1]
+    if crop.size == 0:
+        return OCRSnapshot("", [], image, (x0, y0, x1, y1))
+
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    # Downscale very large Retina captures before OCR; map OCR coordinates
+    # back to the original screenshot afterwards.
+    scale = min(1.0, max_width / max(1, gray.shape[1]))
+    if scale < 1.0:
+        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+    gray = cv2.GaussianBlur(gray, (3, 3), 0)
+
+    data = pytesseract.image_to_data(
+        Image.fromarray(gray), output_type=Output.DICT,
+        config=f"--oem 3 --psm {psm}", timeout=timeout
+    )
+    words: list[OCRWord] = []
+    inv = 1.0 / scale
+    for i, raw in enumerate(data.get("text", [])):
+        token = raw.strip()
+        try:
+            conf = float(data["conf"][i])
+        except (ValueError, TypeError, KeyError):
+            conf = -1
+        if not token or conf < min_confidence:
+            continue
+        x = x0 + round(int(data["left"][i]) * inv)
+        y = y0 + round(int(data["top"][i]) * inv)
+        w = max(1, round(int(data["width"][i]) * inv))
+        h = max(1, round(int(data["height"][i]) * inv))
+        words.append(OCRWord(token, x, y, w, h, conf))
+    lines = group_words_into_lines(words, min_confidence=max(8, min_confidence))
+    return OCRSnapshot("\n".join(line.text for line in lines), words, image, (x0, y0, x1, y1))
+
+
+class VisionOCR:
+    """Use macOS Vision fast text recognition, falling back cleanly if unavailable."""
+
+    def __init__(self):
+        self.process = None
+        self.ready = False
+        self.error = ""
+        self.lock = threading.Lock()
+        threading.Thread(target=self._prepare, name="vision-ocr-setup", daemon=True).start()
+
+    def _prepare(self):
+        source = os.path.join(os.path.dirname(__file__), "vision_ocr.swift")
+        binary = os.path.join(tempfile.gettempdir(), f"roblox_task_assistant_vision_{os.getuid()}")
+        try:
+            if not os.path.isfile(source) or not shutil.which("swiftc"):
+                raise RuntimeError("Swift/Vision helper unavailable")
+            if not os.path.isfile(binary) or os.path.getmtime(source) > os.path.getmtime(binary):
+                build = binary + ".building"
+                subprocess.run(
+                    ["swiftc", "-O", "-framework", "AppKit", "-framework", "Vision", source, "-o", build],
+                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60,
+                )
+                os.replace(build, binary)
+            self.process = subprocess.Popen(
+                [binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, bufsize=0,
+            )
+            self.ready = True
+        except Exception as exc:
+            self.error = str(exc)
+            self.ready = False
+
+    def read(self, image: np.ndarray, roi=None) -> OCRSnapshot:
+        if not self.ready or self.process is None:
+            raise RuntimeError(self.error or "Vision OCR is not ready")
+        height, width = image.shape[:2]
+        # Default to the same HUD-free area used by Vision before AFK crops
+        # were added. Explicit AFK ROIs are normalized to the full screenshot.
+        crop_roi = roi or (0.01, 0.16, 0.99, 0.98)
+        left, top, right, bottom = crop_roi
+        x0, y0 = max(0, int(width * left)), max(0, int(height * top))
+        x1, y1 = min(width, int(width * right)), min(height, int(height * bottom))
+        crop = image[y0:y1, x0:x1]
+        if crop.size == 0:
+            return OCRSnapshot("", [], image, (x0, y0, x1, y1))
+        ok, encoded = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, 94])
+        if not ok:
+            raise RuntimeError("Could not encode screenshot for Vision OCR")
+        payload = encoded.tobytes()
+        with self.lock:
+            process = self.process
+            if process is None or process.poll() is not None:
+                self.ready = False
+                raise RuntimeError("Vision OCR helper stopped")
+            try:
+                process.stdin.write(struct.pack(">I", len(payload)))
+                process.stdin.write(payload)
+                process.stdin.flush()
+                ready, _, _ = select.select([process.stdout], [], [], 1.5)
+                if not ready:
+                    raise RuntimeError("Vision OCR timed out")
+                result = json.loads(process.stdout.readline().decode("utf-8"))
+            except Exception as exc:
+                self.ready = False
+                raise RuntimeError(f"Vision OCR failed: {exc}") from exc
+        crop_height, crop_width = crop.shape[:2]
+        words = []
+        rows = result.get("rows", [])
+        for row in rows:
+            text = str(row.get("text", "")).strip()
+            if not text:
+                continue
+            # Vision coordinates are relative to the supplied crop; map them
+            # back to the original screenshot for response clicks and caching.
+            x = x0 + round(float(row.get("x", 0)) * crop_width)
+            y = y0 + round(float(row.get("y", 0)) * crop_height)
+            w = max(1, round(float(row.get("w", 0)) * crop_width))
+            h = max(1, round(float(row.get("h", 0)) * crop_height))
+            confidence = max(15.0, float(row.get("confidence", 0.5)) * 100)
+            words.append(OCRWord(text, x, y, w, h, confidence))
+        lines = group_words_into_lines(words)
+        return OCRSnapshot("\n".join(line.text for line in lines), words, image, (x0, y0, x1, y1))
+
+
+def group_words_into_lines(words: list[OCRWord], min_confidence=15) -> list[OCRLine]:
+    usable = [w for w in words if norm(w.text) and w.conf >= min_confidence]
+    usable.sort(key=lambda w: (w.cy, w.x))
+    groups: list[list[OCRWord]] = []
+    for word in usable:
+        for group in groups:
+            cy = sum(w.cy for w in group) / len(group)
+            typical_h = max(10, sum(w.h for w in group) / len(group))
+            if abs(word.cy - cy) <= max(9, typical_h * 0.72):
+                group.append(word)
+                break
+        else:
+            groups.append([word])
+    result = []
+    for group in groups:
+        group.sort(key=lambda w: w.x)
+        x0, y0 = min(w.x for w in group), min(w.y for w in group)
+        x1, y1 = max(w.right for w in group), max(w.bottom for w in group)
+        result.append(OCRLine(
+            " ".join(w.text for w in group), group, x0, y0, x1-x0, y1-y0,
+            sum(w.conf for w in group) / len(group)
+        ))
+    return sorted(result, key=lambda line: (line.y, line.x))
+
+
+def fuzzy_phrase(text: str, phrase: str, threshold: float = 0.86) -> bool:
+    a, b = norm(text).split(), norm(phrase).split()
+    if not a or not b:
+        return False
+    joined = " ".join(a)
+    if " ".join(b) in joined:
+        return True
+    target = " ".join(b)
+    for n in range(max(1, len(b)-1), min(len(a), len(b)+1)+1):
+        for i in range(len(a)-n+1):
+            if difflib.SequenceMatcher(None, " ".join(a[i:i+n]), target).ratio() >= threshold:
+                return True
+    return False
+
+
+def has_word(text: str, targets: set[str]) -> bool:
+    tokens = set(norm(text).split())
+    if tokens & targets:
+        return True
+    return any(
+        len(token) >= 4 and len(target) >= 4 and
+        difflib.SequenceMatcher(None, token, target).ratio() >= 0.88
+        for token in tokens for target in targets
+    )
+
+
+def classify_task(text: str) -> str:
+    """Return copy, walking, desk, or unknown from task meaning."""
+    t = norm(text)
+    if not t:
+        return "unknown"
+
+    # Classify print, shred, server, and infrastructure-check requests as walking
+    # tasks before other categories so they cannot be accepted as desk work.
+    if re.search(r"\b(?:print(?:s|ed|ing)?|shred(?:s|ded|ding)?)\b", t):
+        return "walking"
+    if re.search(r"\bservers?\b", t):
+        return "walking"
+    if re.search(r"\b(?:battery|ups)\b", t):
+        return "walking"
+    if (
+        re.search(r"\b(?:make|create)\s+(?:some\s+)?copies?\b|\bphotocop\w*\b", t)
+        or (has_word(t, {"make", "create"}) and has_word(t, {"copy", "copies", "copied"}))
+    ):
+        return "walking"
+
+    # Copy is a desk-task subtype; it has a special response and never gets E.
+    if (
+        ("highlighted" in t and has_word(t, {"copy", "copies", "copied", "shortcut"}))
+        or "how do i copy it" in t
+        or "copy the highlighted" in t
+        or ("error code" in t and has_word(t, {"copy", "copies", "shortcut"}))
+    ):
+        return "copy"
+
+    # Explicit exception: merchant onboarding is completed at the desk.
+    if "merchant" in t and (
+        "onboarding" in t or "business documents" in t or
+        ("application" in t and ("upload" in t or "documents" in t))
+    ):
+        return "desk"
+
+    # Physical errands and infrastructure checks are handled only by choosing
+    # an explicit dismissal response; they never trigger an E action.
+    if fuzzy_phrase(t, "power flicker", 0.84):
+        return "walking"
+    if any(p in t for p in (
+        "drop it off", "drop off", "bring it back", "bring the report",
+        "take it back", "take the report", "return the report", "return it to",
+        "deliver the report", "paper copy", "print a copy",
+    )):
+        return "walking"
+    if "report" in t and has_word(t, {"bring", "take", "drop", "return", "deliver"}):
+        return "walking"
+
+    # Desk tasks: PC restart, payment checks, chargebacks, checkout tests,
+    # and other confirmed desk-based actions.
+    if has_word(t, {"restart", "reboot"}) and has_word(t, {"pc", "computer", "desktop", "workstation"}):
+        return "desk"
+    if any(fuzzy_phrase(t, p, 0.84) for p in (
+        "restart this pc", "restart the pc", "restart your pc",
+        "updates are installed", "it applied a fix",
+    )):
+        return "desk"
+    if "payment" in t and (
+        has_word(t, {"duplicate", "flagged"})
+        or "same amount" in t
+        or fuzzy_phrase(t, "same amount", 0.78)
+    ):
+        return "desk"
+    if has_word(t, {"chargeback", "chargebacks", "dispute", "disputes"}) or fuzzy_phrase(t, "disputes team", 0.76):
+        return "desk"
+    if "checkout" in t and has_word(t, {"build", "test", "payment", "confirmation"}):
+        return "desk"
+    if "test payment" in t or "confirmation screen" in t:
+        return "desk"
+    # Receipt resends are completed from the desk email interface.
+    if "receipt" in t and has_word(t, {"resend", "resending"}):
+        return "desk"
+    # The task-step HUD remains visible after the email dialogue is accepted.
+    # These are later stages of the same desk task and still need labelled E.
+    if "respond to the it ticket" in t or (
+        "task step" in t and "respond to the it" in t
+    ):
+        return "desk"
+    if ("current task step" in t or "task step" in t) and any(phrase in t for phrase in (
+        "open email", "run a checkout test",
+    )):
+        return "desk"
+    if "send them a reminder" in t and "onboarding" in t:
+        return "desk"
+    return "unknown"
+
+
+def is_positive(text: str) -> bool:
+    t = norm(text)
+    if not t or any(marker in t for marker in NEGATIVE_MARKERS):
+        return False
+    # OCR occasionally attaches a stray tiny glyph to the beginning of a button
+    # label (e.g. "A Sure thing"). Ignore only isolated one-character noise.
+    variants = [t]
+    tokens = t.split()
+    if tokens and re.fullmatch(r"[il1]{2,4}", tokens[0]):
+        variants.append("i'll " + " ".join(tokens[1:]))
+    while tokens and tokens[0] in {"a", "i", "l", "1"}:
+        tokens = tokens[1:]
+        if tokens:
+            variants.append(" ".join(tokens))
+    for candidate in variants:
+        if candidate in KNOWN_POSITIVE:
+            return True
+        if any(candidate == start.strip() or candidate.startswith(start) for start in POSITIVE_STARTS):
+            return len(candidate.split()) <= 12
+        # Recover common one-character OCR slips in short affirmative buttons
+        # (for example, Tesseract reading “Will do” as “Will eo”). Keep the
+        # comparison short and close to a known safe reply.
+        parts = candidate.split()
+        if 1 <= len(parts) <= 4:
+            for known in KNOWN_POSITIVE:
+                known_parts = known.split()
+                if len(parts) == len(known_parts) and difflib.SequenceMatcher(None, candidate, known).ratio() >= 0.84:
+                    return True
+    return False
+
+
+def is_refusal(text: str) -> bool:
+    t = norm(text)
+    return bool(t) and (
+        t in {norm(v) for v in (
+            "maybe later", "nah", "i'm on break", "i'll keep the copy",
+            "isn't that a job for the new hires", "i'll delete the report"
+        )}
+        or any(marker in t for marker in REFUSAL_MARKERS)
+    )
+
+
+def is_walking_dismissal(text: str) -> bool:
+    """Recognize only screenshot-confirmed replies that avoid a walking errand."""
+    candidate = norm(text).replace("'", "")
+    if not candidate or len(candidate.split()) > 10:
+        return False
+    for choice in WALKING_DISMISSAL_CHOICES:
+        normalized_choice = choice.replace("'", "")
+        if candidate == normalized_choice:
+            return True
+        # OCR can omit a short word or confuse a character. Keep fuzzy matching
+        # restricted to the known dismissal phrases, never general refusals.
+        if difflib.SequenceMatcher(None, candidate, normalized_choice).ratio() >= 0.88:
+            return True
+    return False
+
+
+def line_candidates(snapshot: OCRSnapshot, min_confidence=15) -> list[OCRLine]:
+    _, y0, _, y1 = snapshot.roi
+    cutoff = y0 + int((y1-y0) * 0.34)
+    return [line for line in group_words_into_lines(snapshot.words, min_confidence) if line.cy >= cutoff]
+
+
+def find_response(snapshot: OCRSnapshot, category: str) -> Optional[tuple[int, int, str]]:
+    matches = []
+    for line in line_candidates(snapshot):
+        t = norm(line.text)
+        if len(t) > 100:
+            continue
+        if category == "desk" and is_positive(t):
+            matches.append((line.cy + line.confidence * 0.1, line))
+        elif category == "walking" and is_walking_dismissal(t):
+            # Keep the first decline in screen order. This favors the explicit
+            # email-PDF alternative over a later fallback such as keeping it.
+            return (line.cx, line.cy, line.text)
+    if not matches:
+        return None
+    line = max(matches, key=lambda item: item[0])[1]
+    return (line.cx, line.cy, line.text)
+
+
+def find_copy_response(snapshot: OCRSnapshot) -> Optional[tuple[int, int, str]]:
+    for line in line_candidates(snapshot, min_confidence=8):
+        compact = re.sub(r"[^a-z0-9]", "", norm(line.text))
+        compact = compact.replace("ctri", "ctrl").replace("ctr1", "ctrl")
+        if "ctrlc" in compact or "controlc" in compact:
+            return (line.cx, line.cy, "Ctrl+C")
+    return None
+
+
+def valid_prompt_label(text: str) -> bool:
+    """Accept short action labels, not action verbs embedded in message prose."""
+    tokens = norm(text).split()
+    meaningful = [token for token in tokens if token not in PROMPT_FILLER_WORDS]
+    return (
+        2 <= len(meaningful) <= 6
+        and meaningful[0] in PROMPT_ACTION_VERBS
+        and any(token not in PROMPT_ACTION_VERBS for token in meaningful)
+        and not bool(set(meaningful) & {"update", "updated", "updating", "system32"})
+    )
+
+
+def clean_prompt_label(text: str) -> Optional[str]:
+    """Return a clean supported interaction label, dropping OCR tail noise."""
+    tokens = norm(text).split()
+    if not tokens:
+        return None
+    tokens = [
+        "customer" if token in {"customer's", "customers"} else token
+        for token in tokens if token not in PROMPT_FILLER_WORDS
+    ]
+
+    # These are the labelled interactions seen in supported task flows. Prefix
+    # matching is intentional: Tesseract often appends scene/UI fragments such
+    # as "ny", "if x", or a clipped final glyph after the real label.
+    known = (
+        ("answer", "call"),
+        ("anwser", "call"),
+        ("answer", "phone"),
+        ("anwser", "phone"),
+        ("answer", "email"),
+        ("anwser", "email"),
+        ("restart", "pc"),
+        ("restart", "computer"),
+        ("restart", "workstation"),
+        ("open", "email"),
+        ("resend", "receipt"),
+        ("resend", "customer", "receipt"),
+    )
+    for phrase in sorted(known, key=len, reverse=True):
+        if tuple(tokens[:len(phrase)]) == phrase:
+            return " ".join(phrase)
+    return None
+
+
+def find_e_prompt(snapshot: OCRSnapshot) -> Optional[str]:
+    """Require a small E key marker immediately beside a concise action label."""
+    height, width = snapshot.image.shape[:2]
+    # The E badge varies in size with the game UI scale; retain a small-key
+    # constraint but allow larger Retina-scaled badges.
+    max_key_size = max(52, round(min(width, height) * 0.05))
+    words = sorted(snapshot.words, key=lambda word: (word.cy, word.x))
+    key_words = [
+        word for word in words
+        if norm(word.text).strip("[](){}") in {"e", "€"}
+        and word.conf >= 20
+        and word.w <= max_key_size
+        and word.h <= max_key_size
+        and 0.12 <= word.cx / max(1, width) <= 0.90
+        and 0.12 <= word.cy / max(1, height) <= 0.86
+    ]
+
+    for key in key_words:
+        right = [
+            other for other in words if other is not key
+            and other.x >= key.right - max(4, round(key.w * 0.15))
+            and other.x - key.right <= max(170, round(key.h * 5))
+            and abs(other.cy - key.cy) <= max(22, round(key.h * 0.9))
+        ]
+        right.sort(key=lambda word: word.x)
+        # The interaction label is short; stop before nearby HUD or dialogue text.
+        for count in range(1, min(6, len(right)) + 1):
+            label = " ".join(word.text for word in right[:count])
+            clean_label = clean_prompt_label(label)
+            if clean_label:
+                return "E " + clean_label
+            if valid_prompt_label(label):
+                return norm("E " + label)
+
+    # The round key badge can be OCR'd as punctuation. Only inspect the small
+    # badge immediately left of a short, valid action label.
+    lines = group_words_into_lines(snapshot.words)
+    for line in lines:
+        label = norm(line.text)
+        clean_label = clean_prompt_label(label)
+        if (
+            not (clean_label or valid_prompt_label(label))
+            or not 0.28 <= line.cx / max(1, width) <= 0.84
+            or not 0.20 <= line.cy / max(1, height) <= 0.78
+        ):
+            continue
+        for word in snapshot.words:
+            token = word.text.strip().lower()
+            gap = line.x - word.right
+            if (
+                token in {"()", "( )", "(", ")"}
+                and word.conf >= 18
+                and word.w <= max_key_size * 1.8
+                and word.h <= max_key_size * 1.8
+                and 0 <= gap <= max(80, line.h * 2.2)
+                and abs(word.cy - line.cy) <= max(20, line.h * 0.7)
+            ):
+                return "E " + (clean_prompt_label(label) or label)
+
+    # Last fallback: re-read only the key badge beside a valid action label.
+    icon_checks = 0
+    for line in lines:
+        label = norm(line.text)
+        clean_label = clean_prompt_label(label)
+        if (
+            not clean_label
+            or not 0.28 <= line.cx / max(1, width) <= 0.84
+            or not 0.20 <= line.cy / max(1, height) <= 0.78
+        ):
+            continue
+        icon_checks += 1
+        if icon_checks > 2:
+            break
+        # Crop tightly around the key badge to exclude scene art. The badge
+        # sits just left of the action label and slightly below its text center.
+        icon_right = max(1, line.x - max(3, round(line.h * 0.20)))
+        icon_width = max(128, round(line.h * 1.60))
+        icon_height = max(120, round(line.h * 1.35))
+        icon_cy = round(line.cy + line.h * 0.10)
+        x0 = max(0, icon_right - icon_width)
+        y0 = max(0, icon_cy - icon_height // 2)
+        y1 = min(height, icon_cy + icon_height // 2)
+        icon = snapshot.image[y0:y1, x0:icon_right]
+        if icon.size == 0:
+            continue
+        gray = cv2.cvtColor(icon, cv2.COLOR_BGR2GRAY)
+        gray = cv2.resize(gray, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC)
+        # The key glyph is white on a dark badge. Thresholding it separately
+        # makes the single E legible over the translucent green/purple card.
+        _, white_glyph = cv2.threshold(gray, 210, 255, cv2.THRESH_BINARY)
+        for variant, psm in ((white_glyph, 10), (gray, 13)):
+            try:
+                key_text = pytesseract.image_to_string(
+                    Image.fromarray(variant),
+                    config=f"--oem 3 --psm {psm} -c tessedit_char_whitelist=Ee",
+                    timeout=0.50,
+                )
+            except RuntimeError:
+                continue
+            if norm(key_text) == "e":
+                return "E " + (clean_prompt_label(label) or label)
+    return None
+
+
+def locate_e_prompt_roi(snapshot: OCRSnapshot):
+    """Return a tight normalized crop around a recognized central action label."""
+    image_height, image_width = snapshot.image.shape[:2]
+    candidates = []
+    for line in group_words_into_lines(snapshot.words):
+        label = norm(line.text)
+        if (
+            not valid_prompt_label(label)
+            or not 0.25 <= line.cx / max(1, image_width) <= 0.82
+            or not 0.24 <= line.cy / max(1, image_height) <= 0.72
+        ):
+            continue
+        distance = abs(line.cx / image_width - 0.5) + abs(line.cy / image_height - 0.5)
+        candidates.append((distance, line))
+    if not candidates:
+        return None
+
+    _, line = min(candidates, key=lambda candidate: candidate[0])
+    x_pad = max(100, round(line.h * 4))
+    y_pad = max(28, round(line.h * 1.8))
+    x0 = max(0, line.x - x_pad)
+    y0 = max(0, line.y - y_pad)
+    x1 = min(image_width, line.x + line.w + round(line.h * 1.5))
+    y1 = min(image_height, line.bottom + y_pad)
+    return (
+        x0 / image_width, y0 / image_height,
+        x1 / image_width, y1 / image_height,
+    )
+
+
+def locate_dialogue_roi(snapshot: OCRSnapshot, category: str):
+    """Estimate the normalized bounds of the visible task card and its replies."""
+    image_height, image_width = snapshot.image.shape[:2]
+    lines = group_words_into_lines(snapshot.words)
+    relevant = []
+    for line in lines:
+        text = norm(line.text)
+        has_sender = any(marker in text for marker in DIALOGUE_MARKERS)
+        has_task = classify_task(text) == category
+        has_reply = is_positive(text) or is_walking_dismissal(text)
+        has_copy = "ctrl+c" in text.replace(" ", "") or ("ctrl" in text and "c" in text.split())
+        if has_sender or has_task or has_reply or has_copy:
+            relevant.append(line)
+    if not relevant:
+        return None
+
+    pad_x = max(72, round(image_width * 0.065))
+    pad_y = max(52, round(image_height * 0.10))
+    x0 = max(0, min(line.x for line in relevant) - pad_x)
+    y0 = max(0, min(line.y for line in relevant) - pad_y)
+    x1 = min(image_width, max(line.x + line.w for line in relevant) + pad_x)
+    y1 = min(image_height, max(line.bottom for line in relevant) + pad_y)
+
+    # Keep enough room for the long task text and the full response stack even
+    # when OCR only found a sender line plus one button on this frame.
+    min_width, min_height = round(image_width * 0.40), round(image_height * 0.40)
+    if x1 - x0 < min_width:
+        center = (x0 + x1) // 2
+        x0, x1 = max(0, center - min_width // 2), min(image_width, center + min_width // 2)
+        if x1 - x0 < min_width:
+            x0 = max(0, x1 - min_width)
+    if y1 - y0 < min_height:
+        center = (y0 + y1) // 2
+        y0, y1 = max(0, center - min_height // 2), min(image_height, center + min_height // 2)
+        if y1 - y0 < min_height:
+            y0 = max(0, y1 - min_height)
+    return (x0 / image_width, y0 / image_height, x1 / image_width, y1 / image_height)
+
+
+def dialogue_visible(snapshot: OCRSnapshot, category: str) -> bool:
+    blob = norm(snapshot.text)
+    if any(marker in blob for marker in DIALOGUE_MARKERS):
+        return True
+    if "email" in blob and any(w in blob for w in ("finance", "accounting", "from")):
+        return True
+    # A recognisable task must also have a response option before it is treated
+    # as an actionable dialogue. This prevents HUD text alone from triggering.
+    if category in {"desk", "copy"}:
+        return category == "copy" or any(is_positive(line.text) for line in line_candidates(snapshot))
+    # Recognized walking tasks need a visible response card before any dismissal
+    # can be selected. Sender markers are preferred, but readable text counts.
+    if category == "walking":
+        return True
+    return False
+
+
+def frontmost_app_is_roblox() -> bool:
+    """Use macOS workspace state first; keep AppleScript as a fallback."""
+    try:
+        app = NSWorkspace.sharedWorkspace().frontmostApplication()
+        if app is not None:
+            name = (app.localizedName() or app.bundleIdentifier() or "").lower()
+            if name:
+                return "roblox" in name
+    except Exception:
+        pass
+    try:
+        result = subprocess.run(
+            ["osascript", "-e",
+             'tell application "System Events" to get name of first application process whose frontmost is true'],
+            capture_output=True, text=True, timeout=1.5
+        )
+        return result.returncode == 0 and "roblox" in result.stdout.strip().lower()
+    except Exception:
+        return False
+
+
+class TaskAssistant:
+    def __init__(self, emit, get_automatic):
+        self.emit = emit
+        self.get_automatic = get_automatic
+        self.stop_event = threading.Event()
+        self.thread: Optional[threading.Thread] = None
+        self.last_action = 0.0
+        self.last_signature = ""
+        self.stable_text = ""
+        self.stable_category = ""
+        self.stable_count = 0
+        self.pending_monitor_interaction = False
+        self.copy_task_completed = False
+        self.e_prompt_latched = False
+        self.last_e_prompt = ""
+        self.last_prompt_roi = None
+        self.cached_monitor_roi = None
+        self.cached_phone_roi = None
+        self.afk_mode = False
+        self.e_retry_signature = ""
+        self.e_retry_count = 0
+        self.e_retry_time = 0.0
+        self.last_log: dict[str, float] = {}
+        self.last_scan_report_state = None
+        self.last_scan_report_time = 0.0
+        self.stop_report_lock = threading.Lock()
+        self.stop_reported = True
+        self.last_frontmost_check = 0.0
+        self.roblox_frontmost = False
+        self.last_task_scan = 0.0
+        self.vision_ocr = VisionOCR()
+        self.vision_ready_reported = False
+
+    def start(self):
+        if self.thread and self.thread.is_alive():
+            return
+        self.stop_event.clear()
+        self.stop_reported = False
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+        self.thread.start()
+        self.emit("Started. Scanning the central task area…")
+
+    def stop(self):
+        self.stop_event.set()
+
+    def report_stopped(self):
+        with self.stop_report_lock:
+            if self.stop_reported:
+                return
+            self.stop_reported = True
+        self.emit("Stopped.")
+
+    def report_scan_state(self, snapshot: OCRSnapshot, category: str, visible: bool, prompt: Optional[str]):
+        state = (category, visible, bool(prompt), self.pending_monitor_interaction)
+        now = time.time()
+        if state == self.last_scan_report_state and now - self.last_scan_report_time < 10.0:
+            return
+        self.last_scan_report_state = state
+        self.last_scan_report_time = now
+
+        if category == "unknown":
+            message = "Scan: no supported task dialogue or labelled E prompt found; waiting."
+        elif category == "walking":
+            message = "Scan: walking task detected; looking for a clear dismissal response."
+        elif visible:
+            message = f"Scan: {category} task dialogue detected; stabilizing the response options."
+        elif prompt:
+            message = f"Scan: labelled E prompt detected: {prompt}."
+        elif self.pending_monitor_interaction:
+            message = f"Scan: desk task accepted; waiting for a labelled E prompt. OCR: {norm(snapshot.text)[:80]}"
+        else:
+            message = f"Scan: {category} task text found, but no actionable dialogue or E prompt yet. OCR: {norm(snapshot.text)[:80]}"
+        self.emit(message)
+
+    def can_act(self) -> bool:
+        return self.get_automatic() and time.time()-self.last_action >= ACTION_COOLDOWN
+
+    def log_throttled(self, key: str, message: str):
+        now = time.time()
+        if now-self.last_log.get(key, 0) >= LOG_THROTTLE_SECONDS:
+            self.emit(message)
+            self.last_log[key] = now
+
+    def check_frontmost(self) -> bool:
+        now = time.time()
+        if now-self.last_frontmost_check >= 0.45:
+            self.roblox_frontmost = frontmost_app_is_roblox()
+            self.last_frontmost_check = now
+        return self.roblox_frontmost
+
+    def set_afk_mode(self, enabled: bool):
+        self.afk_mode = bool(enabled)
+        self.emit(
+            "AFK mode enabled: reusing the cached monitor and phone prompt crops."
+            if self.afk_mode else "AFK mode disabled: returning to normal full-area scanning."
+        )
+
+    def cache_e_prompt_roi(self, snapshot: OCRSnapshot, prompt: str):
+        roi = locate_e_prompt_roi(snapshot)
+        if not roi:
+            return
+        self.last_prompt_roi = roi
+        label = norm(prompt)
+        if any(phrase in label for phrase in ("answer call", "anwser call", "answer email", "anwser email", "answer phone", "anwser phone")):
+            self.cached_phone_roi = roi
+        else:
+            self.cached_monitor_roi = roi
+
+    def cache_dialogue_roi(self, snapshot: OCRSnapshot, category: str):
+        roi = locate_dialogue_roi(snapshot, category)
+        if roi:
+            self.cached_monitor_roi = roi
+
+    def scan_cached_prompt_regions(self, image: np.ndarray):
+        """Try the remembered monitor and phone crops; caller does a full scan on a miss."""
+        regions = (("monitor", self.cached_monitor_roi), ("phone", self.cached_phone_roi))
+        for _name, roi in regions:
+            if not roi:
+                continue
+            try:
+                if self.vision_ocr.ready:
+                    snapshot = self.vision_ocr.read(image, roi=roi)
+                else:
+                    snapshot = read_screen(image, roi=roi, timeout=0.55, psm=6, max_width=1500)
+            except Exception:
+                continue
+            prompt = find_e_prompt(snapshot)
+            if prompt:
+                self.cache_e_prompt_roi(snapshot, prompt)
+                return snapshot, "desk", False, prompt
+            category = classify_task(snapshot.text)
+            if category != "unknown" and dialogue_visible(snapshot, category):
+                self.cache_dialogue_roi(snapshot, category)
+                return snapshot, category, True, None
+        return None
+
+    def scan_e_prompt(self, image: np.ndarray, timeout=E_PROMPT_OCR_TIMEOUT):
+        """Use full-frame Vision text, then focused Tesseract when not ready."""
+        if self.vision_ocr.ready:
+            snapshot = self.vision_ocr.read(image)
+            prompt = find_e_prompt(snapshot)
+            if prompt:
+                self.cache_e_prompt_roi(snapshot, prompt)
+            return snapshot, prompt
+        if self.last_prompt_roi:
+            try:
+                snapshot = read_screen(
+                    image, roi=self.last_prompt_roi, timeout=timeout,
+                    psm=6, max_width=1500,
+                )
+                prompt = find_e_prompt(snapshot)
+                if prompt:
+                    self.cache_e_prompt_roi(snapshot, prompt)
+                    return snapshot, prompt
+            except RuntimeError:
+                # A stale or expensive cached crop must not prevent a fresh search.
+                pass
+            self.last_prompt_roi = None
+
+        snapshot = read_screen(
+            image, roi=PROMPT_ROI, timeout=timeout, psm=6, max_width=1500,
+        )
+        prompt = find_e_prompt(snapshot)
+        if prompt:
+            self.cache_e_prompt_roi(snapshot, prompt)
+        return snapshot, prompt
+
+    def click(self, point, snapshot: OCRSnapshot, label: str) -> bool:
+        if not self.get_automatic():
+            self.log_throttled("monitor_only_click", "Task response detected in monitor-only mode; no click was sent.")
+            return False
+        if not self.can_act():
+            self.log_throttled("click_cooldown", "Task response detected; waiting for the previous action to finish before clicking.")
+            return False
+        if not self.check_frontmost():
+            self.log_throttled("focus", "Waiting: Roblox must be the foreground app before I can click or press keys.")
+            return False
+        x, y, _ = point
+        sw, sh = pyautogui.size()
+        ih, iw = snapshot.image.shape[:2]
+        screen_x, screen_y = round(x*sw/iw), round(y*sh/ih)
+        if not (0 <= screen_x < sw and 0 <= screen_y < sh):
+            self.log_throttled(
+                "click_coordinates",
+                f"Could not click {label}: detected screen position was outside the display bounds.",
+            )
+            return False
+        self.emit(f"Selecting response: {label} at ({screen_x}, {screen_y}).")
+        pyautogui.click(screen_x, screen_y, _pause=False)
+        self.last_action = time.time()
+        return True
+
+    def stable(self, category: str, text: str) -> bool:
+        compact = norm(text)
+        if not compact:
+            self.stable_text, self.stable_category, self.stable_count = "", "", 0
+            return False
+        if category == self.stable_category:
+            ratio = difflib.SequenceMatcher(None, compact[:220], self.stable_text[:220]).ratio()
+            self.stable_count = self.stable_count+1 if compact == self.stable_text or ratio >= 0.68 else 1
+        else:
+            self.stable_count = 1
+        self.stable_category, self.stable_text = category, compact
+        return self.stable_count >= STABLE_FRAMES
+
+    def signature(self, category: str, snapshot: OCRSnapshot) -> str:
+        return category + ":" + norm(snapshot.text)[:220]
+
+    def already_handled(self, signature: str) -> bool:
+        if not self.last_signature:
+            return False
+        a, _, old = self.last_signature.partition(":")
+        b, _, new = signature.partition(":")
+        return a == b and difflib.SequenceMatcher(None, old, new).ratio() >= 0.72
+
+    def handle_dialogue(self, snapshot: OCRSnapshot, category: str):
+        if self.afk_mode:
+            self.cache_dialogue_roi(snapshot, category)
+        signature = self.signature(category, snapshot)
+        if self.already_handled(signature):
+            return
+        if category == "walking":
+            if not self.get_automatic():
+                self.log_throttled(
+                    "walking_monitor",
+                    "Walking task detected in monitor-only mode; no response was clicked.",
+                )
+                return
+            if not self.can_act():
+                return
+            point = find_response(snapshot, "walking")
+            if not point:
+                # Only scan the response band and known response-card regions.
+                # If no explicit dismissal is legible, leave the task untouched.
+                for response_roi in (RESPONSE_ROI, *RESPONSE_FALLBACK_ROIS):
+                    try:
+                        response_snapshot = read_screen(
+                            snapshot.image, roi=response_roi, timeout=1.0,
+                            psm=6, max_width=2200,
+                        )
+                    except RuntimeError:
+                        continue
+                    point = find_response(response_snapshot, "walking")
+                    if point:
+                        snapshot = response_snapshot
+                        break
+            if point and self.click(point, snapshot, point[2]):
+                self.last_signature = signature
+                self.emit("Walking task dismissed with a clear decline; no E action sent.")
+            else:
+                self.log_throttled(
+                    "walking_dismissal",
+                    "Walking task recognised, but no clear dismissal response was found. Leaving it untouched.",
+                )
+            return
+        if category == "unknown":
+            self.log_throttled("unknown", "Task text is unclear or unrecognised. Waiting for another clear scan.")
+            return
+        if not self.get_automatic():
+            self.log_throttled("task_monitor_only", "Task detected in monitor-only mode; no response was clicked.")
+            return
+        if not self.can_act():
+            self.log_throttled("task_action_cooldown", "Task detected; waiting for the previous action to finish.")
+            return
+        if category == "copy":
+            point = find_copy_response(snapshot)
+            if not point:
+                # Italic shortcut text can be faint in the sparse game OCR.
+                # Re-read the response band at higher resolution with both
+                # block and sparse layouts, allowing low-confidence glyphs
+                # only for this tightly constrained Ctrl+C label.
+                focused_scans = (
+                    (RESPONSE_ROI, 6), (RESPONSE_ROI, 11),
+                    *((roi, 11) for roi in RESPONSE_FALLBACK_ROIS),
+                )
+                for response_roi, psm in focused_scans:
+                    try:
+                        response_snapshot = read_screen(
+                            snapshot.image, roi=response_roi, timeout=1.0,
+                            psm=psm, max_width=2200, min_confidence=8,
+                        )
+                    except RuntimeError:
+                        continue
+                    point = find_copy_response(response_snapshot)
+                    if point:
+                        snapshot = response_snapshot
+                        self.emit("Found the Ctrl+C choice in the focused response scan.")
+                        break
+            if point and self.click(point, snapshot, "Ctrl+C"):
+                self.pending_monitor_interaction = False
+                self.copy_task_completed = True
+                self.emit("Ctrl+C selected. Copy task complete; skipping E interaction.")
+                self.last_signature = signature
+            else:
+                self.log_throttled("copy", "Copy task recognised, but Ctrl+C was not located clearly. Retrying.")
+            return
+        if category == "desk":
+            point = find_response(snapshot, "desk")
+            if not point:
+                # The full task card is text-dense. Re-read only the lower
+                # response buttons with a block-oriented OCR mode before giving up.
+                try:
+                    response_snapshot = read_screen(
+                        snapshot.image, roi=RESPONSE_ROI, timeout=1.2, psm=6
+                    )
+                    point = find_response(response_snapshot, "desk")
+                    if not point:
+                        for response_roi in RESPONSE_FALLBACK_ROIS:
+                            try:
+                                response_snapshot = read_screen(
+                                    snapshot.image, roi=response_roi, timeout=1.0,
+                                    psm=6, max_width=2200,
+                                )
+                            except RuntimeError:
+                                continue
+                            point = find_response(response_snapshot, "desk")
+                            if point:
+                                break
+                    if point:
+                        snapshot = response_snapshot
+                        self.emit("Found a clear positive reply in the focused response scan.")
+                except RuntimeError:
+                    pass
+            if point and self.click(point, snapshot, point[2]):
+                self.pending_monitor_interaction = True
+                self.emit("Desk task accepted. Sending its expected E action…")
+                # This is a new post-task interaction, even if OCR did not
+                # catch a blank frame between the response and its prompt.
+                self.e_prompt_latched = False
+                self.last_e_prompt = ""
+                self.last_signature = signature
+                # The E action is guaranteed after an accepted desk reply.
+                # Make one fast check for its label, then send E either way.
+                self.last_task_scan = 0.0
+                # Do not let a previous phone prompt crop redirect the check
+                # for this newly opened task's E prompt.
+                self.last_prompt_roi = None
+                time.sleep(TASK_FOLLOWUP_DELAY)
+                prompt = None
+                followup_snapshot = None
+                try:
+                    followup_image = capture_screen()
+                    if self.vision_ocr.ready:
+                        followup_snapshot = self.vision_ocr.read(followup_image)
+                    else:
+                        followup_snapshot = read_screen(
+                            followup_image, roi=PROMPT_ROI, timeout=0.55,
+                            psm=6, max_width=1500,
+                        )
+                    prompt = find_e_prompt(followup_snapshot)
+                    if prompt:
+                        self.cache_e_prompt_roi(followup_snapshot, prompt)
+                except Exception as exc:
+                    self.log_throttled(
+                        "followup_prompt_scan",
+                        f"Quick follow-up scan failed; sending E anyway: {exc}",
+                    )
+                prompt_roi = self.last_prompt_roi or PROMPT_ROI
+                followup_crop_text = ""
+                if followup_snapshot is not None:
+                    try:
+                        if self.vision_ocr.ready:
+                            crop_snapshot = self.vision_ocr.read(
+                                followup_image, roi=prompt_roi
+                            )
+                        else:
+                            crop_snapshot = read_screen(
+                                followup_image, roi=prompt_roi, timeout=0.55,
+                                psm=6, max_width=1500,
+                            )
+                        followup_crop_text = norm(crop_snapshot.text)
+                        if not prompt:
+                            prompt = find_e_prompt(crop_snapshot)
+                    except Exception:
+                        pass
+                if prompt:
+                    self.emit(f"Quick scan found the task E prompt: {prompt}.")
+                else:
+                    self.emit("Quick scan found no task E label; sending E anyway.")
+                self.handle_e(
+                    prompt or "E follow-up action",
+                    expected_followup=True,
+                    expected_baseline_text=followup_crop_text,
+                    expected_roi=prompt_roi,
+                )
+            elif point:
+                self.log_throttled("desk_click_blocked", "A positive desk reply was found, but the click was blocked. Waiting to retry.")
+            else:
+                self.log_throttled("desk", "Desk task recognised, but no clear positive response was found. Retrying.")
+
+    def handle_e(
+        self, prompt: str, expected_followup=False,
+        expected_baseline_text="", expected_roi=None,
+    ):
+        signature = norm(prompt)
+        if not expected_followup and not self.can_act():
+            self.log_throttled("e_cooldown", "Answer prompt detected; waiting for the action cooldown before pressing E.")
+            return
+        if not expected_followup:
+            if signature != self.e_retry_signature:
+                self.e_retry_signature = signature
+                self.e_retry_count = 0
+                self.e_retry_time = 0.0
+            if self.e_retry_count >= E_MAX_ATTEMPTS:
+                self.log_throttled("e_retry_limit", "The same E prompt remained after three attempts; waiting for it to change.")
+                return
+            if self.e_retry_count and time.monotonic() - self.e_retry_time < E_RETRY_DELAY_SECONDS:
+                return
+        if self.e_prompt_latched:
+            self.log_throttled("e_latched", "Answer prompt detected; waiting for the current E interaction to finish.")
+            return
+        if not self.check_frontmost():
+            self.log_throttled("focus", "Waiting: Roblox must be in front before sending E.")
+            return
+        if expected_followup:
+            self.emit("Task reply accepted; sending the expected E action without depending on its label.")
+        else:
+            self.emit(f"Valid labelled E prompt detected: {prompt}. Holding E…")
+        self.e_prompt_latched = True
+        missing_frames = 0
+        attempt = 0
+        baseline_prompt = (
+            norm(prompt)
+            if expected_followup and norm(prompt) != "e follow-up action"
+            else ""
+        )
+        retry_limit = E_MAX_ATTEMPTS if expected_followup else 1
+        while attempt < retry_limit and not self.stop_event.is_set():
+            attempt += 1
+            started = time.monotonic()
+            try:
+                pyautogui.keyDown("e", _pause=False)
+            except Exception:
+                self.e_prompt_latched = False
+                raise
+            try:
+                if expected_followup:
+                    # The accepted desk reply always needs E. After sending it,
+                    # re-read the same prompt crop and retry only if that label
+                    # is still present there.
+                    hold_seconds = 0.15
+                    while time.monotonic() - started < hold_seconds:
+                        if self.stop_event.is_set():
+                            break
+                        time.sleep(0.10)
+                while not expected_followup and time.monotonic() - started < E_HOLD_MAX_SECONDS:
+                    remaining = E_HOLD_MAX_SECONDS - (time.monotonic() - started)
+                    time.sleep(min(E_PROMPT_POLL_SECONDS, max(0.0, remaining)))
+                    elapsed = time.monotonic() - started
+                    if self.stop_event.is_set():
+                        break
+                    if elapsed < E_HOLD_MIN_SECONDS:
+                        continue
+                    try:
+                        probe_image = capture_screen()
+                        probe, current_prompt = self.scan_e_prompt(
+                            probe_image, timeout=E_PROMPT_OCR_TIMEOUT
+                        )
+                        if not current_prompt and not self.vision_ocr.ready:
+                            probe = read_screen(
+                                probe_image, timeout=E_PROMPT_OCR_TIMEOUT
+                            )
+                            current_prompt = find_e_prompt(probe)
+                            if current_prompt:
+                                self.cache_e_prompt_roi(probe, current_prompt)
+                    except RuntimeError:
+                        continue
+                    if current_prompt:
+                        similarity = difflib.SequenceMatcher(
+                            None, norm(prompt), norm(current_prompt)
+                        ).ratio()
+                        if similarity < 0.72:
+                            break
+                        missing_frames = 0
+                    else:
+                        missing_frames += 1
+                        if missing_frames >= 2:
+                            break
+            finally:
+                pyautogui.keyUp("e", _pause=False)
+
+            if not expected_followup or self.stop_event.is_set():
+                break
+
+            # Give the UI a short moment to react before checking the prompt.
+            time.sleep(0.18)
+            # Use precisely the crop that identified the follow-up prompt.
+            # If no localized crop was available, use the standard prompt crop
+            # that the follow-up scan uses, never a new full-screen scan.
+            prompt_roi = expected_roi or self.last_prompt_roi or PROMPT_ROI
+            try:
+                probe_image = capture_screen()
+                if self.vision_ocr.ready:
+                    probe = self.vision_ocr.read(probe_image, roi=prompt_roi)
+                else:
+                    probe = read_screen(
+                        probe_image, roi=prompt_roi, timeout=E_PROMPT_OCR_TIMEOUT,
+                        psm=6, max_width=1500,
+                    )
+                current_prompt = find_e_prompt(probe)
+                current_crop_text = norm(probe.text)
+            except Exception as exc:
+                self.log_throttled(
+                    "e_followup_verify",
+                    f"Could not recheck the same E prompt crop; leaving the task for the next scan: {exc}",
+                )
+                break
+
+            if baseline_prompt and current_prompt:
+                current_signature = norm(current_prompt)
+                unchanged = difflib.SequenceMatcher(
+                    None, baseline_prompt, current_signature
+                ).ratio() >= 0.72
+            else:
+                unchanged = bool(
+                    expected_baseline_text
+                    and len(expected_baseline_text) >= 6
+                    and current_crop_text
+                    and difflib.SequenceMatcher(
+                        None, expected_baseline_text, current_crop_text
+                    ).ratio() >= 0.88
+                )
+            if not unchanged:
+                break
+            if attempt < retry_limit:
+                # Confirm once more after a short pause so a normal UI
+                # transition is not mistaken for a missed key press.
+                time.sleep(0.25)
+                try:
+                    confirm_image = capture_screen()
+                    if self.vision_ocr.ready:
+                        confirm = self.vision_ocr.read(confirm_image, roi=prompt_roi)
+                    else:
+                        confirm = read_screen(
+                            confirm_image, roi=prompt_roi,
+                            timeout=E_PROMPT_OCR_TIMEOUT, psm=6, max_width=1500,
+                        )
+                    confirm_prompt = find_e_prompt(confirm)
+                    confirm_text = norm(confirm.text)
+                    if baseline_prompt and confirm_prompt:
+                        still_unchanged = difflib.SequenceMatcher(
+                            None, baseline_prompt, norm(confirm_prompt)
+                        ).ratio() >= 0.72
+                    else:
+                        still_unchanged = bool(
+                            expected_baseline_text and len(expected_baseline_text) >= 6
+                            and confirm_text
+                            and difflib.SequenceMatcher(
+                                None, expected_baseline_text, confirm_text
+                            ).ratio() >= 0.88
+                        )
+                except Exception:
+                    still_unchanged = False
+                if not still_unchanged:
+                    break
+                self.emit(
+                    f"The same E prompt is still visible in its original crop; retrying E ({attempt + 1}/{retry_limit})."
+                )
+                time.sleep(0.10)
+            else:
+                self.emit("The same E prompt remained after three E attempts; waiting for the prompt to change.")
+        self.e_prompt_latched = False
+        if not expected_followup:
+            self.e_retry_signature = signature
+            self.e_retry_count += 1
+            self.e_retry_time = time.monotonic()
+        self.last_action = time.time()
+        # Do not wait out the normal task-scan interval after a phone/desk
+        # interaction; the next dialogue can appear as soon as E is released.
+        self.last_task_scan = 0.0
+        if self.pending_monitor_interaction:
+            self.emit("Monitor interaction sent. Waiting for the prompt to disappear.")
+        else:
+            self.emit("Task/phone interaction sent. Waiting for the task dialogue.")
+
+    def wait_for_next_scan(self, cycle_started: float):
+        """Keep the target scan cadence without adding a full sleep after OCR."""
+        remaining = SCAN_INTERVAL - (time.monotonic() - cycle_started)
+        if remaining > 0:
+            self.stop_event.wait(remaining)
+
+    def loop(self):
+        while not self.stop_event.is_set():
+            cycle_started = time.monotonic()
+            try:
+                if not self.check_frontmost():
+                    self.stable_text, self.stable_category, self.stable_count = "", "", 0
+                    self.last_signature = ""
+                    self.log_throttled(
+                        "focus", "Waiting: bring Roblox to the foreground before scanning."
+                    )
+                    self.wait_for_next_scan(cycle_started)
+                    continue
+                image = capture_screen()
+                if self.vision_ocr.ready and not self.vision_ready_reported:
+                    self.emit("Apple Vision fast OCR ready; using full-frame detection.")
+                    self.vision_ready_reported = True
+                prompt = None
+                snapshot = None
+                prompt_region_checked = False
+                vision_used = False
+                cached_result = self.scan_cached_prompt_regions(image) if self.afk_mode else None
+                if cached_result is not None:
+                    snapshot, category, visible, prompt = cached_result
+                    prompt_region_checked = True
+                # If both AFK crops miss, use the normal full-area Vision/Tesseract scan.
+                elif self.vision_ocr.ready:
+                    try:
+                        snapshot = self.vision_ocr.read(image)
+                        vision_used = True
+                        prompt_region_checked = True
+                        prompt = find_e_prompt(snapshot)
+                        category = classify_task(snapshot.text)
+                        visible = dialogue_visible(snapshot, category)
+                        if prompt:
+                            category, visible = "desk", False
+                        elif category == "unknown":
+                            snapshot = None
+                            vision_used = False
+                        elif category == "desk" and not visible:
+                            # Task-step HUD text can identify the work before
+                            # its reply card is readable; check the lower card.
+                            now = time.monotonic()
+                            if now - self.last_task_scan >= TASK_SCAN_INTERVAL:
+                                self.last_task_scan = now
+                                for response_roi in RESPONSE_FALLBACK_ROIS:
+                                    try:
+                                        reply_scan = read_screen(
+                                            image, roi=response_roi, timeout=0.75,
+                                            psm=6, max_width=2200,
+                                        )
+                                    except RuntimeError:
+                                        continue
+                                    if dialogue_visible(reply_scan, "desk"):
+                                        snapshot, visible = reply_scan, True
+                                        break
+                    except RuntimeError as exc:
+                        self.log_throttled(
+                            "vision_ocr", f"Vision OCR unavailable; using Tesseract fallback: {exc}",
+                        )
+                        snapshot = None
+                        vision_used = False
+                        self.vision_ocr.ready = False
+                else:
+                    # Tesseract remains the fallback while Vision is building
+                    # or if the native helper cannot start on this Mac.
+                    try:
+                        prompt_snapshot, prompt = self.scan_e_prompt(image)
+                        prompt_region_checked = True
+                        if prompt:
+                            snapshot = prompt_snapshot
+                            category, visible = "desk", False
+                    except RuntimeError as exc:
+                        self.log_throttled(
+                            "prompt_ocr_timeout",
+                            f"Prompt scan timed out; trying the wider task area: {exc}",
+                        )
+                if snapshot is None:
+                    now = time.monotonic()
+                    if now - self.last_task_scan < TASK_SCAN_INTERVAL:
+                        self.wait_for_next_scan(cycle_started)
+                        continue
+                    self.last_task_scan = now
+                    snapshot = read_screen(image)
+                    if self.stop_event.is_set():
+                        break
+                    category = classify_task(snapshot.text)
+                    if category == "unknown":
+                        try:
+                            task_step = read_screen(
+                                image, roi=TASK_STEP_ROI, timeout=1.2,
+                                psm=7, max_width=1100,
+                            )
+                            category = classify_task(task_step.text)
+                        except RuntimeError as exc:
+                            self.log_throttled(
+                                "task_step_ocr", f"Task-step OCR timed out; using the wider scan only: {exc}"
+                            )
+                    if category == "unknown":
+                        # Dialogue cards can sit on either side of the avatar.
+                        # A wider block-oriented pass recovers text outside the
+                        # central sparse OCR crop without affecting known tasks.
+                        try:
+                            dialogue_scan = read_screen(
+                                image, roi=DIALOGUE_FALLBACK_ROI, timeout=1.6,
+                                psm=6, max_width=1900,
+                            )
+                            dialogue_category = classify_task(dialogue_scan.text)
+                            if dialogue_category != "unknown":
+                                snapshot = dialogue_scan
+                                category = dialogue_category
+                        except RuntimeError as exc:
+                            self.log_throttled(
+                                "dialogue_ocr", f"Focused dialogue scan timed out; retrying the usual scan: {exc}"
+                            )
+                    visible = dialogue_visible(snapshot, category)
+                    if not prompt and not vision_used:
+                        prompt = find_e_prompt(snapshot)
+                    if prompt:
+                        self.cache_e_prompt_roi(snapshot, prompt)
+                    if not prompt and not visible and not prompt_region_checked:
+                        # Retry the center after a transient prompt OCR timeout.
+                        try:
+                            prompt_snapshot, prompt = self.scan_e_prompt(image)
+                            if prompt:
+                                snapshot = prompt_snapshot
+                                category, visible = "desk", False
+                        except RuntimeError:
+                            pass
+                self.report_scan_state(snapshot, category, visible, prompt)
+                if self.afk_mode and visible:
+                    self.cache_dialogue_roi(snapshot, category)
+                if self.afk_mode and prompt:
+                    self.cache_e_prompt_roi(snapshot, prompt)
+
+                # Ctrl+C completes the copy prompt itself, but a newly returned
+                # phone prompt is a fresh interaction even if it appeared
+                # without an OCR-visible blank frame in between.
+                prompt_text = norm(prompt or "")
+                if "answer call" in prompt_text or "answer email" in prompt_text:
+                    self.copy_task_completed = False
+
+                # Reset retry state when a prompt disappears or the dialogue advances.
+                if not prompt and self.e_retry_signature:
+                    self.e_retry_signature = ""
+                    self.e_retry_count = 0
+                    self.e_retry_time = 0.0
+                if visible:
+                    self.e_retry_signature = ""
+                    self.e_retry_count = 0
+                    self.e_retry_time = 0.0
+
+                # Reset the latch only after the labelled prompt has vanished.
+                if not prompt and self.e_prompt_latched:
+                    self.e_prompt_latched = False
+                    self.last_e_prompt = ""
+                    if self.pending_monitor_interaction:
+                        self.pending_monitor_interaction = False
+                        self.emit("E prompt disappeared; desk interaction appears to have advanced.")
+                elif prompt:
+                    # Some task stages replace one labelled E prompt with the
+                    # next without a blank frame. Treat a clearly changed
+                    # action label as a new interaction, while retaining the
+                    # latch across minor OCR variation in the same label.
+                    prompt_signature = norm(prompt)
+                    if self.e_retry_signature and prompt_signature != self.e_retry_signature:
+                        self.e_retry_signature = ""
+                        self.e_retry_count = 0
+                        self.e_retry_time = 0.0
+                    if self.last_e_prompt:
+                        similarity = difflib.SequenceMatcher(
+                            None, self.last_e_prompt, prompt_signature
+                        ).ratio()
+                        if similarity < 0.72:
+                            self.e_prompt_latched = False
+                    self.last_e_prompt = prompt_signature
+
+                if visible:
+                    # A dialogue appearing again means the previous labelled
+                    # E interaction advanced. Reset even when OCR never caught
+                    # a blank frame between two identical Answer Call prompts.
+                    if self.e_prompt_latched:
+                        self.e_prompt_latched = False
+                        self.last_e_prompt = ""
+                    # A new non-copy task dialogue begins a new task lifecycle.
+                    # The copy response itself is complete and must never
+                    # trigger the E prompt that may appear after its dialogue.
+                    if category != "copy" and self.copy_task_completed:
+                        self.copy_task_completed = False
+                    if self.stable(category, snapshot.text):
+                        self.handle_dialogue(snapshot, category)
+                else:
+                    self.stable_text, self.stable_category, self.stable_count = "", "", 0
+                    if not self.pending_monitor_interaction and not prompt:
+                        self.last_signature = ""
+
+                # At the desk, email/call prompts still need their E badge and
+                # a supported label before opening the next request.
+                if prompt and not visible and not self.copy_task_completed:
+                    self.handle_e(prompt)
+
+            except pytesseract.pytesseract.TesseractNotFoundError:
+                self.emit("Tesseract was not found. Install it with: brew install tesseract")
+                self.stop_event.wait(2)
+            except RuntimeError as exc:
+                self.log_throttled("ocr_timeout", f"OCR timed out; skipping this scan and retrying: {exc}")
+            except Exception as exc:
+                self.log_throttled("scan_error", f"Error while scanning: {exc}")
+                self.stop_event.wait(0.7)
+            self.wait_for_next_scan(cycle_started)
+        self.report_stopped()
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.root.title(APP_NAME)
+        self.root.geometry("720x610")
+        self.root.minsize(620, 520)
+        self.events = queue.Queue()
+        self.automatic = tk.BooleanVar(value=True)
+        self.status = tk.StringVar(value="Stopped")
+        self.current = tk.StringVar(value="No task detected")
+        self.assistant = TaskAssistant(self.log, lambda: self.automatic.get())
+        self.build_ui()
+        self.root.bind("<Configure>", self.on_root_configure, add="+")
+        self.root.after(150, self.drain_events)
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+
+    @staticmethod
+    def rounded_rect_photo(width, height, fill, outline=None, radius=14, border=1):
+        scale = 4
+        width, height = max(1, int(width)), max(1, int(height))
+        image = Image.new("RGBA", (width * scale, height * scale), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        pad = max(1, border * scale // 2)
+        x0 = min(pad, width * scale - 1)
+        y0 = min(pad, height * scale - 1)
+        x1 = max(x0, width * scale - pad - 1)
+        y1 = max(y0, height * scale - pad - 1)
+        draw.rounded_rectangle(
+            (x0, y0, x1, y1),
+            radius=min(radius * scale, (x1 - x0) // 2, (y1 - y0) // 2),
+            fill=fill,
+            outline=outline or fill,
+            width=max(1, border * scale),
+        )
+        image = image.resize((width, height), Image.Resampling.LANCZOS)
+        return ImageTk.PhotoImage(image)
+
+    @staticmethod
+    def mix_color(start, end, amount):
+        start_rgb = tuple(int(start[index:index + 2], 16) for index in (1, 3, 5))
+        end_rgb = tuple(int(end[index:index + 2], 16) for index in (1, 3, 5))
+        return "#%02x%02x%02x" % tuple(
+            round(a + (b - a) * amount) for a, b in zip(start_rgb, end_rgb)
+        )
+
+    def make_rounded_card(self, parent, padding, pady=(0, 0), expand=False):
+        card = tk.Canvas(
+            parent, height=72, background="#100B1A", highlightthickness=0, bd=0
+        )
+        content = ttk.Frame(card, style="Card.TFrame", padding=padding)
+        inset = 7
+        window = card.create_window(inset, inset, anchor="nw", window=content)
+
+        def resize(_event=None):
+            width = max(1, card.winfo_width())
+            if expand:
+                height = max(1, card.winfo_height() - inset * 2)
+            else:
+                card.itemconfigure(window, width=max(1, width - inset * 2))
+                content.update_idletasks()
+                height = max(1, content.winfo_reqheight())
+                requested = height + inset * 2
+                if abs(int(float(card.cget("height"))) - requested) > 1:
+                    card.configure(height=requested)
+            card.itemconfigure(window, width=max(1, width - inset * 2), height=height)
+            background_size = (width, height + inset * 2)
+            if getattr(card, "background_size", None) != background_size:
+                card.delete("card-bg")
+                card.card_image = self.rounded_rect_photo(
+                    background_size[0], background_size[1],
+                    "#20162D", "#352943", radius=16, border=1
+                )
+                card.create_image(0, 0, image=card.card_image, anchor="nw", tags="card-bg")
+                card.tag_lower("card-bg")
+                card.background_size = background_size
+
+        def schedule_resize(_event=None):
+            if getattr(card, "resize_pending", False):
+                return
+            card.resize_pending = True
+
+            def reflow():
+                card.resize_pending = False
+                resize()
+
+            card.after_idle(reflow)
+
+        card.bind("<Configure>", resize)
+        if not expand:
+            content.bind("<Configure>", schedule_resize)
+        content.reflow = resize
+        card.pack(fill="both" if expand else "x", expand=expand, pady=pady)
+        return content
+
+    def make_rounded_button(self, parent, label, command, primary=True, width=170):
+        height = 38
+        canvas = tk.Canvas(
+            parent, width=width, height=height, background="#100B1A",
+            highlightthickness=0, bd=0, takefocus=True,
+        )
+        normal = "#8B5CF6" if primary else "#30243E"
+        hover = "#7C3AED" if primary else "#403050"
+        foreground = "#FFFFFF" if primary else "#E9D5FF"
+
+        def paint(color):
+            canvas.current_color = color
+            canvas.delete("all")
+            canvas.button_image = self.rounded_rect_photo(
+                width, height, color, color, radius=14, border=0
+            )
+            canvas.create_image(0, 0, image=canvas.button_image, anchor="nw")
+            canvas.create_text(
+                width / 2, height / 2, text=label, fill=foreground,
+                font=("Helvetica", 10, "bold"),
+            )
+
+        def animate_to(target):
+            if getattr(canvas, "animation_id", None):
+                try:
+                    canvas.after_cancel(canvas.animation_id)
+                except tk.TclError:
+                    pass
+            start = getattr(canvas, "current_color", normal)
+            steps = 5
+
+            def tick(step):
+                eased = 1 - (1 - step / steps) ** 2
+                paint(self.mix_color(start, target, eased))
+                if step < steps:
+                    canvas.animation_id = canvas.after(18, lambda: tick(step + 1))
+                else:
+                    canvas.animation_id = None
+
+            tick(1)
+
+        paint(normal)
+        canvas.bind("<Enter>", lambda _event: animate_to(hover))
+        canvas.bind("<Leave>", lambda _event: animate_to(normal))
+        canvas.bind("<Button-1>", lambda _event: command())
+        canvas.bind("<Return>", lambda _event: command())
+        canvas.bind("<space>", lambda _event: command())
+        return canvas
+
+    def build_ui(self):
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        self.root.configure(background="#100B1A")
+        style.configure("Root.TFrame", background="#100B1A")
+        style.configure("Card.TFrame", background="#20162D")
+        style.configure("Badge.TFrame", background="#281A3A")
+        style.configure("CardHeading.TLabel", background="#20162D", foreground="#B6A6C9", font=("Helvetica", 9, "bold"))
+        style.configure("CardBody.TLabel", background="#20162D", foreground="#E8E0F0", font=("Helvetica", 11))
+        style.configure("GuidanceHeading.TLabel", background="#20162D", foreground="#F5ECFF", font=("Helvetica", 10, "bold"))
+        style.configure("GuidanceToggle.TLabel", background="#20162D", foreground="#C4B5FD", font=("Helvetica", 9, "bold"))
+        style.configure("GuidanceToggleHover.TLabel", background="#20162D", foreground="#F5ECFF", font=("Helvetica", 9, "bold"))
+        style.configure("Status.TLabel", background="#281A3A", foreground="#F5ECFF", font=("Helvetica", 15, "bold"))
+        style.configure("StatusDot.TLabel", background="#281A3A", foreground="#756487", font=("Helvetica", 13, "bold"))
+
+        outer = ttk.Frame(self.root, style="Root.TFrame", padding=(18, 16, 18, 14))
+        self.outer = outer
+        outer.pack(fill="both", expand=True)
+        background = tk.Canvas(
+            outer, background="#100B1A", highlightthickness=0, bd=0,
+        )
+        self.background_canvas = background
+        background.place(x=0, y=0, relwidth=1, relheight=1)
+        background.tk.call("lower", background._w)
+        star_rng = random.Random(29)
+        stars = []
+        for index in range(36):
+            if index % 2:
+                x = star_rng.uniform(0.982, 0.996)
+            else:
+                x = star_rng.uniform(0.004, 0.018)
+            stars.append((x, star_rng.random(), star_rng.choice((0.75, 1.0, 1.25))))
+
+        def draw_app_background(event):
+            width, height = max(1, event.width), max(1, event.height)
+            scale = 2
+            image = Image.new("RGB", (width * scale, height * scale))
+            draw = ImageDraw.Draw(image)
+            top = (16, 11, 26)
+            bottom = (39, 24, 57)
+            for y in range(height * scale):
+                t = y / max(1, height * scale - 1)
+                color = tuple(round(a + (b - a) * t) for a, b in zip(top, bottom))
+                draw.line((0, y, width * scale, y), fill=color)
+            for sx, sy, radius in stars:
+                x, y = round(sx * width * scale), round(sy * height * scale)
+                r = max(1, round(radius * scale))
+                draw.ellipse((x - r, y - r, x + r, y + r), fill="#4A3A61")
+            image = image.resize((width, height), Image.Resampling.LANCZOS)
+            self.app_background_image = ImageTk.PhotoImage(image)
+            background.delete("background")
+            background.create_image(
+                0, 0, image=self.app_background_image,
+                anchor="nw", tags="background",
+            )
+            background.tag_lower("background")
+
+        background.bind("<Configure>", draw_app_background)
+
+        header = ttk.Frame(outer, style="Root.TFrame")
+        header.pack(fill="x", pady=(0, 12))
+        banner = tk.Canvas(header, height=72, highlightthickness=0, bd=0, background="#100B1A")
+        banner.pack(fill="x")
+        self.banner = banner
+        title_item = banner.create_text(20, 21, text=APP_NAME, anchor="w", fill="#FBF8FF", font=("Helvetica", 20, "bold"), tags="banner-text")
+        version_item = banner.create_text(0, 21, text=f"v{APP_VERSION}", anchor="w", fill="#C4B5FD", font=("Helvetica", 9, "bold"), tags="banner-text")
+        banner.create_text(21, 49, text="Screen-aware task handling", anchor="w", fill="#D0C2DF", font=("Helvetica", 9), tags="banner-text")
+        badge_width, badge_height = 112, 36
+        self.status_badge_image = self.rounded_rect_photo(
+            badge_width, badge_height, "#281A3A", radius=18, border=0
+        )
+        badge_background = banner.create_image(
+            0, 0, image=self.status_badge_image, anchor="nw", tags="status-badge"
+        )
+        self.status_dot_item = banner.create_oval(
+            0, 0, 0, 0, fill="#94A3B8", outline="", tags="status-badge"
+        )
+        status_text_item = banner.create_text(
+            0, 0, text=self.status.get(), anchor="w", fill="#F5ECFF",
+            font=("Helvetica", 12, "bold"), tags="status-badge",
+        )
+        banner.tag_raise("status-badge")
+        self.status.trace_add(
+            "write", lambda *_: banner.itemconfigure(status_text_item, text=self.status.get())
+        )
+
+        restart_width, restart_height = 84, 30
+        self.restart_button_normal = self.rounded_rect_photo(
+            restart_width, restart_height, "#30243E", radius=15, border=0
+        )
+        self.restart_button_hover = self.rounded_rect_photo(
+            restart_width, restart_height, "#403050", radius=15, border=0
+        )
+        restart_background = banner.create_image(
+            0, 0, image=self.restart_button_normal, anchor="nw", tags="restart-control"
+        )
+        restart_label = banner.create_text(
+            0, 0, text="↻ Restart", anchor="center", fill="#E9D5FF",
+            font=("Helvetica", 9, "bold"), tags="restart-control",
+        )
+
+        def restart_hover(_event=None):
+            banner.itemconfigure(restart_background, image=self.restart_button_hover)
+
+        def restart_leave(_event=None):
+            banner.itemconfigure(restart_background, image=self.restart_button_normal)
+
+        banner.tag_bind("restart-control", "<Button-1>", lambda _event: self.restart())
+        banner.tag_bind("restart-control", "<Enter>", restart_hover)
+        banner.tag_bind("restart-control", "<Leave>", restart_leave)
+
+        def draw_gradient(event):
+            banner.delete("gradient")
+            width, height = max(1, event.width), max(1, event.height)
+            start = (23, 19, 42)
+            end = (58, 28, 73)
+            scale = 4
+            large_width, large_height = width * scale, height * scale
+            image = Image.new("RGBA", (large_width, large_height), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(image)
+            for x in range(large_width):
+                ratio = x / max(1, large_width - 1)
+                color = tuple(round(a + (b - a) * ratio) for a, b in zip(start, end))
+                draw.line((x, 0, x, large_height), fill=(*color, 255))
+            mask = Image.new("L", (large_width, large_height), 0)
+            ImageDraw.Draw(mask).rounded_rectangle(
+                (0, 0, large_width - 1, large_height - 1), radius=17 * scale, fill=255
+            )
+            image.putalpha(mask)
+            image = image.resize((width, height), Image.Resampling.LANCZOS)
+            self.banner_image = ImageTk.PhotoImage(image)
+            banner.create_image(0, 0, image=self.banner_image, anchor="nw", tags="gradient")
+            banner.tag_lower("gradient")
+            center_y = event.height / 2
+            badge_left = event.width - 18 - badge_width
+            banner.coords(badge_background, badge_left, center_y - badge_height / 2)
+            banner.coords(self.status_dot_item, badge_left + 12, center_y - 4, badge_left + 20, center_y + 4)
+            banner.coords(status_text_item, badge_left + 29, center_y)
+            restart_left = badge_left - 10 - restart_width
+            banner.coords(restart_background, restart_left, center_y - restart_height / 2)
+            banner.coords(restart_label, restart_left + restart_width / 2, center_y)
+            title_bounds = banner.bbox(title_item)
+            if title_bounds:
+                banner.coords(version_item, title_bounds[2] + 10, 21)
+
+        banner.bind("<Configure>", draw_gradient)
+
+        activity = self.make_rounded_card(outer, padding=14)
+        ttk.Label(activity, text="CURRENT ACTIVITY", style="CardHeading.TLabel").pack(anchor="w")
+        ttk.Label(activity, textvariable=self.current, style="CardBody.TLabel", wraplength=660, justify="left").pack(anchor="w", pady=(6, 0))
+
+        controls = ttk.Frame(outer, style="Root.TFrame")
+        controls.pack(fill="x", pady=(10, 8))
+        self.make_rounded_button(controls, "Start scanning", self.start, primary=True, width=154).pack(side="left")
+        self.make_rounded_button(controls, "Stop", self.stop, primary=False, width=78).pack(side="left", padx=(8, 0))
+
+        mode = self.make_rounded_card(outer, padding=(14, 9), pady=(0, 8))
+        mode_controls = ttk.Frame(mode, style="Card.TFrame")
+        mode_controls.pack(anchor="w")
+        self.auto_switch = tk.Canvas(
+            mode_controls, width=46, height=26, background="#20162D",
+            highlightthickness=0, bd=0, takefocus=True,
+        )
+        self.auto_switch.pack(side="left", padx=(0, 10))
+        self.auto_switch.bind("<Button-1>", self.toggle_automatic)
+        self.auto_switch.bind("<Return>", self.toggle_automatic)
+        self.auto_switch.bind("<space>", self.toggle_automatic)
+        self.automatic.trace_add("write", self.draw_automatic_switch)
+        ttk.Label(mode_controls, text="Automatic actions", style="CardBody.TLabel", font=("Helvetica", 11, "bold")).pack(side="left")
+        ttk.Label(mode, text="Turn off to monitor tasks without sending clicks or keys.", style="CardHeading.TLabel").pack(anchor="w", padx=(56, 0), pady=(3, 0))
+        self.draw_automatic_switch()
+
+        guidance = self.make_rounded_card(outer, padding=(14, 9), pady=(0, 10))
+        self.guidance_card = guidance
+        self.guidance_expanded = False
+        guidance_header = ttk.Frame(guidance, style="Card.TFrame")
+        guidance_header.pack(fill="x")
+        guidance_title = ttk.Label(guidance_header, text="HOW IT HANDLES TASKS", style="CardHeading.TLabel")
+        guidance_title.pack(side="left")
+        self.guidance_toggle = ttk.Label(guidance_header, text="Expand  ⌄", style="GuidanceToggle.TLabel")
+        self.guidance_toggle.pack(side="right")
+        guidance_view = ttk.Frame(guidance, style="Card.TFrame")
+        guidance_view.pack_propagate(False)
+        self.guidance_view = guidance_view
+        guidance_canvas = tk.Canvas(
+            guidance_view, height=142, background="#20162D",
+            highlightthickness=0, bd=0,
+        )
+        self.guidance_canvas = guidance_canvas
+        guidance_scrollbar = ModernScrollbar(guidance_view, command=guidance_canvas.yview)
+        guidance_canvas.configure(yscrollcommand=guidance_scrollbar.set)
+        guidance_canvas.pack(side="left", fill="both", expand=True)
+        guidance_scrollbar.pack(side="right", fill="y")
+        self.guidance_body = ttk.Frame(guidance_canvas, style="Card.TFrame")
+        guidance_window = guidance_canvas.create_window(
+            (0, 0), window=self.guidance_body, anchor="nw"
+        )
+
+        def resize_guidance_content(_event=None):
+            guidance_canvas.configure(scrollregion=guidance_canvas.bbox("all"))
+
+        def resize_guidance_view(event):
+            guidance_canvas.itemconfigure(guidance_window, width=event.width)
+            for detail_label in self.guidance_detail_labels:
+                detail_label.configure(wraplength=max(260, event.width - 30))
+
+        self.guidance_detail_labels = []
+        guidance_canvas.bind("<Configure>", resize_guidance_view)
+        self.guidance_body.bind("<Configure>", resize_guidance_content)
+        guidance_canvas.bind(
+            "<MouseWheel>",
+            lambda event: guidance_canvas.yview_scroll(-1 if event.delta > 0 else 1, "units"),
+        )
+        guidance_items = (
+            ("Desk requests", "Supported PC restarts, payment and checkout checks, chargebacks, and onboarding reminders get a positive reply. The assistant then waits for a labelled E action prompt."),
+            ("Shortcut copy", "For a highlighted-text shortcut question, it selects Ctrl+C and stops; it does not press E."),
+    ("Walking tasks", "For printing, copies, reports, shredding, and server or UPS errands, the assistant clicks only a clearly recognized dismissal or non-walking alternative. It never starts the errand or sends E for it."),
+            ("Unclear tasks", "Unknown tasks are left untouched rather than guessed."),
+            ("Safety", "Turn off Automatic actions for monitor-only mode. Roblox must be frontmost before clicks or keys are sent."),
+        )
+        for heading, detail in guidance_items:
+            item = ttk.Frame(self.guidance_body, style="Card.TFrame")
+            item.pack(fill="x", anchor="w", pady=(8, 0))
+            ttk.Label(item, text=heading, style="GuidanceHeading.TLabel").pack(anchor="w")
+            detail_label = ttk.Label(item, text=detail, style="CardBody.TLabel", wraplength=680, justify="left")
+            detail_label.pack(anchor="w", pady=(2, 0))
+            self.guidance_detail_labels.append(detail_label)
+        self.guidance_toggle.bind("<Button-1>", self.toggle_guidance)
+        self.guidance_toggle.bind("<Enter>", lambda _event: self.guidance_toggle.configure(style="GuidanceToggleHover.TLabel"))
+        self.guidance_toggle.bind("<Leave>", lambda _event: self.guidance_toggle.configure(style="GuidanceToggle.TLabel"))
+        guidance_title.bind("<Button-1>", self.toggle_guidance)
+        guidance_header.bind("<Button-1>", self.toggle_guidance)
+        # Keep the initial window compact; the detailed guide is one click away.
+
+        log_card = self.make_rounded_card(outer, padding=12, expand=True)
+        self.log_card = log_card
+        log_header = ttk.Frame(log_card, style="Card.TFrame")
+        log_header.pack(fill="x", pady=(0, 8))
+        ttk.Label(log_header, text="ACTIVITY LOG", style="CardHeading.TLabel").pack(side="left")
+        ttk.Label(log_header, text="Roblox must be the foreground app for actions", style="CardHeading.TLabel").pack(side="right")
+        log_body = ttk.Frame(log_card, style="Card.TFrame")
+        log_body.pack(fill="both", expand=True)
+        self.log_box = tk.Text(
+            log_body, height=6, wrap="word", state="disabled", font=("Menlo", 9),
+            background="#120D1D", foreground="#E8E0F0", insertbackground="#E8E0F0",
+            relief="flat", borderwidth=0, highlightthickness=1,
+            highlightbackground="#352943", highlightcolor="#A78BFA", padx=10, pady=9,
+        )
+        scrollbar = ModernScrollbar(log_body, command=self.log_box.yview)
+        self.log_box.configure(yscrollcommand=scrollbar.set)
+        self.log_box.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        self.log_box.tag_configure("time", foreground="#9F8EAF")
+        self.log_box.tag_configure("message", foreground="#E8E0F0")
+
+        tk.Label(
+            outer,
+            text="Needs macOS Screen Recording and Accessibility permissions.",
+            background="#100B1A", foreground="#9F8EAF", font=("Helvetica", 9),
+            anchor="w", padx=0, pady=0,
+        ).pack(anchor="w", pady=(12, 0))
+
+    def log(self, message):
+        self.events.put(message)
+
+    def set_status_dot(self, color):
+        if hasattr(self, "banner") and hasattr(self, "status_dot_item"):
+            self.banner.itemconfigure(self.status_dot_item, fill=color)
+
+    def draw_automatic_switch(self, *_args):
+        if not hasattr(self, "auto_switch"):
+            return
+        target = 1.0 if self.automatic.get() else 0.0
+        if not hasattr(self, "switch_position"):
+            self.switch_position = target
+            self.render_automatic_switch(target)
+            return
+        if getattr(self.auto_switch, "switch_animation_id", None):
+            try:
+                self.auto_switch.after_cancel(self.auto_switch.switch_animation_id)
+            except tk.TclError:
+                pass
+        start = self.switch_position
+        steps = 6
+
+        def animate(step):
+            linear = step / steps
+            eased = linear * linear * (3 - 2 * linear)
+            position = start + (target - start) * eased
+            self.render_automatic_switch(position)
+            if step < steps:
+                self.auto_switch.switch_animation_id = self.auto_switch.after(
+                    16, lambda: animate(step + 1)
+                )
+            else:
+                self.auto_switch.switch_animation_id = None
+
+        animate(1)
+
+    def render_automatic_switch(self, position):
+        self.auto_switch.delete("all")
+        track = self.mix_color("#392B49", "#8B5CF6", position)
+        scale = 4
+        image = Image.new("RGBA", (46 * scale, 26 * scale), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle((2 * scale, 2 * scale, 44 * scale, 24 * scale), radius=11 * scale, fill=track)
+        knob_x = (13 + 20 * position) * scale
+        draw.ellipse((knob_x - 8 * scale, 5 * scale, knob_x + 8 * scale, 21 * scale), fill="#FFFFFF")
+        image = image.resize((46, 26), Image.Resampling.LANCZOS)
+        self.auto_switch_image = ImageTk.PhotoImage(image)
+        self.auto_switch.create_image(0, 0, image=self.auto_switch_image, anchor="nw")
+        self.switch_position = position
+
+    def toggle_automatic(self, _event=None):
+        self.automatic.set(not self.automatic.get())
+        return "break"
+
+    def toggle_guidance(self, _event=None):
+        if self.guidance_expanded:
+            self.guidance_view.pack_forget()
+            self.guidance_toggle.configure(text="Expand  ⌄")
+            self.guidance_expanded = False
+        else:
+            available_height = max(54, min(142, self.root.winfo_height() - 520))
+            self.guidance_canvas.configure(height=available_height)
+            self.guidance_view.configure(height=available_height)
+            self.guidance_view.pack(fill="x", pady=(8, 0))
+            self.guidance_toggle.configure(text="Collapse  ⌃")
+            self.guidance_expanded = True
+        self.root.after_idle(self.guidance_card.reflow)
+        return "break"
+
+    def on_root_configure(self, event):
+        if event.widget is not self.root or not self.guidance_expanded:
+            return
+        available_height = max(54, min(142, event.height - 520))
+        if int(float(self.guidance_canvas.cget("height"))) != available_height:
+            self.guidance_canvas.configure(height=available_height)
+            self.guidance_view.configure(height=available_height)
+            self.root.after_idle(self.guidance_card.reflow)
+
+    def drain_events(self):
+        try:
+            while True:
+                message = self.events.get_nowait()
+                alive = bool(self.assistant.thread and self.assistant.thread.is_alive())
+                stopping = alive and self.assistant.stop_event.is_set()
+                if message == "Stopped.":
+                    self.status.set("Stopped")
+                    self.set_status_dot("#94A3B8")
+                elif stopping:
+                    self.status.set("Stopping")
+                    self.set_status_dot("#F59E0B")
+                else:
+                    self.status.set("Running" if alive else "Stopped")
+                    self.set_status_dot("#16A34A" if alive else "#94A3B8")
+                self.current.set(message)
+                self.log_box.configure(state="normal")
+                self.log_box.insert("end", time.strftime("[%H:%M:%S] "), "time")
+                self.log_box.insert("end", message + "\n", "message")
+                self.log_box.see("end")
+                self.log_box.configure(state="disabled")
+        except queue.Empty:
+            pass
+        self.root.after(150, self.drain_events)
+
+    def start(self):
+        self.assistant.start()
+        self.status.set("Running")
+        self.set_status_dot("#16A34A")
+        if not self.automatic.get():
+            self.log("Monitor-only mode: no clicks or key presses will be sent.")
+
+    def stop(self):
+        self.assistant.stop()
+        running = bool(self.assistant.thread and self.assistant.thread.is_alive())
+        self.status.set("Stopping" if running else "Stopped")
+        self.set_status_dot("#F59E0B" if running else "#94A3B8")
+        if not running:
+            self.current.set("Stopped.")
+
+    def restart(self):
+        self.assistant.stop()
+        self.status.set("Restarting")
+        self.set_status_dot("#F59E0B")
+        self.current.set("Stopping the scanner before restart…")
+        self.log("Restart requested. Waiting for the scanner to stop.")
+        self.root.after(100, self.finish_restart)
+
+    def finish_restart(self):
+        thread = self.assistant.thread
+        if thread and thread.is_alive():
+            self.root.after(100, self.finish_restart)
+            return
+        os.execv(sys.executable, [sys.executable, *sys.argv])
+
+    def close(self):
+        self.assistant.stop()
+        self.root.after(250, self.root.destroy)
+
+
+def main():
+    try:
+        pyautogui.screenshot()
+    except Exception as exc:
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror(
+            "Screen capture unavailable",
+            "Allow Terminal / Python screen recording permission in macOS System Settings > "
+            "Privacy & Security > Screen & System Audio Recording, then reopen Terminal.\n\n" + str(exc),
+        )
+        return
+    root = tk.Tk()
+    style = ttk.Style()
+    try:
+        style.theme_use("clam")
+    except tk.TclError:
+        pass
+    App(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,1895 @@
+#!/usr/bin/env python3
+"""Qt interface for Roblox Task Assistant. Scanner behavior lives in the existing module."""
+from __future__ import annotations
+
+import os
+import random
+import html
+import queue
+import sys
+import time
+from pathlib import Path
+
+import pyautogui
+try:
+    from AppKit import (
+        NSEvent, NSEventMaskKeyDown, NSEventModifierFlagCommand,
+        NSEventModifierFlagControl, NSEventModifierFlagOption, NSEventModifierFlagShift,
+    )
+except ImportError:
+    NSEvent = None
+    NSEventMaskKeyDown = 0
+    NSEventModifierFlagCommand = 0
+    NSEventModifierFlagControl = 0
+    NSEventModifierFlagOption = 0
+    NSEventModifierFlagShift = 0
+from PySide6.QtCore import (
+    Qt, QEvent, QTimer, QPropertyAnimation, QParallelAnimationGroup, QEasingCurve, Property,
+    QSettings, Signal,
+)
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (
+    QApplication, QAbstractSpinBox, QBoxLayout, QCheckBox, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QLayout,
+    QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QScrollArea,
+    QStackedLayout, QStackedWidget, QTextBrowser, QTextEdit, QVBoxLayout, QWidget, QSizePolicy,
+    QSpinBox, QComboBox, QRadioButton, QButtonGroup,
+)
+from PySide6.QtCore import QRectF
+
+from roblox_task_assistant import APP_NAME, APP_VERSION, TaskAssistant
+
+
+class ModernSpinBox(QSpinBox):
+    """Number field with an integrated, fully clickable vertical arrow segment."""
+    def __init__(self, parent=None, **kwargs):
+        object_name = kwargs.pop("objectName", "numberField")
+        super().__init__(parent)
+        self.setObjectName(object_name)
+        # Native macOS spin buttons paint their own dark subcontrol blocks.
+        # This widget draws and handles the arrow segment itself instead.
+        self.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.setFrame(False)
+        self._arrow_hover = -1
+        self._arrow_pressed = -1
+        self.setMouseTracking(True)
+        self.lineEdit().setMouseTracking(True)
+        self.lineEdit().installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if watched is self.lineEdit():
+            if event.type() == QEvent.Type.MouseMove:
+                hover = -1
+                if event.position().x() >= self.width() - 36:
+                    hover = 0 if event.position().y() < self.height() / 2 else 1
+                if hover != self._arrow_hover:
+                    self._arrow_hover = hover
+                    self.update()
+            elif event.type() == QEvent.Type.Leave:
+                self._arrow_hover = -1
+                self.update()
+            elif event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
+                if event.position().x() >= self.width() - 36:
+                    self.setFocus(Qt.FocusReason.MouseFocusReason)
+                    self._arrow_pressed = 0 if event.position().y() < self.height() / 2 else 1
+                    self.stepBy(1 if self._arrow_pressed == 0 else -1)
+                    self.update()
+                    return True
+            elif event.type() == QEvent.Type.MouseButtonRelease and self._arrow_pressed >= 0:
+                self._arrow_pressed = -1
+                self.update()
+                return True
+        return super().eventFilter(watched, event)
+
+    def stepBy(self, steps):
+        super().stepBy(steps)
+        self.lineEdit().selectAll()
+
+    def mousePressEvent(self, event):
+        # Qt's styled spin subcontrols can miss clicks on the narrow arrow
+        # strip on some macOS styles. Handle that strip explicitly so every
+        # numeric field responds consistently to its visible chevrons.
+        if event.button() == Qt.MouseButton.LeftButton and event.position().x() >= self.width() - 36:
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
+            self._arrow_pressed = 0 if event.position().y() < self.height() / 2 else 1
+            self.stepBy(1 if self._arrow_pressed == 0 else -1)
+            self.update()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._arrow_pressed >= 0:
+            self._arrow_pressed = -1
+            self.update()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseMoveEvent(self, event):
+        hover = -1
+        if event.position().x() >= self.width() - 36:
+            hover = 0 if event.position().y() < self.height() / 2 else 1
+        if hover != self._arrow_hover:
+            self._arrow_hover = hover
+            self.update()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        self._arrow_hover = -1
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        segment_left = self.width() - 36
+
+        # Paint both halves ourselves. Letting the platform paint the spinbox
+        # first leaves a dark native frame visible outside the rounded arrows.
+        field_path = QPainterPath()
+        field_path.moveTo(10, 0.5)
+        field_path.lineTo(segment_left, 0.5)
+        field_path.lineTo(segment_left, self.height() - 0.5)
+        field_path.lineTo(10, self.height() - 0.5)
+        field_path.quadTo(0.5, self.height() - 0.5, 0.5, self.height() - 10)
+        field_path.lineTo(0.5, 10)
+        field_path.quadTo(0.5, 0.5, 10, 0.5)
+        painter.fillPath(field_path, QColor("#120C1C"))
+
+        arrow_path = QPainterPath()
+        arrow_path.moveTo(segment_left, 0.5)
+        arrow_path.lineTo(self.width() - 10, 0.5)
+        arrow_path.quadTo(self.width() - 0.5, 0.5, self.width() - 0.5, 10)
+        arrow_path.lineTo(self.width() - 0.5, self.height() - 10)
+        arrow_path.quadTo(self.width() - 0.5, self.height() - 0.5, self.width() - 10, self.height() - 0.5)
+        arrow_path.lineTo(segment_left, self.height() - 0.5)
+        arrow_path.closeSubpath()
+        painter.fillPath(arrow_path, QColor("#382545"))
+
+        if self._arrow_hover == 0 or self._arrow_pressed == 0:
+            color = "#8B5CF6" if self._arrow_pressed == 0 else "#604078"
+            painter.fillPath(self._arrow_half_path(segment_left, upper=True), QColor(color))
+        if self._arrow_hover == 1 or self._arrow_pressed == 1:
+            color = "#8B5CF6" if self._arrow_pressed == 1 else "#604078"
+            painter.fillPath(self._arrow_half_path(segment_left, upper=False), QColor(color))
+
+        # Draw the number-entry outline only. Its right edge is the divider;
+        # the arrow segment has no enclosing stroke around its outside.
+        border_color = QColor("#B99BFF") if self.hasFocus() else QColor(173, 139, 205, 120)
+        painter.setPen(QPen(border_color, 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(field_path)
+        painter.drawLine(segment_left, 1, segment_left, self.height() - 1)
+        painter.setPen(QPen(QColor("#F4EAFF"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        center_x = self.width() - 18
+        upper_y = max(10, self.height() // 4)
+        lower_y = min(self.height() - 10, (self.height() * 3) // 4)
+        painter.drawLine(center_x - 3, upper_y + 1, center_x, upper_y - 2)
+        painter.drawLine(center_x, upper_y - 2, center_x + 3, upper_y + 1)
+        painter.drawLine(center_x - 3, lower_y - 1, center_x, lower_y + 2)
+        painter.drawLine(center_x, lower_y + 2, center_x + 3, lower_y - 1)
+        painter.end()
+
+    def _arrow_half_path(self, segment_left, upper):
+        """Inset hover/pressed fill that respects the segment's rounded end."""
+        path = QPainterPath()
+        mid = self.height() / 2
+        left, right = segment_left + 1, self.width() - 1
+        if upper:
+            path.moveTo(left, 1)
+            path.lineTo(right - 8, 1)
+            path.quadTo(right, 1, right, 9)
+            path.lineTo(right, mid - 1)
+            path.lineTo(left, mid - 1)
+        else:
+            path.moveTo(left, mid)
+            path.lineTo(right, mid)
+            path.lineTo(right, self.height() - 9)
+            path.quadTo(right, self.height() - 1, right - 8, self.height() - 1)
+            path.lineTo(left, self.height() - 1)
+        path.closeSubpath()
+        return path
+
+
+class VerticalRepeatSwitch(QWidget):
+    """Small vertical pill switch selecting one of the repeat modes."""
+    toggled = Signal(bool)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._count_mode = False
+        self._thumb_position = 1.0
+        self.setFixedSize(30, 58)
+        self.setAccessibleName("Repeat mode")
+        self.setToolTip("Switch between repeat a set number of times and repeat until stopped")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._thumb_animation = QPropertyAnimation(self, b"thumbPosition", self)
+        self._thumb_animation.setDuration(190)
+        self._thumb_animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+
+    def _get_thumb_position(self):
+        return self._thumb_position
+
+    def _set_thumb_position(self, value):
+        self._thumb_position = float(value)
+        self.update()
+
+    thumbPosition = Property(float, _get_thumb_position, _set_thumb_position)
+
+    def set_count_mode(self, count_mode):
+        self._count_mode = bool(count_mode)
+        self._thumb_animation.stop()
+        self._thumb_animation.setStartValue(self._thumb_position)
+        self._thumb_animation.setEndValue(0.0 if self._count_mode else 1.0)
+        self._thumb_animation.start()
+        self.setToolTip(
+            "Repeat a set number of times" if self._count_mode
+            else "Repeat until stopped"
+        )
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.set_count_mode(not self._count_mode)
+            self.toggled.emit(self._count_mode)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        track = QRectF(3, 2, self.width() - 6, self.height() - 4)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#8B5CF6"))
+        painter.drawRoundedRect(track, track.width() / 2, track.width() / 2)
+        thumb_y = 5 + self._thumb_position * (self.height() - 27)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.drawEllipse(QRectF((self.width() - 17) / 2, thumb_y, 17, 17))
+        painter.end()
+
+
+class ModernComboBox(QComboBox):
+    """Theme-matched dropdown with a crisp custom chevron."""
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor("#E8DCFF"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        center_x = self.width() - 17
+        center_y = self.height() // 2
+        painter.drawLine(center_x - 4, center_y - 2, center_x, center_y + 2)
+        painter.drawLine(center_x, center_y + 2, center_x + 4, center_y - 2)
+        painter.end()
+
+
+class PillCheckBox(QCheckBox):
+    """Accessible animated pill switch with the white selection knob."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._progress = 1.0 if self.isChecked() else 0.0
+        self._keyboard_focus = False
+        self.setFixedSize(46, 28)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.toggled.connect(self._animate_toggle)
+        self._animation = QPropertyAnimation(self, b"knobProgress", self)
+        self._animation.setDuration(150)
+        self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+    def hitButton(self, position):
+        # The native checkbox indicator is not painted; the full custom pill is clickable.
+        return self.rect().contains(position)
+
+    def _get_progress(self):
+        return self._progress
+
+    def _set_progress(self, value):
+        self._progress = float(value)
+        self.update()
+
+    knobProgress = Property(float, _get_progress, _set_progress)
+
+    def _animate_toggle(self, checked):
+        self._animation.stop()
+        self._animation.setStartValue(self._progress)
+        self._animation.setEndValue(1.0 if checked else 0.0)
+        self._animation.start()
+
+    def mousePressEvent(self, event):
+        self._keyboard_focus = False
+        self.update()
+        super().mousePressEvent(event)
+
+    def focusInEvent(self, event):
+        self._keyboard_focus = event.reason() in (
+            Qt.FocusReason.TabFocusReason,
+            Qt.FocusReason.BacktabFocusReason,
+            Qt.FocusReason.ShortcutFocusReason,
+        )
+        self.update()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        self._keyboard_focus = False
+        self.update()
+        super().focusOutEvent(event)
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        off = QColor("#3C304A")
+        on = QColor("#8B5CF6")
+        t = self._progress
+        color = QColor(*(round(a + (b - a) * t) for a, b in zip(
+            (off.red(), off.green(), off.blue()), (on.red(), on.green(), on.blue())
+        )))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        painter.drawRoundedRect(1, 2, 44, 24, 12, 12)
+        painter.setBrush(QColor("#FFFFFF"))
+        painter.drawEllipse(round(12 + 22 * self._progress - 9), 5, 18, 18)
+        if self._keyboard_focus:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor("#C4B5FD"), 1.5))
+            painter.drawRoundedRect(0, 1, 45, 26, 13, 13)
+        painter.end()
+
+
+class HoverRestartButton(QPushButton):
+    """Animate the compact restart icon open to its label on hover."""
+    def __init__(self, parent=None):
+        super().__init__("↻", parent)
+        self.setObjectName("restartButton")
+        self.setAccessibleName("Restart app")
+        self.setToolTip("Restart app")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._compact_width = 38
+        self._animated_width = self._compact_width
+        self.setFixedWidth(self._compact_width)
+        self._width_animation = QPropertyAnimation(self, b"animatedWidth", self)
+        self._width_animation.setDuration(180)
+        self._width_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._width_animation.finished.connect(self._finish_collapse)
+
+    def _get_animated_width(self):
+        return self._animated_width
+
+    def _set_animated_width(self, width):
+        self._animated_width = round(width)
+        self.setFixedWidth(self._animated_width)
+
+    animatedWidth = Property(float, _get_animated_width, _set_animated_width)
+
+    def _expand(self):
+        self._width_animation.stop()
+        self.setText("↻  Restart")
+        self._width_animation.setStartValue(self.width())
+        self._width_animation.setEndValue(max(86, self.sizeHint().width()))
+        self._width_animation.start()
+
+    def _collapse(self):
+        self._width_animation.stop()
+        self._width_animation.setStartValue(self.width())
+        self._width_animation.setEndValue(self._compact_width)
+        self._width_animation.start()
+
+    def _finish_collapse(self):
+        if self.width() <= self._compact_width:
+            self.setText("↻")
+
+    def enterEvent(self, event):
+        self._expand()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._collapse()
+        super().leaveEvent(event)
+
+
+class StarBackdrop(QWidget):
+    """Paint a midnight gradient and a few restrained stars behind translucent cards."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("backdrop")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        rng = random.Random(31)
+        # Small field of softly varied stars, with only a few brighter accents.
+        self.stars = [
+            (rng.random(), rng.random(), rng.choices((0.7, 1.0, 1.4, 1.9, 2.5), (18, 38, 28, 12, 4))[0], rng.randint(32, 88))
+            for _ in range(142)
+        ]
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        gradient = QLinearGradient(0, 0, 0, self.height())
+        gradient.setColorAt(0.0, QColor("#100B1A"))
+        gradient.setColorAt(1.0, QColor("#1B1227"))
+        painter.fillRect(self.rect(), gradient)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for x, y, radius, alpha in self.stars:
+            painter.setBrush(QColor(190, 165, 225, alpha))
+            diameter = max(1, round(radius * 2))
+            cx, cy = int(x * self.width()), int(y * self.height())
+            painter.drawEllipse(cx - diameter // 2, cy - diameter // 2, diameter, diameter)
+        painter.end()
+
+
+class BootSplash(QWidget):
+    """Brief animated startup screen using the app's purple visual theme."""
+    def __init__(self):
+        super().__init__(None, Qt.WindowType.SplashScreen | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+        self.setFixedSize(460, 220)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self._started = time.monotonic()
+        self._progress = 0.0
+        self._dots = 0
+        self._ready_to_close = False
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._advance)
+        self._timer.start(35)
+        screen = QApplication.primaryScreen()
+        if screen:
+            bounds = screen.availableGeometry()
+            self.move(bounds.center().x() - self.width() // 2, bounds.center().y() - self.height() // 2)
+
+    def _advance(self):
+        elapsed = time.monotonic() - self._started
+        self._progress = min(0.94, elapsed / 1.15)
+        self._dots = (self._dots + 1) % 4
+        self.update()
+
+    def set_ready(self):
+        self._ready_to_close = True
+        self._progress = 1.0
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        bounds = QRectF(2, 2, self.width() - 4, self.height() - 4)
+        panel = QPainterPath()
+        panel.addRoundedRect(bounds, 22, 22)
+        gradient = QLinearGradient(bounds.topLeft(), bounds.bottomRight())
+        gradient.setColorAt(0.0, QColor("#21172F"))
+        gradient.setColorAt(1.0, QColor("#3A1D49"))
+        painter.fillPath(panel, gradient)
+        painter.setPen(QPen(QColor(190, 155, 225, 125), 1.2))
+        painter.drawPath(panel)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#8B5CF6"))
+        painter.drawRoundedRect(QRectF(25, 34, 48, 34), 12, 12)
+        painter.setPen(QColor("#FFFFFF"))
+        painter.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+        painter.drawText(QRectF(25, 34, 48, 34), Qt.AlignmentFlag.AlignCenter, "RTA")
+
+        painter.setPen(QColor("#F3ECFA"))
+        painter.setFont(QFont("Arial", 18, QFont.Weight.Bold))
+        painter.drawText(QRectF(78, 28, 330, 42), Qt.AlignmentFlag.AlignVCenter, APP_NAME)
+        painter.setPen(QColor("#C4B5FD"))
+        painter.setFont(QFont("Arial", 10, QFont.Weight.Bold))
+        painter.drawText(QRectF(80, 72, 160, 24), Qt.AlignmentFlag.AlignVCenter, f"v{APP_VERSION}")
+        painter.setPen(QColor("#D0C2DF"))
+        painter.setFont(QFont("Arial", 11))
+        painter.drawText(
+            QRectF(30, 118, 390, 26), Qt.AlignmentFlag.AlignVCenter,
+            "Starting" + "." * self._dots,
+        )
+
+        track = QRectF(30, 170, self.width() - 60, 8)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(173, 139, 205, 55))
+        painter.drawRoundedRect(track, 4, 4)
+        fill = QRectF(track.left(), track.top(), track.width() * self._progress, track.height())
+        painter.setBrush(QColor("#A879FF"))
+        painter.drawRoundedRect(fill, 4, 4)
+        painter.end()
+
+
+class TaskAssistantWindow(QMainWindow):
+    activation_hotkey_pressed = Signal()
+    hotkey_recorded = Signal(str)
+    hotkey_cancelled = Signal()
+    hotkey_capture_failed = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
+        self.setMinimumSize(560, 400)
+        self.resize(800, 720)
+        self.events = queue.Queue()
+        self.automatic = True
+        self.assistant = TaskAssistant(self.events.put, lambda: self.automatic)
+        self.settings = QSettings("RobloxTaskAssistant", "RobloxTaskAssistant")
+        saved_afk_state = self.settings.value("afk_mode_enabled", False)
+        if isinstance(saved_afk_state, str):
+            saved_afk_state = saved_afk_state.strip().lower() in {"1", "true", "yes", "on"}
+        self.afk_mode = bool(saved_afk_state)
+        self.assistant.set_afk_mode(self.afk_mode)
+        self.saved_hotkey = str(self.settings.value("activation_hotkey", "") or "")
+        saved_developer_state = self.settings.value("developer_tools_enabled", False)
+        if isinstance(saved_developer_state, str):
+            saved_developer_state = saved_developer_state.strip().lower() in {"1", "true", "yes", "on"}
+        self.developer_enabled = bool(saved_developer_state)
+        self.hotkey_monitors = []
+        self.hotkey_recording = False
+        self.developer_checks = []
+        self.developer_setting_containers = []
+        self.secondary_developer_cards = {}
+        self.developer_control_cards = []
+        self._developer_card_animations = {}
+        self.auto_checks = []
+        self.monitor_containers = []
+        self.hotkey_values = []
+        self.record_hotkey_buttons = []
+        self.active_tab_name = "Desk Assistant"
+        self.restart_buttons = []
+        self.header_layouts = []
+        self.footer_rows = []
+        self.activation_hotkey_pressed.connect(self.toggle_scanning_hotkey)
+        self.hotkey_recorded.connect(self._save_recorded_hotkey)
+        self.hotkey_cancelled.connect(self._cancel_hotkey_recording)
+        self.hotkey_capture_failed.connect(self._hotkey_recording_failed)
+        self.guide_expanded = False
+        self.autoclicker_guide_expanded = False
+        self._build_ui()
+        self._refresh_hotkey_display()
+        self._start_hotkey_listener()
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._drain_events)
+        self.timer.start(140)
+
+    def _build_ui(self):
+        root = StarBackdrop()
+        self.main_page = root
+        self.pages = QStackedWidget(self)
+        self.page_stack = self.pages.layout()
+        self.pages.addWidget(root)
+        self.setCentralWidget(self.pages)
+        self.tab_pages = {"Desk Assistant": root}
+        self.tab_scrolls = {}
+        root_layout = QVBoxLayout(root)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        self.main_scroll = QScrollArea()
+        self.main_scroll.setObjectName("mainScroll")
+        self.main_scroll.setWidgetResizable(True)
+        self.main_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.main_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.main_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.main_scroll.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.main_content = QWidget(objectName="mainScrollContent")
+        self.main_content.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.main_content.setMinimumWidth(0)
+        self.main_content.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        root_layout.addWidget(self.main_scroll)
+        self.main_scroll.setWidget(self.main_content)
+        layout = QVBoxLayout(self.main_content)
+        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setSpacing(7)
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        header, self.restart_button, self.status_badge = self._make_header(
+            "Southwest Florida task handling"
+        )
+        layout.addWidget(header)
+        self._add_tab_navigation(layout, "Desk Assistant")
+
+        self.current_card = self._card(layout, "CURRENT ACTIVITY")
+        self.current_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.current_label = QLabel("No task detected", objectName="currentText")
+        self.current_label.setWordWrap(True)
+        self.current_card.layout().addWidget(self.current_label)
+
+        actions = QHBoxLayout()
+        self.start_button = QPushButton("Start task scanning", objectName="primaryButton")
+        self.start_button.setFixedHeight(44)
+        self.start_button.clicked.connect(self.start)
+        self.stop_button = QPushButton("Stop task scanning", objectName="secondaryButton")
+        self.stop_button.setFixedHeight(44)
+        self.stop_button.clicked.connect(self.stop)
+        self.stop_button.setEnabled(False)
+        actions.addWidget(self.start_button)
+        actions.addWidget(self.stop_button)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+
+        developer_card = self._card(layout)
+        self.developer_control_cards.append(developer_card)
+        developer_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        developer_row = QHBoxLayout()
+        self.developer_check = PillCheckBox()
+        self.developer_checks.append(self.developer_check)
+        self.developer_check.setAccessibleName("Developer tools")
+        self.developer_check.setChecked(self.developer_enabled)
+        self.developer_check.toggled.connect(self._developer_tools_changed)
+        developer_row.addWidget(self.developer_check)
+        developer_text = QVBoxLayout()
+        developer_text.addWidget(QLabel("Developer tools", objectName="strongText"))
+        developer_text.addWidget(QLabel("Show Automatic actions, Restart, and Activity Log.", objectName="mutedText"))
+        developer_row.addLayout(developer_text, 1)
+        developer_card.layout().addLayout(developer_row)
+
+        self.shortcut_container = QWidget()
+        self.shortcut_row = QHBoxLayout(self.shortcut_container)
+        self.shortcut_row.setContentsMargins(0, 0, 0, 0)
+        self.shortcut_row.setSpacing(8)
+        shortcut_text = QVBoxLayout()
+        shortcut_text.addWidget(QLabel("Activation shortcut", objectName="strongText"))
+        shortcut_text.addWidget(QLabel("Press it to start or stop scanning.", objectName="mutedText"))
+        self.shortcut_row.addSpacing(self.developer_check.width() + 8)
+        self.shortcut_row.addLayout(shortcut_text, 1)
+        self.shortcut_controls = QHBoxLayout()
+        self.shortcut_controls.setSpacing(8)
+        self.hotkey_value = QLabel("No shortcut saved", objectName="hotkeyValue")
+        self.hotkey_values.append(self.hotkey_value)
+        self.hotkey_value.setMinimumWidth(100)
+        self.hotkey_value.setMaximumWidth(190)
+        self.hotkey_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.shortcut_controls.addWidget(self.hotkey_value)
+        self.record_hotkey_button = QPushButton("Record", objectName="secondaryButton")
+        self.record_hotkey_buttons.append(self.record_hotkey_button)
+        self.record_hotkey_button.setFixedWidth(100)
+        self.record_hotkey_button.clicked.connect(self.begin_hotkey_recording)
+        self.shortcut_controls.addWidget(self.record_hotkey_button)
+        self.shortcut_row.addLayout(self.shortcut_controls)
+        developer_card.layout().addWidget(self.shortcut_container)
+
+        self.afk_settings_container = QWidget()
+        afk_row = QHBoxLayout(self.afk_settings_container)
+        afk_row.setContentsMargins(0, 0, 0, 0)
+        self.afk_check = PillCheckBox()
+        self.afk_check.setAccessibleName("AFK mode")
+        self.afk_check.setChecked(self.afk_mode)
+        self.afk_check.toggled.connect(self._afk_mode_changed)
+        afk_row.addWidget(self.afk_check)
+        afk_text = QVBoxLayout()
+        afk_text.addWidget(QLabel("AFK mode", objectName="strongText"))
+        afk_text.addWidget(QLabel("Reuse cached monitor and phone prompt crops; full-scan if both miss.", objectName="mutedText"))
+        afk_row.addLayout(afk_text, 1)
+        developer_card.layout().addWidget(self.afk_settings_container)
+
+        self.automatic_container = QWidget()
+        automatic_container_layout = QVBoxLayout(self.automatic_container)
+        automatic_container_layout.setContentsMargins(0, 0, 0, 0)
+        automatic_container_layout.setSpacing(0)
+        developer_card.layout().addWidget(self.automatic_container)
+        self.automatic_card = self._card(automatic_container_layout)
+        self.automatic_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        automatic_card = self.automatic_card
+        auto_row = QHBoxLayout()
+        self.auto_check = PillCheckBox()
+        self.auto_checks.append(self.auto_check)
+        self.auto_check.setAccessibleName("Automatic actions")
+        self.auto_check.setChecked(True)
+        self.auto_check.toggled.connect(self._automatic_changed)
+        auto_row.addWidget(self.auto_check)
+        auto_text = QVBoxLayout()
+        auto_text.addWidget(QLabel("Automatic actions", objectName="strongText"))
+        auto_text.addWidget(QLabel("Turn off to monitor tasks without sending clicks or keys.", objectName="mutedText"))
+        auto_row.addLayout(auto_text, 1)
+        automatic_card.layout().addLayout(auto_row)
+
+        if NSEvent is None:
+            self.record_hotkey_button.setEnabled(False)
+            self.hotkey_value.setText("macOS keyboard monitor unavailable")
+        self.automatic_container.setVisible(self.developer_enabled)
+
+        self.guide_card = self._card(layout)
+        self.guide_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        guide_header = QHBoxLayout()
+        guide_header.addWidget(QLabel("HOW IT HANDLES TASKS", objectName="sectionTitle"), 1)
+        self.guide_button = QPushButton("Expand  ⌄", objectName="textButton")
+        self.guide_button.clicked.connect(self.toggle_guide)
+        guide_header.addWidget(self.guide_button)
+        self.guide_card.layout().addLayout(guide_header)
+
+        self.guide_scroll = QScrollArea()
+        self.guide_scroll.setObjectName("guideScroll")
+        self.guide_scroll.setWidgetResizable(True)
+        self.guide_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.guide_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.guide_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.guide_scroll.setMinimumHeight(0)
+        self.guide_scroll.setMaximumHeight(0)
+        self.guide_scroll.hide()
+        guide_body = QWidget(objectName="guideBody")
+        guide_body.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        guide_layout = QVBoxLayout(guide_body)
+        guide_layout.setContentsMargins(4, 4, 8, 4)
+        guide_layout.setSpacing(10)
+        guide_items = (
+            ("Quick start", "1. Open Roblox and leave it visible. 2. Allow Screen Recording, Accessibility, and Input Monitoring for the app or Terminal running this assistant in macOS System Settings > Privacy & Security. Reopen the app after changing permissions. 3. Turn on the standalone Developer tools pill to show the Automatic actions settings. 4. Turn Automatic actions off to watch without input, or on to allow clicks and key presses. Optionally record an activation shortcut there. 5. Click Start task scanning. Keep Roblox in front while it works; use Stop task scanning when you want it to pause."),
+            ("What you’ll see", "Current Activity shows the latest detected task or wait state. Turn on the standalone Developer tools pill to show Automatic actions, the Activity Log, and Restart controls. If nothing is detected, make sure the Southwest Florida task prompt is visible and Roblox is foregrounded."),
+            ("1. Find the task", "The Task Assistant feature is specific to Roblox Southwest Florida. It checks the middle of the screen for supported desk tasks or labelled E action prompts. When it finds a prompt, it remembers that area to check it faster on the next scan."),
+            ("AFK mode", "Use AFK mode when you plan to leave your camera still. It reuses cached screen crops for the monitor and phone prompts and checks those first. If neither crop finds a prompt, it scans the full task area and refreshes the cached locations when it finds the prompt again."),
+            ("2. Accept supported desk requests", "PC restarts, payment and checkout checks, chargebacks, merchant onboarding reminders, and customer receipt resends are handled at the desk. The assistant selects a positive reply, makes one quick scan for the task-specific E action, then presses E even if the varying label is unreadable."),
+            ("3. Follow the live action prompt", "The prompt text can change with the task, so the assistant reads the current E label instead of expecting one fixed phrase. It holds E for at least 3 seconds, up to 5 seconds, and releases sooner if the label changes or disappears."),
+            ("Shortcut copy", "For the highlighted-text copy question, the assistant selects the Ctrl+C response and stops. It does not press E for this task."),
+            ("Walking tasks", "For printing, copies, reports, shredding, and server or UPS errands, it clicks only a clearly recognized dismissal or non-walking alternative. If none is legible, it leaves the task untouched and sends no E action."),
+            ("Unclear tasks", "If the task text or response is unclear, the assistant leaves it alone rather than guessing. The activity log records what it detected and what it is waiting for."),
+            ("Automatic actions and safety", "With Automatic actions on, clicks and key presses are enabled. Turn it off to monitor without sending input. The saved activation shortcut starts or stops scanning. Roblox must be the foreground app before the assistant acts; if another app is in front, it waits."),
+        )
+        for heading, detail in guide_items:
+            item = QWidget(objectName="guideItem")
+            item.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            item_layout = QVBoxLayout(item)
+            item_layout.setContentsMargins(0, 0, 0, 0)
+            item_layout.setSpacing(2)
+            item_layout.addWidget(QLabel(heading, objectName="guideHeading"))
+            description = QLabel(detail, objectName="guideDetail")
+            description.setWordWrap(True)
+            item_layout.addWidget(description)
+            guide_layout.addWidget(item)
+        guide_layout.addStretch(1)
+        self.guide_scroll.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.guide_scroll.setWidget(guide_body)
+        self.guide_card.layout().addWidget(self.guide_scroll)
+        self.guide_animation = QParallelAnimationGroup(self)
+        self.guide_min_animation = QPropertyAnimation(self.guide_scroll, b"minimumHeight")
+        self.guide_max_animation = QPropertyAnimation(self.guide_scroll, b"maximumHeight")
+        for animation in (self.guide_min_animation, self.guide_max_animation):
+            animation.setDuration(190)
+            animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+            self.guide_animation.addAnimation(animation)
+        self.guide_animation.finished.connect(self._guide_animation_finished)
+
+        self.log_card = self._card(layout)
+        log_heading = QHBoxLayout()
+        log_heading.addWidget(QLabel("ACTIVITY LOG", objectName="sectionTitle"), 1)
+        foreground_note = QLabel("Roblox must be the foreground app for actions", objectName="mutedText")
+        foreground_note.setWordWrap(True)
+        log_heading.addWidget(foreground_note)
+        self.log_card.layout().addLayout(log_heading)
+        self.log_box = QTextEdit()
+        self.log_box.setObjectName("activityLog")
+        self.log_box.setReadOnly(True)
+        self.log_box.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.log_box.setMinimumHeight(72)
+        self.log_card.layout().addWidget(self.log_box, 1)
+        layout.removeWidget(self.log_card)
+        self.log_container = QWidget()
+        log_container_layout = QVBoxLayout(self.log_container)
+        log_container_layout.setContentsMargins(0, 0, 0, 0)
+        log_container_layout.setSpacing(0)
+        log_container_layout.addWidget(self.log_card, 1)
+        layout.addWidget(self.log_container, 1)
+        layout.setStretchFactor(self.log_container, 1)
+        self.log_container.setVisible(self.developer_enabled)
+
+        footer_row = QHBoxLayout()
+        footer = QLabel("RTA: Roblox Task Assistant · Screen Recording + Accessibility required · Input Monitoring for shortcut recording", objectName="footer")
+        footer.setWordWrap(True)
+        self.footer_rows.append(footer_row)
+        footer_row.addWidget(footer, 1)
+        self.changelog_button = QPushButton("Changelog  ↗", objectName="textButton")
+        self.changelog_button.setAccessibleName("View changelog")
+        self.changelog_button.clicked.connect(self.open_changelog)
+        footer_row.addWidget(self.changelog_button)
+        layout.addLayout(footer_row)
+        self._apply_styles()
+
+    def _make_header(self, subtitle, back_button=None):
+        header = QFrame(objectName="header")
+        header.setFixedHeight(78)
+        header_row = QHBoxLayout(header)
+        header_row.setContentsMargins(20, 12, 18, 12)
+        if back_button is not None:
+            header_row.addWidget(back_button)
+        title_col = QVBoxLayout()
+        name_row = QHBoxLayout()
+        name_row.setSpacing(8)
+        name_row.addWidget(QLabel(APP_NAME, objectName="appTitle"))
+        version = QLabel(f"v{APP_VERSION}", objectName="version")
+        version.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        name_row.addWidget(version)
+        name_row.addStretch(1)
+        title_col.addLayout(name_row)
+        title_col.addWidget(QLabel(subtitle, objectName="subtitle"))
+        header_row.addLayout(title_col, 1)
+        restart = HoverRestartButton()
+        restart.clicked.connect(self.restart)
+        restart.setVisible(self.developer_enabled)
+        self.restart_buttons.append(restart)
+        status = QLabel("●  Stopped", objectName="statusBadge")
+        status.setMinimumWidth(118)
+        status.setFixedHeight(40)
+        status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        controls = QWidget(header)
+        controls_layout = QHBoxLayout(controls)
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+        controls_layout.setSpacing(8)
+        controls_layout.addWidget(restart)
+        controls_layout.addWidget(status)
+        header_row.addWidget(controls)
+        self.header_layouts.append((header_row, controls, header, status))
+        return header, restart, status
+
+    def open_changelog(self):
+        """Switch the main window to its in-window release notes page."""
+        self._tab_before_changelog = self.active_tab_name
+        self.active_tab_name = "Changelog"
+        if getattr(self, "changelog_page", None) is None:
+            page = StarBackdrop()
+            self.changelog_page = page
+            layout = QVBoxLayout(page)
+            layout.setContentsMargins(22, 18, 22, 18)
+            layout.setSpacing(12)
+            back = QPushButton("←  Back", objectName="secondaryButton")
+            back.setAccessibleName("Back to main window")
+            back.clicked.connect(self.close_changelog)
+            header, _restart, _status = self._make_header("Release notes", back)
+            layout.addWidget(header)
+
+            viewer = QTextBrowser()
+            viewer.setObjectName("changelogViewer")
+            viewer.setOpenExternalLinks(False)
+            try:
+                changelog = Path(__file__).with_name("CHANGELOG.md").read_text(encoding="utf-8")
+            except OSError:
+                changelog = (
+                    f"# Roblox Task Assistant v{APP_VERSION}\n\n"
+                    "Release notes are included in CHANGELOG.md alongside the app files."
+                )
+            viewer.setMarkdown(changelog)
+            layout.addWidget(viewer, 1)
+            self.pages.addWidget(page)
+        self._switch_page(self.changelog_page)
+
+    def close_changelog(self):
+        """Return to the main app page."""
+        self.active_tab_name = getattr(self, "_tab_before_changelog", "Desk Assistant")
+        self._switch_page(self.main_page)
+
+    def _add_tab_navigation(self, layout, active_tab):
+        row = QHBoxLayout()
+        row.setSpacing(7)
+        for tab_name in ("Desk Assistant", "Autoclicker", "Key Recorder"):
+            object_name = "activeTab" if tab_name == active_tab else "tabButton"
+            button = QPushButton(tab_name, objectName=object_name)
+            button.setAccessibleName(f"Open {tab_name} tab")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda _checked=False, name=tab_name: self.open_tab(name))
+            row.addWidget(button)
+        row.addStretch(1)
+        layout.addLayout(row)
+
+    def open_tab(self, tab_name):
+        self.active_tab_name = tab_name
+        page = self.tab_pages.get(tab_name)
+        if page is None:
+            page = StarBackdrop()
+            self.tab_pages[tab_name] = page
+            self.pages.addWidget(page)
+            page_layout = QVBoxLayout(page)
+            page_layout.setContentsMargins(0, 0, 0, 0)
+            self.tab_scroll = QScrollArea()
+            self.tab_scroll.setObjectName("tabScroll")
+            self.tab_scroll.setWidgetResizable(True)
+            self.tab_scroll.setFrameShape(QFrame.Shape.NoFrame)
+            self.tab_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            self.tab_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            self.tab_scroll.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            page_layout.addWidget(self.tab_scroll)
+            self.tab_scrolls[tab_name] = self.tab_scroll
+            content = QWidget(objectName="mainScrollContent")
+            content.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            content.setMinimumWidth(0)
+            content.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+            self.tab_scroll.setWidget(content)
+            layout = QVBoxLayout(content)
+            layout.setContentsMargins(18, 16, 18, 14)
+            layout.setSpacing(7)
+            layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+            layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+            subtitle = {
+                "Autoclicker": "Configurable mouse clicking",
+                "Key Recorder": "Key Recorder · feature not implemented",
+            }.get(tab_name, tab_name)
+            header, _restart, status = self._make_header(subtitle)
+            if tab_name == "Autoclicker":
+                self.autoclick_status = status
+            layout.addWidget(header)
+            self._add_tab_navigation(layout, tab_name)
+            if tab_name == "Autoclicker":
+                self._build_autoclicker_page(layout)
+            else:
+                controls = QHBoxLayout()
+                start_button = QPushButton("Start key recorder", objectName="primaryButton")
+                start_button.setFixedHeight(44)
+                start_button.setEnabled(False)
+                start_button.setToolTip("This feature is a placeholder and is not implemented yet.")
+                stop_button = QPushButton("Stop key recorder", objectName="secondaryButton")
+                stop_button.setFixedHeight(44)
+                stop_button.setEnabled(False)
+                stop_button.setToolTip("This feature is a placeholder and is not implemented yet.")
+                controls.addWidget(start_button)
+                controls.addWidget(stop_button)
+                controls.addStretch(1)
+                layout.addLayout(controls)
+            self._add_tab_developer_controls(layout, include_monitor_options=True)
+            if tab_name == "Autoclicker":
+                self._reorder_autoclicker_sections(layout)
+            layout.addStretch(1)
+            footer_row = QHBoxLayout()
+            footer_label = QLabel("RTA: Roblox Task Assistant", objectName="footer")
+            footer_label.setWordWrap(True)
+            footer_row.addWidget(footer_label, 1)
+            changelog_button = QPushButton("Changelog  ↗", objectName="textButton")
+            changelog_button.setAccessibleName("View changelog")
+            changelog_button.clicked.connect(self.open_changelog)
+            footer_row.addWidget(changelog_button)
+            self.footer_rows.append(footer_row)
+            layout.addLayout(footer_row)
+        self._switch_page(page)
+        scroll = self.main_scroll if tab_name == "Desk Assistant" else self.tab_scrolls.get(tab_name)
+        if scroll is not None:
+            scroll.verticalScrollBar().setValue(0)
+
+    def _reorder_autoclicker_sections(self, layout):
+        """Keep developer controls below the run buttons and the log at the bottom."""
+        developer_card = self.secondary_developer_cards.get("Autoclicker")
+        sections = (developer_card, self.autoclicker_guide_card, self.autoclick_log_card)
+        for section in sections:
+            if section is not None:
+                layout.removeWidget(section)
+        if developer_card is not None:
+            layout.insertWidget(6, developer_card)
+        layout.insertWidget(7, self.autoclicker_guide_card)
+        layout.insertWidget(8, self.autoclick_log_card)
+
+    def _build_autoclicker_page(self, layout):
+        self.autoclicker_running = False
+        self.autoclick_count = 0
+        self.autoclick_timer = QTimer(self)
+        self.autoclick_timer.setSingleShot(True)
+        self.autoclick_timer.timeout.connect(self._autoclick_tick)
+
+        interval_card = self._card(layout, "CLICK INTERVAL")
+        interval_note = QLabel("Choose the delay between mouse clicks.", objectName="mutedText")
+        interval_card.layout().addWidget(interval_note)
+        interval_row = QHBoxLayout()
+        self.autoclick_interval_row = interval_row
+        self.interval_fields = []
+        for title, maximum, initial in (("Hours", 999999, 0), ("Minutes", 59, 0), ("Seconds", 59, 10), ("Milliseconds", 999, 0)):
+            column = QVBoxLayout()
+            column.addWidget(QLabel(title, objectName="mutedText"))
+            field = ModernSpinBox(objectName="numberField")
+            field.setRange(0, maximum)
+            field.setValue(initial)
+            field.setFixedHeight(36)
+            field.setKeyboardTracking(False)
+            column.addWidget(field)
+            interval_row.addLayout(column, 1)
+            self.interval_fields.append(field)
+        interval_card.layout().addLayout(interval_row)
+
+        options_card = self._card(layout, "CLICK OPTIONS")
+        self.random_interval_check = QCheckBox(
+            "Use a random interval range", objectName="randomIntervalOption"
+        )
+        self.random_interval_check.setAccessibleName("Use random click interval range")
+        options_card.layout().addWidget(self.random_interval_check)
+        range_row = QHBoxLayout()
+        self.autoclick_range_row = range_row
+        range_row.addWidget(QLabel("Minimum interval (ms)", objectName="mutedText"))
+        self.random_min_field = ModernSpinBox(objectName="numberField")
+        self.random_min_field.setRange(1, 10000000)
+        self.random_min_field.setValue(5)
+        self.random_min_field.setFixedHeight(36)
+        range_row.addWidget(self.random_min_field)
+        range_row.addSpacing(14)
+        range_row.addWidget(QLabel("Maximum interval (ms)", objectName="mutedText"))
+        self.random_max_field = ModernSpinBox(objectName="numberField")
+        self.random_max_field.setRange(1, 10000000)
+        self.random_max_field.setValue(100)
+        self.random_max_field.setFixedHeight(36)
+        range_row.addWidget(self.random_max_field)
+        options_card.layout().addLayout(range_row)
+        mouse_row = QHBoxLayout()
+        self.autoclick_mouse_row = mouse_row
+        mouse_row.addWidget(QLabel("Mouse button", objectName="strongText"))
+        self.mouse_button_combo = ModernComboBox()
+        self.mouse_button_combo.setObjectName("mouseButtonCombo")
+        self.mouse_button_combo.addItems(["Left", "Right", "Middle"])
+        self.mouse_button_combo.setMinimumWidth(140)
+        self.mouse_button_combo.setFixedHeight(36)
+        mouse_row.addWidget(self.mouse_button_combo)
+        mouse_row.addStretch(1)
+        options_card.layout().addLayout(mouse_row)
+
+        repeat_card = self._card(layout, "REPEAT")
+        self.repeat_mode_group = QButtonGroup(self)
+        self.repeat_mode_group.setExclusive(True)
+        repeat_pill = QFrame(objectName="repeatModePill")
+        repeat_pill_layout = QHBoxLayout(repeat_pill)
+        repeat_pill_layout.setContentsMargins(8, 7, 8, 7)
+        repeat_pill_layout.setSpacing(10)
+        self.repeat_mode_switch = VerticalRepeatSwitch()
+        repeat_pill_layout.addWidget(self.repeat_mode_switch, 0, Qt.AlignmentFlag.AlignVCenter)
+        repeat_options = QVBoxLayout()
+        repeat_options.setContentsMargins(0, 0, 0, 0)
+        repeat_options.setSpacing(5)
+        self.repeat_count_option_card = QFrame(objectName="repeatOptionCard")
+        count_row = QHBoxLayout(self.repeat_count_option_card)
+        self.repeat_count_row = count_row
+        count_row.setContentsMargins(5, 2, 5, 2)
+        count_row.setSpacing(6)
+        self.repeat_count_mode = QRadioButton("Repeat a set number of times", objectName="repeatModeOption")
+        self.repeat_count_mode.setAccessibleName("Repeat a set number of times")
+        self.repeat_mode_group.addButton(self.repeat_count_mode, 1)
+        count_row.addWidget(self.repeat_count_mode, 1)
+        self.repeat_count_field = ModernSpinBox(objectName="repeatCountField")
+        self.repeat_count_field.setRange(1, 10000000)
+        self.repeat_count_field.setValue(100)
+        self.repeat_count_field.setFixedHeight(36)
+        self.repeat_count_field.setEnabled(True)
+        # Match the reference proportions and leave enough room for the option
+        # label; the arrows are part of this 150 px field, not a second box.
+        self.repeat_count_field.setFixedWidth(150)
+        count_row.addWidget(self.repeat_count_field)
+        count_row.addWidget(QLabel("clicks", objectName="mutedText"))
+        count_row.addStretch(1)
+        repeat_options.addWidget(self.repeat_count_option_card)
+        self.repeat_until_option_card = QFrame(objectName="repeatOptionCard")
+        until_row = QHBoxLayout(self.repeat_until_option_card)
+        until_row.setContentsMargins(5, 2, 5, 2)
+        until_row.setSpacing(6)
+        self.repeat_until_mode = QRadioButton("Repeat until stopped", objectName="repeatModeOption")
+        self.repeat_until_mode.setAccessibleName("Repeat until stopped")
+        self.repeat_mode_group.addButton(self.repeat_until_mode, 2)
+        until_row.addWidget(self.repeat_until_mode, 1)
+        self.repeat_until_mode.setChecked(True)
+        repeat_options.addWidget(self.repeat_until_option_card)
+        repeat_pill_layout.addLayout(repeat_options, 1)
+        repeat_card.layout().addWidget(repeat_pill)
+        self.repeat_count_mode.toggled.connect(self._repeat_mode_changed)
+        self.repeat_count_mode.toggled.connect(
+            lambda checked: self.repeat_mode_switch.set_count_mode(True) if checked else None
+        )
+        self.repeat_until_mode.toggled.connect(
+            lambda checked: self.repeat_mode_switch.set_count_mode(False) if checked else None
+        )
+        self.repeat_count_mode.toggled.connect(self._update_repeat_option_cards)
+        self.repeat_until_mode.toggled.connect(self._update_repeat_option_cards)
+        self.repeat_mode_switch.toggled.connect(self._repeat_switch_changed)
+        self.repeat_count_field.valueChanged.connect(self._repeat_count_edited)
+        self._update_repeat_option_cards()
+
+        run_row = QHBoxLayout()
+        self.autoclick_start_button = QPushButton("Start autoclicker", objectName="primaryButton")
+        self.autoclick_start_button.setFixedHeight(44)
+        self.autoclick_start_button.clicked.connect(self.start_autoclicker)
+        self.autoclick_stop_button = QPushButton("Stop autoclicker", objectName="secondaryButton")
+        self.autoclick_stop_button.setFixedHeight(44)
+        self.autoclick_stop_button.clicked.connect(self.stop_autoclicker)
+        run_row.addWidget(self.autoclick_start_button)
+        run_row.addWidget(self.autoclick_stop_button)
+        run_row.addStretch(1)
+        self.autoclick_stop_button.setEnabled(False)
+        layout.addLayout(run_row)
+
+        log_card = self._card(layout, "ACTION LOG")
+        self.autoclick_log_card = log_card
+        self.autoclick_log_card.setVisible(self.developer_enabled)
+        self.autoclick_log = QTextEdit()
+        self.autoclick_log.setObjectName("activityLog")
+        self.autoclick_log.setReadOnly(True)
+        self.autoclick_log.document().setMaximumBlockCount(300)
+        self.autoclick_log.setMinimumHeight(84)
+        self.autoclick_log.setMaximumHeight(150)
+        log_card.layout().addWidget(self.autoclick_log)
+
+        self.autoclicker_guide_card = self._card(layout)
+        self.autoclicker_guide_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        guide_header = QHBoxLayout()
+        guide_header.addWidget(QLabel("HOW THE AUTOCLICKER WORKS", objectName="sectionTitle"), 1)
+        self.autoclicker_guide_button = QPushButton("Expand  ⌄", objectName="textButton")
+        self.autoclicker_guide_button.clicked.connect(self.toggle_autoclicker_guide)
+        guide_header.addWidget(self.autoclicker_guide_button)
+        self.autoclicker_guide_card.layout().addLayout(guide_header)
+
+        self.autoclicker_guide_scroll = QScrollArea()
+        self.autoclicker_guide_scroll.setObjectName("guideScroll")
+        self.autoclicker_guide_scroll.setWidgetResizable(True)
+        self.autoclicker_guide_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.autoclicker_guide_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.autoclicker_guide_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.autoclicker_guide_scroll.setMinimumHeight(0)
+        self.autoclicker_guide_scroll.setMaximumHeight(0)
+        self.autoclicker_guide_scroll.hide()
+        guide_body = QWidget(objectName="guideBody")
+        guide_body.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        guide_layout = QVBoxLayout(guide_body)
+        guide_layout.setContentsMargins(4, 4, 8, 4)
+        guide_layout.setSpacing(10)
+        autoclicker_guide_items = (
+            ("Quick start", "Set a fixed delay or turn on a random delay range, choose the mouse button, then choose how many clicks to run. Start autoclicking to begin; Stop ends the run."),
+            ("Click interval", "Hours, minutes, seconds, and milliseconds set the fixed delay between clicks. When Use a random interval range is selected, each delay is chosen randomly between the minimum and maximum values in milliseconds, and the fixed interval is ignored."),
+            ("Mouse button", "Choose whether each click uses the left, right, or middle mouse button. Clicks are sent at the current pointer location."),
+            ("Repeat", "Repeat a set number of times stops after the chosen number of clicks. Repeat until stopped keeps running until you press Stop. Editing the count selects the set-number mode."),
+            ("Automatic actions", "When enabled, the autoclicker sends real mouse clicks. When disabled, it runs in monitor-only mode: it follows the interval and repeat settings but sends no clicks."),
+            ("Action log", "The log records when a run starts or stops, reports failures, and periodically shows progress for longer runs."),
+        )
+        for heading, detail in autoclicker_guide_items:
+            item = QWidget(objectName="guideItem")
+            item.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            item_layout = QVBoxLayout(item)
+            item_layout.setContentsMargins(0, 0, 0, 0)
+            item_layout.setSpacing(3)
+            item_layout.addWidget(QLabel(heading, objectName="guideHeading"))
+            description = QLabel(detail, objectName="guideDetail")
+            description.setWordWrap(True)
+            item_layout.addWidget(description)
+            guide_layout.addWidget(item)
+        guide_layout.addStretch(1)
+        self.autoclicker_guide_scroll.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.autoclicker_guide_scroll.setWidget(guide_body)
+        self.autoclicker_guide_card.layout().addWidget(self.autoclicker_guide_scroll)
+        self.autoclicker_guide_animation = QParallelAnimationGroup(self)
+        self.autoclicker_guide_min_animation = QPropertyAnimation(self.autoclicker_guide_scroll, b"minimumHeight")
+        self.autoclicker_guide_max_animation = QPropertyAnimation(self.autoclicker_guide_scroll, b"maximumHeight")
+        for animation in (self.autoclicker_guide_min_animation, self.autoclicker_guide_max_animation):
+            animation.setDuration(220)
+            animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+            self.autoclicker_guide_animation.addAnimation(animation)
+        self.autoclicker_guide_animation.finished.connect(self._autoclicker_guide_animation_finished)
+
+    def _add_tab_monitor_options(self, layout):
+        """Add the monitor-only switch, revealed with Developer tools."""
+        container = QWidget()
+        container_layout = QVBoxLayout(container)
+        container_layout.setContentsMargins(0, 0, 0, 0)
+        container_layout.setSpacing(0)
+        card = self._card(container_layout, "AUTOMATIC ACTIONS")
+        row = QHBoxLayout()
+        toggle = PillCheckBox()
+        toggle.setAccessibleName("Automatic actions")
+        toggle.setChecked(self.automatic)
+        toggle.toggled.connect(self._automatic_changed)
+        self.auto_checks.append(toggle)
+        row.addWidget(toggle)
+        text = QVBoxLayout()
+        text.addWidget(QLabel("Automatic actions", objectName="strongText"))
+        text.addWidget(QLabel("Turn off to monitor without sending mouse clicks or keys.", objectName="mutedText"))
+        row.addLayout(text, 1)
+        card.layout().addLayout(row)
+        layout.addWidget(container)
+        container.setVisible(self.developer_enabled)
+        self.monitor_containers.append(container)
+
+    def _repeat_mode_changed(self, checked):
+        self.repeat_count_field.setEnabled(True)
+
+    def _repeat_switch_changed(self, count_mode):
+        self.repeat_count_mode.setChecked(bool(count_mode))
+        self.repeat_until_mode.setChecked(not bool(count_mode))
+
+    def _update_repeat_option_cards(self, _checked=False):
+        for card, selected in (
+            (self.repeat_count_option_card, self.repeat_count_mode.isChecked()),
+            (self.repeat_until_option_card, self.repeat_until_mode.isChecked()),
+        ):
+            card.setProperty("selected", selected)
+            card.style().unpolish(card)
+            card.style().polish(card)
+            card.update()
+
+    def _repeat_count_edited(self, _value):
+        if not self.repeat_count_mode.isChecked():
+            self.repeat_count_mode.setChecked(True)
+
+    def _autoclicker_guide_height(self):
+        return max(72, min(320, self.height() - 560))
+
+    def _autoclicker_guide_animation_finished(self):
+        if not self.autoclicker_guide_expanded:
+            self.autoclicker_guide_scroll.hide()
+            self.autoclicker_guide_scroll.setMinimumHeight(0)
+            self.autoclicker_guide_scroll.setMaximumHeight(0)
+
+    def toggle_autoclicker_guide(self):
+        self.autoclicker_guide_expanded = not self.autoclicker_guide_expanded
+        self.autoclicker_guide_animation.stop()
+        self.autoclicker_guide_scroll.show()
+        if self.autoclicker_guide_expanded:
+            self.autoclicker_guide_button.setText("Collapse  ⌃")
+            self.autoclicker_guide_scroll.setMinimumHeight(0)
+            self.autoclicker_guide_scroll.setMaximumHeight(0)
+            start, end = 0, self._autoclicker_guide_height()
+        else:
+            self.autoclicker_guide_button.setText("Expand  ⌄")
+            start, end = self.autoclicker_guide_scroll.height(), 0
+        for animation in (self.autoclicker_guide_min_animation, self.autoclicker_guide_max_animation):
+            animation.setStartValue(start)
+            animation.setEndValue(end)
+        self.autoclicker_guide_animation.start()
+
+    def _autoclick_interval_ms(self):
+        if self.random_interval_check.isChecked():
+            lower = self.random_min_field.value()
+            upper = max(lower, self.random_max_field.value())
+            return random.randint(lower, upper)
+        hours, minutes, seconds, milliseconds = (field.value() for field in self.interval_fields)
+        return max(1, (((hours * 60 + minutes) * 60 + seconds) * 1000) + milliseconds)
+
+    def start_autoclicker(self):
+        if self.autoclicker_running:
+            return
+        self.autoclicker_running = True
+        self.autoclick_count = 0
+        self.autoclick_status.setText("●  Running")
+        self.autoclick_start_button.setEnabled(False)
+        self.autoclick_stop_button.setEnabled(True)
+        mode = "clicking" if self.automatic else "monitor-only (no clicks sent)"
+        self._autoclick_log_event(f"Started in {mode} mode.")
+        self._autoclick_tick()
+
+    def stop_autoclicker(self, reason=None):
+        if not getattr(self, "autoclicker_running", False):
+            return
+        self.autoclicker_running = False
+        self.autoclick_timer.stop()
+        self.autoclick_status.setText("●  Stopped")
+        self.autoclick_start_button.setEnabled(True)
+        self.autoclick_stop_button.setEnabled(False)
+        self._autoclick_log_event(reason or f"Stopped after {self.autoclick_count} scheduled click(s).")
+
+    def _autoclick_log_event(self, message):
+        if not hasattr(self, "autoclick_log"):
+            return
+        stamp = time.strftime("%H:%M:%S")
+        self.autoclick_log.append(f"<span style='color:#B6A6C9'>[{stamp}]</span>  {html.escape(message)}")
+        scrollbar = self.autoclick_log.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
+
+    def _autoclick_tick(self):
+        if not self.autoclicker_running:
+            return
+        if self.automatic:
+            button = {"Left": "left", "Right": "right", "Middle": "middle"}[self.mouse_button_combo.currentText()]
+            prior_pause = pyautogui.PAUSE
+            try:
+                pyautogui.PAUSE = 0
+                try:
+                    pyautogui.mouseDown(button=button, _pause=False)
+                finally:
+                    pyautogui.mouseUp(button=button, _pause=False)
+            except Exception as exc:
+                self.events.put(f"Autoclicker stopped: {exc}")
+                self.stop_autoclicker(f"Stopped because a click failed: {exc}")
+                return
+            finally:
+                pyautogui.PAUSE = prior_pause
+        self.autoclick_count += 1
+        if self.autoclick_count % 100 == 0:
+            verb = "clicks sent" if self.automatic else "scheduled cycles monitored"
+            self._autoclick_log_event(f"{self.autoclick_count} {verb}.")
+        if self.repeat_count_mode.isChecked() and self.autoclick_count >= self.repeat_count_field.value():
+            self.stop_autoclicker(f"Completed the configured run of {self.autoclick_count} clicks.")
+            return
+        delay = min(self._autoclick_interval_ms(), 2_147_483_647)
+        self.autoclick_timer.start(delay)
+
+    def _add_tab_developer_controls(self, layout, include_monitor_options=False):
+        """Add shared developer settings to a secondary feature tab."""
+        card = self._card(layout)
+        self.developer_control_cards.append(card)
+        if self.active_tab_name in ("Autoclicker", "Key Recorder"):
+            self.secondary_developer_cards[self.active_tab_name] = card
+        card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        developer_row = QHBoxLayout()
+        toggle = PillCheckBox()
+        toggle.setAccessibleName("Developer tools")
+        toggle.setChecked(self.developer_enabled)
+        toggle.toggled.connect(self._developer_tools_changed)
+        self.developer_checks.append(toggle)
+        developer_row.addWidget(toggle)
+        description = QVBoxLayout()
+        description.addWidget(QLabel("Developer tools", objectName="strongText"))
+        description.addWidget(QLabel("Show restart controls and activity logs.", objectName="mutedText"))
+        developer_row.addLayout(description, 1)
+        card.layout().addLayout(developer_row)
+
+        shortcut_container = QWidget()
+        shortcut_row = QHBoxLayout(shortcut_container)
+        shortcut_row.setContentsMargins(0, 0, 0, 0)
+        shortcut_row.setSpacing(8)
+        shortcut_text = QVBoxLayout()
+        shortcut_text.addWidget(QLabel("Activation shortcut", objectName="strongText"))
+        shortcut_text.addWidget(QLabel("Acts on the selected tab when its feature is available.", objectName="mutedText"))
+        shortcut_row.addSpacing(toggle.width() + 8)
+        shortcut_row.addLayout(shortcut_text, 1)
+        controls = QHBoxLayout()
+        controls.setSpacing(8)
+        value = QLabel("No shortcut saved", objectName="hotkeyValue")
+        value.setMinimumWidth(100)
+        value.setMaximumWidth(190)
+        value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.hotkey_values.append(value)
+        controls.addWidget(value)
+        record = QPushButton("Record", objectName="secondaryButton")
+        record.setFixedWidth(100)
+        record.clicked.connect(self.begin_hotkey_recording)
+        self.record_hotkey_buttons.append(record)
+        controls.addWidget(record)
+        shortcut_row.addLayout(controls)
+        card.layout().addWidget(shortcut_container)
+        if include_monitor_options:
+            self._add_tab_monitor_options(card.layout())
+
+        if NSEvent is None:
+            record.setEnabled(False)
+            value.setText("macOS keyboard monitor unavailable")
+
+    def _switch_page(self, page):
+        """Switch pages with one lightweight incoming fade to avoid redraw jitter."""
+        previous_animation = getattr(self, "_page_animation", None)
+        transition_pages = getattr(self, "_page_transition_pages", ())
+        if previous_animation is not None:
+            previous_animation.stop()
+        for transition_page in transition_pages:
+            transition_page.setGraphicsEffect(None)
+        self.page_stack.setStackingMode(QStackedLayout.StackingMode.StackOne)
+
+        if self.pages.currentWidget() is page:
+            return
+        self.pages.setCurrentWidget(page)
+        effect = QGraphicsOpacityEffect(page)
+        effect.setOpacity(0.0)
+        page.setGraphicsEffect(effect)
+        animation = QPropertyAnimation(effect, b"opacity", self)
+        animation.setDuration(220)
+        animation.setStartValue(0.0)
+        animation.setEndValue(1.0)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        def finish():
+            page.setGraphicsEffect(None)
+            self._page_animation = None
+            self._page_transition_pages = ()
+
+        animation.finished.connect(finish)
+        self._page_animation = animation
+        self._page_transition_pages = (page,)
+        animation.start()
+
+    def _card(self, parent_layout, heading=None):
+        card = QFrame(objectName="card")
+        card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(16, 13, 16, 13)
+        card_layout.setSpacing(8)
+        if heading:
+            card_layout.addWidget(QLabel(heading, objectName="sectionTitle"))
+        shadow = QGraphicsDropShadowEffect(card)
+        shadow.setBlurRadius(16)
+        shadow.setOffset(0, 3)
+        shadow.setColor(QColor(0, 0, 0, 45))
+        card.setGraphicsEffect(shadow)
+        parent_layout.addWidget(card)
+        return card
+
+    def _apply_styles(self):
+        self.setStyleSheet("""
+            QMainWindow { background: #100B1A; }
+            QWidget#backdrop { color: #F5ECFF; }
+            QFrame#header {
+                border: 1px solid rgba(190, 155, 225, 85); border-radius: 20px;
+                background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #21172F, stop:1 #3A1D49);
+            }
+            QFrame#card {
+                background-color: rgba(40, 29, 55, 170);
+                border: 1px solid rgba(173, 139, 205, 95); border-radius: 17px;
+            }
+            QLabel { color: #F3ECFA; background: transparent; }
+            QLabel#appTitle { font-size: 24px; font-weight: 700; }
+            QLabel#version { color: #C4B5FD; font-size: 11px; font-weight: 700; padding-bottom: 3px; }
+            QLabel#subtitle { color: #D0C2DF; font-size: 11px; }
+            QLabel#statusBadge { color: #F5ECFF; background: rgba(18, 12, 28, 145); border-radius: 17px; padding: 8px 12px; font-weight: 700; }
+            QLabel#sectionTitle { color: #BFAED0; font-size: 10px; font-weight: 700; }
+            QLabel#currentText { color: #F0E9F6; font-size: 14px; padding-top: 3px; }
+            QLabel#strongText { color: #F0E9F6; font-size: 13px; font-weight: 700; }
+            QLabel#hotkeyValue { color: #D8C5F5; background: rgba(18, 12, 28, 145); border: 1px solid rgba(173, 139, 205, 95); border-radius: 9px; padding: 6px 9px; font-size: 10px; font-weight: 700; }
+            QLabel#mutedText, QLabel#footer { color: #B6A6C9; font-size: 10px; }
+            QLabel#guideHeading { color: #F4ECFC; font-size: 11px; font-weight: 700; }
+            QLabel#guideDetail { color: #DDD2E9; font-size: 11px; }
+            QPushButton { color: #F2EAF8; border: 0; border-radius: 13px; padding: 9px 16px; font-weight: 700; }
+            QPushButton#primaryButton { background: #8B5CF6; min-width: 150px; }
+            QPushButton#primaryButton:hover { background: #9B70FF; }
+            QPushButton#secondaryButton { background: rgba(67, 48, 82, 220); }
+            QPushButton#tabButton { background: rgba(67, 48, 82, 100); border: 1px solid rgba(173, 139, 205, 95); color: #D9CDE7; min-width: 108px; }
+            QPushButton#tabButton:hover { background: rgba(111, 81, 137, 140); }
+            QPushButton#activeTab { background: rgba(139, 92, 246, 40); border: 1px solid #B99BFF; color: #E8DCFF; min-width: 120px; }
+            QPushButton#activeTab:hover { background: rgba(139, 92, 246, 75); }
+            QPushButton#restartButton { background: rgba(67, 48, 82, 220); padding: 7px 9px; min-width: 22px; font-size: 11px; }
+            QPushButton#secondaryButton:hover, QPushButton#restartButton:hover { background: rgba(88, 63, 107, 235); }
+            QPushButton:disabled { color: #A99BB7; background: rgba(67, 48, 82, 120); }
+            QPushButton#textButton { color: #C4B5FD; background: transparent; padding: 5px 8px; }
+            QPushButton#textButton:hover { color: #FFFFFF; background: rgba(139, 92, 246, 40); }
+            QCheckBox { spacing: 10px; background: transparent; }
+            QCheckBox#randomIntervalOption { color: #D9CDE7; spacing: 10px; padding: 7px 10px; border: 1px solid rgba(173, 139, 205, 75); border-radius: 12px; background: rgba(18, 12, 28, 50); }
+            QCheckBox#randomIntervalOption:checked { color: #F6EEFF; border-color: #8B5CF6; background: rgba(139, 92, 246, 35); }
+            QCheckBox#randomIntervalOption::indicator { width: 15px; height: 15px; border: 1px solid #9E83B5; border-radius: 8px; background: rgba(18, 12, 28, 180); }
+            QCheckBox#randomIntervalOption::indicator:checked { border: 1px solid #C9AEFF; background: #8B5CF6; }
+            QSpinBox#numberField { color: #F3ECFA; background: transparent; border: 0; border-radius: 0; padding: 4px 40px 4px 10px; selection-color: #FFFFFF; selection-background-color: #8B5CF6; }
+            QSpinBox#repeatCountField { color: #F3ECFA; background: transparent; border: 0; border-radius: 0; padding: 4px 40px 4px 10px; selection-color: #FFFFFF; selection-background-color: #8B5CF6; }
+            QSpinBox#numberField QLineEdit, QSpinBox#repeatCountField QLineEdit { color: #F3ECFA; background: transparent; border: 0; }
+            QSpinBox#numberField::up-button, QSpinBox#numberField::down-button,
+            QSpinBox#repeatCountField::up-button, QSpinBox#repeatCountField::down-button { subcontrol-origin: border; width: 36px; height: 17px; margin: 0; padding: 0; border: 0; background: transparent; }
+            QSpinBox#numberField::up-arrow, QSpinBox#numberField::down-arrow,
+            QSpinBox#repeatCountField::up-arrow, QSpinBox#repeatCountField::down-arrow { width: 0; height: 0; image: none; }
+            QComboBox#mouseButtonCombo { color: #F3ECFA; background: rgba(18, 12, 28, 190); border: 1px solid rgba(173, 139, 205, 120); border-radius: 10px; padding: 4px 34px 4px 10px; selection-background-color: #8B5CF6; }
+            QComboBox#mouseButtonCombo:focus { border: 1px solid #B99BFF; }
+            QComboBox#mouseButtonCombo::drop-down { subcontrol-origin: border; subcontrol-position: top right; width: 31px; border: 0; border-left: 1px solid rgba(173, 139, 205, 85); border-top-right-radius: 9px; border-bottom-right-radius: 9px; background: #382545; }
+            QComboBox#mouseButtonCombo::drop-down:hover { background: #63417E; }
+            QComboBox#mouseButtonCombo::down-arrow { width: 0; height: 0; image: none; }
+            QComboBox#mouseButtonCombo QAbstractItemView { color: #F3ECFA; background: #281D37; border: 1px solid rgba(173, 139, 205, 150); border-radius: 11px; padding: 5px; outline: 0; selection-background-color: transparent; }
+            QComboBox#mouseButtonCombo QAbstractItemView::item { min-height: 34px; padding: 6px 10px; border-radius: 7px; color: #E8DFF1; }
+            QComboBox#mouseButtonCombo QAbstractItemView::item:hover { background: rgba(139, 92, 246, 85); }
+            QComboBox#mouseButtonCombo QAbstractItemView::item:selected { background: #8B5CF6; color: #FFFFFF; }
+            QFrame#repeatModePill { background: transparent; border: 0; border-radius: 14px; }
+            QFrame#repeatOptionCard { background: rgba(18, 12, 28, 50); border: 1px solid rgba(173, 139, 205, 75); border-radius: 12px; }
+            QFrame#repeatOptionCard[selected="true"] { background: rgba(139, 92, 246, 35); border-color: #8B5CF6; }
+            QRadioButton#repeatModeOption { color: #D9CDE7; spacing: 10px; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; }
+            QRadioButton#repeatModeOption:checked { color: #F6EEFF; background: transparent; }
+            QRadioButton#repeatModeOption::indicator { width: 14px; height: 14px; border: 1px solid #9E83B5; border-radius: 7px; background: rgba(18, 12, 28, 180); }
+            QRadioButton#repeatModeOption::indicator:checked { border: 1px solid #C9AEFF; background: #8B5CF6; }
+            QScrollArea#mainScroll, QScrollArea#tabScroll, QWidget#mainScrollContent,
+            QScrollArea#guideScroll, QScrollArea#guideScroll QWidget { background: transparent; border: 0; }
+            QWidget#guideBody, QWidget#guideItem { background: transparent; }
+            QTextBrowser#changelogViewer { background: rgba(13, 9, 22, 185); color: #E8E0F0; border: 1px solid rgba(118, 89, 143, 125); border-radius: 10px; padding: 10px; font-size: 11px; }
+            QTextEdit#activityLog { background: rgba(13, 9, 22, 185); color: #E8E0F0; border: 1px solid rgba(118, 89, 143, 125); border-radius: 10px; padding: 9px; font-family: Menlo, monospace; font-size: 10px; }
+            QScrollBar:vertical { width: 8px; background: transparent; margin: 4px 2px; border: none; }
+            QScrollBar::handle:vertical { background: #76539A; border: none; border-radius: 4px; min-height: 30px; margin: 1px; }
+            QScrollBar::handle:vertical:hover { background: #A77BDF; }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; width: 0; border: none; }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; border: none; }
+        """)
+
+    def _guide_height(self):
+        return max(72, min(280, self.height() - 560))
+
+    def _guide_animation_finished(self):
+        if not self.guide_expanded:
+            self.guide_scroll.hide()
+            self.guide_scroll.setMinimumHeight(0)
+            self.guide_scroll.setMaximumHeight(0)
+
+    def toggle_guide(self):
+        self.guide_expanded = not self.guide_expanded
+        self.guide_animation.stop()
+        self.guide_scroll.show()
+        if self.guide_expanded:
+            self.guide_button.setText("Collapse  ⌃")
+            self.guide_scroll.setMinimumHeight(0)
+            self.guide_scroll.setMaximumHeight(0)
+            start, end = 0, self._guide_height()
+        else:
+            self.guide_button.setText("Expand  ⌄")
+            start, end = self.guide_scroll.height(), 0
+        for animation in (self.guide_min_animation, self.guide_max_animation):
+            animation.setStartValue(start)
+            animation.setEndValue(end)
+        self.guide_animation.start()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "autoclick_interval_row"):
+            direction = (
+                QBoxLayout.Direction.TopToBottom
+                if self.width() < 720 else QBoxLayout.Direction.LeftToRight
+            )
+            for responsive_row in (
+                self.autoclick_interval_row,
+                self.autoclick_range_row,
+                self.autoclick_mouse_row,
+            ):
+                responsive_row.setDirection(direction)
+        compact_window = self.width() < 720
+        for header_row, controls, header, status in self.header_layouts:
+            # Keep status/restart beside the title at compact widths instead
+            # of dropping the status badge onto a second row.
+            header_row.setDirection(QBoxLayout.Direction.LeftToRight)
+            header_row.setAlignment(controls, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            status.setMinimumWidth(94 if compact_window else 118)
+        for footer_row in self.footer_rows:
+            footer_row.setDirection(
+                QBoxLayout.Direction.TopToBottom if compact_window
+                else QBoxLayout.Direction.LeftToRight
+            )
+        if hasattr(self, "shortcut_row"):
+            direction = (
+                QBoxLayout.Direction.TopToBottom
+                if self.width() < 720 else QBoxLayout.Direction.LeftToRight
+            )
+            self.shortcut_row.setDirection(direction)
+            self.shortcut_row.setAlignment(
+                self.shortcut_controls,
+                Qt.AlignmentFlag.AlignLeft if self.width() < 720
+                else Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+            )
+        if getattr(self, "guide_expanded", False):
+            target = self._guide_height()
+            if self.guide_animation.state() == QParallelAnimationGroup.State.Running:
+                self.guide_min_animation.setEndValue(target)
+                self.guide_max_animation.setEndValue(target)
+            else:
+                self.guide_scroll.setMinimumHeight(target)
+                self.guide_scroll.setMaximumHeight(target)
+        if getattr(self, "autoclicker_guide_expanded", False):
+            target = self._autoclicker_guide_height()
+            if self.autoclicker_guide_animation.state() == QParallelAnimationGroup.State.Running:
+                self.autoclicker_guide_min_animation.setEndValue(target)
+                self.autoclicker_guide_max_animation.setEndValue(target)
+            else:
+                self.autoclicker_guide_scroll.setMinimumHeight(target)
+                self.autoclicker_guide_scroll.setMaximumHeight(target)
+
+    def _afk_mode_changed(self, checked):
+        self.afk_mode = bool(checked)
+        self.settings.setValue("afk_mode_enabled", self.afk_mode)
+        self.assistant.set_afk_mode(self.afk_mode)
+
+    def _automatic_changed(self, checked):
+        self.automatic = bool(checked)
+        for toggle in self.auto_checks:
+            if toggle.isChecked() != self.automatic:
+                toggle.setChecked(self.automatic)
+
+    def _developer_tools_changed(self, checked):
+        self.developer_enabled = bool(checked)
+        for toggle in self.developer_checks:
+            if toggle.isChecked() != self.developer_enabled:
+                previous_block_state = toggle.blockSignals(True)
+                toggle.setChecked(self.developer_enabled)
+                toggle.blockSignals(previous_block_state)
+        self.settings.setValue("developer_tools_enabled", self.developer_enabled)
+
+        # A QStackedWidget reports zero geometry for its inactive pages. Animate
+        # only the card on the visible page; update hidden cards immediately so
+        # they have fresh size hints when their tab is opened later.
+        start_heights = {}
+        visible_cards = {card for card in self.developer_control_cards if card.isVisible()}
+        for card in self.developer_control_cards:
+            previous = self._developer_card_animations.pop(card, None)
+            if previous is not None:
+                previous.stop()
+            card.setMinimumHeight(0)
+            if card in visible_cards:
+                start_height = card.height() or card.sizeHint().height()
+                start_heights[card] = max(1, start_height)
+                card.setMaximumHeight(max(1, start_height))
+            else:
+                card.setMaximumHeight(16777215)
+
+        self.automatic_container.setVisible(self.developer_enabled)
+        for restart_button in self.restart_buttons:
+            restart_button.setVisible(self.developer_enabled)
+        self.log_container.setVisible(self.developer_enabled)
+        if hasattr(self, "autoclick_log_card"):
+            self.autoclick_log_card.setVisible(self.developer_enabled)
+        for container in self.monitor_containers:
+            container.setVisible(self.developer_enabled)
+
+        for card, start_height in start_heights.items():
+            card.layout().invalidate()
+            card.layout().activate()
+            card.updateGeometry()
+            parent_layout = card.parentWidget().layout() if card.parentWidget() else None
+            if parent_layout is not None:
+                parent_layout.invalidate()
+                parent_layout.activate()
+            target_height = max(1, card.sizeHint().height())
+            if target_height == start_height:
+                card.setMaximumHeight(16777215)
+                continue
+            animation = QPropertyAnimation(card, b"maximumHeight", self)
+            animation.setDuration(480)
+            animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+            animation.setStartValue(start_height)
+            animation.setEndValue(target_height)
+
+            def finish(card=card, animation=animation):
+                if self._developer_card_animations.get(card) is not animation:
+                    return
+                card.setMaximumHeight(16777215)
+                self._developer_card_animations.pop(card, None)
+
+            animation.finished.connect(finish)
+            self._developer_card_animations[card] = animation
+            animation.start()
+
+    @staticmethod
+    def _event_key_name(event):
+        code = int(event.keyCode())
+        special_keys = {
+            53: "esc", 36: "enter", 48: "tab", 49: "space",
+            71: "numlock",
+            122: "f1", 120: "f2", 99: "f3", 118: "f4", 96: "f5",
+            97: "f6", 98: "f7", 100: "f8", 101: "f9", 109: "f10",
+            103: "f11", 111: "f12", 105: "f13", 107: "f14", 113: "f15",
+        }
+        if code in special_keys:
+            return special_keys[code]
+        for getter in (event.characters, event.charactersIgnoringModifiers):
+            characters = getter()
+            if characters:
+                character = str(characters)[0]
+                if character.isprintable() and not character.isspace():
+                    return character.lower()
+        return None
+
+    @staticmethod
+    def _event_modifiers(event):
+        flags = int(event.modifierFlags())
+        modifiers = []
+        if flags & int(NSEventModifierFlagControl):
+            modifiers.append("ctrl")
+        if flags & int(NSEventModifierFlagOption):
+            modifiers.append("alt")
+        if flags & int(NSEventModifierFlagShift):
+            modifiers.append("shift")
+        if flags & int(NSEventModifierFlagCommand):
+            modifiers.append("cmd")
+        return modifiers
+
+    @staticmethod
+    def _hotkey_spec(parts):
+        modifiers = [part for part in ("ctrl", "alt", "shift", "cmd") if part in parts]
+        key = next((part for part in parts if part not in modifiers), None)
+        if not modifiers or not key:
+            return ""
+        if key.isalnum() and len(key) == 1:
+            key_token = key
+        elif len(key) == 1:
+            key_token = f"<sym:{ord(key)}>"
+        else:
+            key_token = f"<{key}>"
+        return "+".join([*(f"<{modifier}>" for modifier in modifiers), key_token])
+
+    @staticmethod
+    def _hotkey_label(spec):
+        if not spec:
+            return "No shortcut saved"
+        names = {"ctrl": "Ctrl", "alt": "Alt", "shift": "Shift", "cmd": "⌘", "numlock": "Num Lock"}
+        symbol_names = {"+": "Plus", "-": "Minus", "*": "Asterisk", "/": "Slash", ".": "Period", ",": "Comma", "=": "Equals", "'": "Quote", '"': "Double Quote", "\\": "Backslash", "[": "Left Bracket", "]": "Right Bracket", "{": "Left Brace", "}": "Right Brace", "|": "Pipe", "<": "Less Than", ">": "Greater Than"}
+        parts = []
+        for token in spec.split("+"):
+            value = token.strip("<>").lower()
+            if value.startswith("sym:"):
+                try:
+                    parts.append(symbol_names.get(chr(int(value.split(":", 1)[1])), chr(int(value.split(":", 1)[1]))))
+                except (ValueError, OverflowError):
+                    parts.append(value)
+            else:
+                parts.append(names.get(value, value.upper() if value.startswith("f") and value[1:].isdigit() else value.upper()))
+        return " + ".join(parts)
+
+    def _refresh_hotkey_display(self):
+        for value in self.hotkey_values:
+            value.setText(self._hotkey_label(self.saved_hotkey))
+        for button in self.record_hotkey_buttons:
+            button.setText("Record")
+
+    def _remove_hotkey_monitors(self):
+        if NSEvent is not None:
+            for monitor in self.hotkey_monitors:
+                try:
+                    NSEvent.removeMonitor_(monitor)
+                except Exception as exc:
+                    self.events.put(f"Could not remove a keyboard monitor: {exc}")
+        self.hotkey_monitors = []
+
+    def _install_hotkey_monitors(self, recording=False):
+        self._remove_hotkey_monitors()
+        if NSEvent is None or (not recording and not self.saved_hotkey):
+            return
+
+        def handle(event):
+            try:
+                if event.isARepeat():
+                    return
+                key = self._event_key_name(event)
+                if recording:
+                    if key == "esc":
+                        self.hotkey_cancelled.emit()
+                        return
+                    modifiers = self._event_modifiers(event)
+                    if key and modifiers:
+                        spec = self._hotkey_spec([*modifiers, key])
+                        if spec:
+                            self.hotkey_recorded.emit(spec)
+                elif key:
+                    spec = self._hotkey_spec([*self._event_modifiers(event), key])
+                    if spec and spec == self.saved_hotkey:
+                        self.activation_hotkey_pressed.emit()
+            except Exception as exc:
+                self.hotkey_capture_failed.emit(str(exc))
+
+        try:
+            global_monitor = NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(
+                NSEventMaskKeyDown, handle
+            )
+            if global_monitor is not None:
+                self.hotkey_monitors.append(global_monitor)
+            local_monitor = NSEvent.addLocalMonitorForEventsMatchingMask_handler_(
+                NSEventMaskKeyDown, lambda event: (handle(event), event)[1]
+            )
+            if local_monitor is not None:
+                self.hotkey_monitors.append(local_monitor)
+            if global_monitor is None or local_monitor is None:
+                self._remove_hotkey_monitors()
+                raise RuntimeError("macOS did not create the keyboard event monitor")
+        except Exception as exc:
+            self.hotkey_monitors = []
+            self.hotkey_capture_failed.emit(str(exc))
+
+    def _start_hotkey_listener(self):
+        self._install_hotkey_monitors(recording=False)
+
+    def begin_hotkey_recording(self):
+        if NSEvent is None:
+            return
+        if self.hotkey_recording:
+            self._cancel_hotkey_recording()
+            return
+        self.hotkey_recording = True
+        for value in self.hotkey_values:
+            value.setText("Press modifier + key (Esc cancels)")
+            value.setToolTip("Use Ctrl, Option, Shift, or Command with a letter, number, or function key.")
+        for button in self.record_hotkey_buttons:
+            button.setText("Cancel")
+        self._install_hotkey_monitors(recording=True)
+
+    def _save_recorded_hotkey(self, value):
+        if not self.hotkey_recording:
+            return
+        self.hotkey_recording = False
+        self._remove_hotkey_monitors()
+        self.saved_hotkey = value
+        self.settings.setValue("activation_hotkey", value)
+        self._refresh_hotkey_display()
+        self.events.put(f"Activation shortcut saved: {self._hotkey_label(value)}.")
+        self._start_hotkey_listener()
+
+    def _cancel_hotkey_recording(self):
+        self.hotkey_recording = False
+        self._remove_hotkey_monitors()
+        self._refresh_hotkey_display()
+        self.events.put("Shortcut recording cancelled.")
+        self._start_hotkey_listener()
+
+    def _hotkey_recording_failed(self, error):
+        was_recording = self.hotkey_recording
+        self.hotkey_recording = False
+        self._remove_hotkey_monitors()
+        self._refresh_hotkey_display()
+        for value in self.hotkey_values:
+            value.setText("Check Input Monitoring")
+            value.setToolTip(str(error))
+        self.events.put(f"Shortcut recording/monitor failed: {error}. Check macOS Input Monitoring permission.")
+        if was_recording:
+            self._start_hotkey_listener()
+
+
+    def toggle_scanning_hotkey(self):
+        if self.active_tab_name == "Autoclicker":
+            if self.autoclicker_running:
+                self.stop_autoclicker()
+            else:
+                self.start_autoclicker()
+            return
+        if self.active_tab_name != "Desk Assistant":
+            # Key Recorder is still a placeholder; never start another tab's action.
+            return
+        thread = self.assistant.thread
+        if thread and thread.is_alive():
+            if self.assistant.stop_event.is_set():
+                QTimer.singleShot(120, self.toggle_scanning_hotkey)
+            else:
+                self.stop()
+        else:
+            self.start()
+
+    def _set_status(self, text):
+        self.status_badge.setText(f"●  {text}")
+        self.start_button.setEnabled(text not in {"Running", "Stopping"})
+        self.stop_button.setEnabled(text == "Running")
+
+    def _drain_events(self):
+        try:
+            while True:
+                message = self.events.get_nowait()
+                stamp = time.strftime("[%H:%M:%S]")
+                self.log_box.append(f"<span style='color:#9F8EAF'>{stamp}</span>  {message}")
+                self.current_label.setText(message)
+                alive = bool(self.assistant.thread and self.assistant.thread.is_alive())
+                if message == "Stopped.":
+                    self._set_status("Stopped")
+                elif alive and self.assistant.stop_event.is_set():
+                    self._set_status("Stopping")
+                else:
+                    self._set_status("Running" if alive else "Stopped")
+        except queue.Empty:
+            pass
+
+    def start(self):
+        self.assistant.start()
+        self._set_status("Running")
+        if not self.automatic:
+            self.events.put("Monitor-only mode: no clicks or key presses will be sent.")
+
+    def stop(self):
+        self.assistant.stop()
+        self._set_status("Stopping" if self.assistant.thread and self.assistant.thread.is_alive() else "Stopped")
+
+    def restart(self):
+        self.stop_autoclicker()
+        self.assistant.stop()
+        self._remove_hotkey_monitors()
+        self._set_status("Restarting")
+        self.current_label.setText("Stopping the scanner before restart…")
+        for restart_button in self.restart_buttons:
+            restart_button.setEnabled(False)
+        self.restart_timer = QTimer(self)
+        self.restart_timer.timeout.connect(self._finish_restart)
+        self.restart_timer.start(100)
+
+    def _finish_restart(self):
+        thread = self.assistant.thread
+        if thread and thread.is_alive():
+            return
+        self.restart_timer.stop()
+        os.execv(sys.executable, [sys.executable, *sys.argv])
+
+    def closeEvent(self, event):
+        self.stop_autoclicker()
+        self.assistant.stop()
+        self._remove_hotkey_monitors()
+        thread = self.assistant.thread
+        if thread and thread.is_alive():
+            thread.join(timeout=0.8)
+        event.accept()
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setStyle("Fusion")
+
+    splash = BootSplash()
+    splash.show()
+    splash.raise_()
+
+    def initialize_main_window():
+        try:
+            pyautogui.screenshot()
+        except Exception as exc:
+            splash.close()
+            QMessageBox.critical(
+                None, "Screen capture unavailable",
+                "Allow Terminal / Python screen recording permission in macOS System Settings > "
+                "Privacy & Security > Screen & System Audio Recording, then reopen Terminal.\n\n" + str(exc),
+            )
+            app.exit(1)
+            return
+
+        window = TaskAssistantWindow()
+
+        def finish_startup():
+            splash._timer.stop()
+            splash.set_ready()
+            window.show()
+            splash.close()
+
+        remaining = max(0, 900 - int((time.monotonic() - splash._started) * 1000))
+        QTimer.singleShot(remaining, finish_startup)
+
+    QTimer.singleShot(70, initialize_main_window)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

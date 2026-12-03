@@ -1,0 +1,301 @@
+# Changelog
+
+## 0.4.58 — Use the RTA splash logo
+
+- Replace the single-letter launch mark with an RTA badge.
+
+## 0.4.57 — Add an animated launch screen
+
+- Show a short purple startup splash with an animated progress bar while screen capture is checked and the main window initializes.
+
+## 0.4.56 — Match the random interval selection style
+
+- Style the random interval option as a rounded selectable row with the same indicator and selected state used by the repeat choices.
+
+## 0.4.55 — Retry unchanged desk E prompts
+
+- After accepting a desk task, send a quick E press, recheck the same prompt crop, and retry up to three times only when its label or text remains unchanged.
+
+## 0.4.54 — Paint spinbox fields without native background
+
+- Draw the number field and rounded arrow segment directly so platform backgrounds cannot show through as black blocks.
+
+## 0.4.53 — Remove native spinbox button blocks
+
+- Disable native spin buttons and draw one custom rounded arrow segment to eliminate the dark rectangles around the arrows.
+
+## 0.4.52 — Clean repeat option background
+
+- Remove the extra frame around both repeat choices and let the count arrows blend into their row while keeping the input outline and divider.
+
+## 0.4.51 — Match repeat count reference sizing
+
+- Keep the repeat label visible beside a compact count field, retain its divider, and leave the arrow segment without an outer border.
+
+## 0.4.50 — Keep divider, remove arrow perimeter
+
+- Draw the number field border only up to the arrow divider, removing the extra outer stroke around each arrow segment.
+
+## 0.4.49 — Remove inner repeat count outline
+
+- Keep the repeat option card as the only outline around its row; show the count, arrows, and clicks label integrated without a nested border.
+
+## 0.4.48 — Remove arrow segment outlines
+
+- Remove the divider stroke from spinbox arrow segments while keeping their rounded background.
+
+## 0.4.47 — Join repeat count and unit
+
+- Place the “clicks” suffix inside a single rounded count control, with no redundant inner outline.
+
+## 0.4.46 — Match spinbox divider to dropdowns
+
+- End the editable number field outline at a light divider before the arrow segment.
+
+## 0.4.45 — Align Developer tools settings
+
+- Align the shortcut description and AFK controls with the Developer tools switch and label.
+
+## 0.4.44 — Reliable Developer tools resizing across tabs
+
+- Keep Developer tools cards collapsing and expanding correctly on Desk Assistant, Autoclicker, and Key Recorder.
+
+## 0.4.43 — Consistent repeat option rows
+
+- Make both rounded repeat choices the same full width and place the click count field inside its repeat option.
+
+## 0.4.42 — Smooth Developer tools resizing
+
+- Animate the Developer tools cards’ height over 480 ms when developer-only sections collapse or return.
+
+## 0.4.41 — Slower developer tools fade
+
+- Restore a slower 420 ms developer controls fade without resizing their layout during the transition.
+
+## 0.4.40 — Keep shortcut and AFK controls available
+
+- Keep activation shortcut and AFK settings visible when Developer tools are off; only developer-only actions, logs, and restart controls collapse.
+
+## 0.4.39 — Fixed header height
+
+- Fix the header height so the title, subtitle, and status badge stay grouped instead of spreading vertically in a tall window.
+
+## 0.4.38 — Reliable Developer tools visibility
+
+- Replace interrupted size/fade transitions with direct visibility updates so developer sections collapse and return reliably across tabs.
+
+## 0.4.37 — Developer controls collapse fix
+
+- Prevent synced Developer tools toggles from recursively restarting their visibility animations, so hidden sections collapse and reappear reliably.
+
+## 0.4.36 — Repeat switch outline
+
+- Remove the dark outline from the vertical repeat switch track and thumb.
+
+## 0.4.35 — Hide developer settings when disabled
+
+- Hide activation shortcut and AFK settings when Developer tools are off, including on secondary tabs.
+- Collapse those settings with the existing developer tools animation.
+
+## 0.4.34 — Autoclicker control polish
+
+- Draw each numeric field as one outlined box with a connected dark arrow segment and working up/down click zones, without a divider between the arrows.
+- Replace the repeat mode row highlight with a vertical animated pill switch that selects either repeat mode.
+
+## 0.4.33 — Compact header alignment
+
+- Keep the Stopped/Running badge beside the title on narrow windows and reduce its width to prevent it dropping below the title.
+
+## 0.4.32 — Autoclicker developer controls
+
+- Hide the Autoclicker action log while Developer tools are off, and animate it with the other developer-only controls.
+
+## 0.4.31 — Focused AFK scanning
+
+- Scan cached AFK prompt locations directly with Apple Vision instead of running Tesseract on both crops before the full Vision scan.
+- Preserve full-area fallback when neither cached location contains a prompt.
+
+## 0.4.30 — Resize and action feedback
+
+- Let scroll content shrink to the window and reflow headers and footers on narrow layouts to prevent right-edge clipping.
+- Log when detected actions are held by monitor-only mode, cooldown, foreground focus, or out-of-range click coordinates.
+- Send click and E-key events without PyAutoGUI's extra post-event pause.
+
+## 0.4.29 — Faster scan cadence
+
+- Scan on a 250 ms target cadence and avoid adding a full interval after OCR has already taken time.
+- Shorten the post-reply pause before the quick task E-prompt check.
+- Keep the two-frame task confirmation and required E hold duration for reliability.
+
+## 0.4.28 — Copy prompt and responsive layout
+
+- Improve Ctrl+C choice recognition with higher-resolution focused scans, alternate OCR layouts, and tolerant reading of faint shortcut text.
+- Let the app content reflow when the window narrows instead of imposing a wide minimum layout; keep the autoclicker settings vertically scrollable at compact widths.
+- Dim and disable Desk Assistant’s Start button while scanning is active or stopping.
+
+## 0.4.27 — Autoclicker input styling
+
+- Match numeric fields to the mouse-button dropdown with an outlined box and contrasting arrow segment.
+- Remove the divider between the up/down arrow buttons so the arrow segment is continuous.
+
+## 0.4.26 — Consistent footer label
+
+- Add “RTA: Roblox Task Assistant” to the Desk Assistant footer to match the other tabs.
+
+## 0.4.25 — Footer label
+
+- Label the non-Desk tabs with “RTA: Roblox Task Assistant.”
+
+## 0.4.24 — Feature scope label
+
+- Keep the Southwest Florida label specific to Desk Assistant; use a general app label on other tabs.
+
+## 0.4.23 — Autoclicker layout and repeat selector
+
+- Replace the repeat selector’s static highlight with a vertical sliding pill.
+- Place Developer tools directly below the Autoclicker start and stop controls, and keep the Action Log at the bottom of the tab.
+- Put a Changelog link at the bottom of each tab and reset a tab’s scroll position to the top when opening it.
+- Disable Desk Assistant’s Stop button while scanning is stopped or stopping.
+
+## 0.4.22 — Spin arrow divider
+
+- Add a dark separator between the spin box arrows while keeping their outside edge within the number field’s existing outline.
+
+## 0.4.21 — Autoclicker guide
+
+- Add an expandable Autoclicker guide covering interval settings, random ranges, mouse buttons, repeat modes, monitor-only behavior, and the action log.
+
+## 0.4.20 — AFK mode guide
+
+- Explain when AFK mode is appropriate, how it checks cached monitor and phone crops, and when it falls back to a full task-area scan.
+
+## 0.4.19 — Autoclicker control fixes
+
+- Make the repeat mode selector read as one vertical pill, with a clear selected state.
+- Make numeric arrow clicks step reliably, including the repeat count field; changing its count selects finite repeat mode.
+- Join the up/down arrow buttons into one outlined vertical control.
+
+## 0.4.18 — AFK prompt caching and action retry
+
+- Add Desk Assistant AFK mode in the Developer tools card. It learns monitor/task and phone prompt crops, checks both first, then scans the full task area if neither finds a prompt.
+- Recognize OCR's “anwser call” and “anwser email” spellings as valid E actions in normal and AFK scanning.
+- Retry an unchanged E prompt after a short delay, up to three attempts.
+- Place Automatic actions at the bottom of the Developer tools card on every tab; it remains hidden when Developer tools is off.
+
+## 0.4.17 — Polished controls and smoother tabs
+
+- Restyle every numeric field with a larger vertical arrow pill; clicking a step arrow changes and selects the number.
+- Refresh the mouse-button dropdown and repeat-mode selector to match the app’s purple theme.
+- Use a single incoming-page fade to reduce jitter while switching tabs.
+- Add an Autoclicker action log for starts, stops, errors, and periodic progress.
+
+## 0.4.16 — Autoclicker layout fix
+
+- Add vertical scrolling to the secondary tabs so controls remain accessible in shorter windows instead of being clipped.
+- Give the random interval and mouse selection controls consistent input heights.
+
+## 0.4.15 — Faster Desk Assistant scans
+
+- Reduce the scan interval from 450 ms to 350 ms so Desk Assistant checks for tasks and follow-up prompts sooner.
+
+## 0.4.14 — Autoclicker tab
+
+- Add a configurable autoclicker in the same card-and-button style as Desk Assistant, with fixed or randomized intervals, left/right/middle mouse buttons, finite repeats, and repeat-until-stopped mode.
+- Route the shared activation shortcut to the selected tab; the Autoclicker shortcut toggles clicking, and monitor-only mode suppresses mouse input.
+- Add monitor-only / Automatic actions settings to the secondary tabs, shown only while Developer tools is enabled.
+
+## 0.4.13 — Shared tab controls and scoped shortcuts
+
+- Show Developer tools and activation shortcut settings on Desk Assistant, Autoclicker, and Key Recorder tabs.
+- Keep one saved shortcut synchronized across tabs and dispatch it only to the currently selected feature; the placeholder tabs do not start Desk Assistant scanning.
+
+## 0.4.12 — Developer tools visibility and repeat prompts
+
+- Move the Developer tools pill into its own setting card so it stays available while off; hide the Automatic actions card, Restart controls, and Activity Log until enabled.
+- Keep the Developer tools card at its content height so its label, switch, and description stay together.
+- Move activation shortcut recording into the Developer tools card and tighten the page layout so controls stay grouped when the window is tall.
+- Clear the E-prompt latch when a new dialogue appears, so repeated Answer Call or Answer Email prompts can trigger E even if OCR misses the blank transition frame.
+
+## 0.4.11 — Walking-task dismissal
+
+- Dismiss recognized walking errands by selecting only screenshot-confirmed refusal or non-walking alternatives such as **Maybe later**, **I'll just email the PDF**, and **I'll keep the copy**. If no clear option is visible, leave the prompt untouched and do not send E.
+- Keep task-accepting replies such as **On it** classified as positive desk responses.
+
+## 0.4.10 — Desk Assistant tab and smoother switching
+
+- Rename the game-specific Task Assistant tab to **Desk Assistant** while keeping the product name Roblox Task Assistant.
+- Slow the eased page crossfade so tab controls remain visible longer during transitions.
+
+## 0.4.9 — Tab transition fix
+
+- Fix tab switching by setting the stacking mode on the QStackedWidget's QStackedLayout, enabling the outgoing/incoming page crossfade without breaking navigation.
+
+## 0.4.8 — Native shortcut capture and responsive controls
+
+- Replace the crashing third-party keyboard listener with native macOS event monitors for shortcut recording and activation.
+- Animate the Developer tools reveal of Restart and Activity Log; hide both when the pill is off.
+- Use a consistent app-title and version header across Task Assistant, Autoclicker, Key Recorder, and Changelog, with a subtitle for each view and a Developer-gated Restart button on every view.
+- Put the main page in a vertical scroll area so short window heights do not squeeze the settings and activity cards.
+- Crossfade outgoing and incoming tab pages with eased timing; animate the Activity Log height and opacity together when Developer tools is toggled.
+- Keep version and stopped status visible on each tool page, and label task scanning separately from future-tool controls.
+- Improve window resizing by keeping collapsed cards and headers compact; slightly increase task scan button height.
+- Keep the full app name in the subtitle; RTA remains a short form in documentation only.
+
+## 0.4.7 — Developer visibility and recorder stability
+
+- Make Developer tools a saved pill setting; show Restart and Activity Log only while it is on.
+- Show the version on the Changelog page as well as the feature tabs.
+- Give each tab its own status display and distinguish task scanning controls from the disabled future-tool controls.
+- Handle keyboard-listener errors without letting cleanup exceptions close the app.
+- Tighten collapsed-card and header sizing to remove excess spacing.
+- Clarify that E-prompt reading and desk-task handling are specific to Roblox Southwest Florida.
+
+## 0.4.6 — Shortcut settings and tool tabs
+
+- Add a recordable global shortcut to start or stop scanning, with the saved combination visible in Automatic actions.
+- Add blank Autoclicker and Key Recorder tabs for future tools.
+- Add a Developer button in Automatic actions that opens a blank placeholder for future controls and diagnostics.
+- Use RTA as the short name for Roblox Task Assistant.
+
+## 0.4.5 — One-scan task follow-up
+
+- Run one fast scan for the task-specific E prompt after a supported reply.
+- If the prompt label is missing or unreadable, send E anyway because this follow-up is guaranteed.
+- Keep the scan focused on the play area and retain label checks for new email/call prompts.
+
+## 0.4.4 — Immediate task follow-up
+
+- Send the expected E action directly after a supported desk reply, after a brief UI transition pause.
+- Skip the extra OCR scan, task-specific E-label detection, and action cooldown for this guaranteed follow-up.
+- Keep label and E-badge verification for opening new emails and calls.
+
+## 0.4.3 — Task follow-up actions
+
+- After a supported task reply closes, send the expected E hold without depending on the task-specific label text.
+- Keep label-based E detection for answering the next email or call; recognize restart PC prompts as well.
+- Limit primary Vision OCR to the play area below the top HUD strip.
+
+## 0.4.2 — Native Vision detection
+
+- Switched primary screen reading to on-device Apple Vision fast OCR with text boxes for full-frame task, response, and prompt detection.
+- Kept focused Tesseract checks for the E key and as an automatic fallback if Vision is unavailable.
+- Improved OCR tolerance for duplicate-payment wording and the short “On it” reply.
+
+## 0.4.1 — Faster follow-up scans
+
+- Increased the recurring task scan cadence and immediately re-check for the next task after a response or E interaction.
+- Cleaned noisy E prompt OCR labels such as “Answer Call ny” and “Open Email f” to their supported action labels.
+- Changed Changelog navigation to show release notes in the main window, with a Back button and a brief fade.
+
+## 0.4.0 — Detection update
+
+- Added wider OCR fallback for task dialogue cards and tighter scans for response buttons.
+- Improved E prompt reading with higher-resolution prompt crops and a compact, high-contrast key-badge scan.
+- Tightened prompt-label validation so words in ordinary message text are less likely to be mistaken for an E action.
+- Added OCR-tolerant matching for chargeback and highlighted error-code tasks, plus customer receipt resend prompts.
+- Kept printing, shredding, server/UPS, and other walking requests ignored. Unclear tasks and replies remain untouched.
+- Added a Changelog button at the bottom of the main window.
+
+## Earlier versions
+
+Earlier release notes were not recorded in this file.
