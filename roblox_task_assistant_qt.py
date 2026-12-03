@@ -29,6 +29,13 @@ except ImportError:
     NSEventModifierFlagControl = 0
     NSEventModifierFlagOption = 0
     NSEventModifierFlagShift = 0
+if sys.platform == "win32":
+    try:
+        from pynput import keyboard as pynput_keyboard
+    except ImportError:
+        pynput_keyboard = None
+else:
+    pynput_keyboard = None
 from PySide6.QtCore import (
     Qt, QEvent, QTimer, QPropertyAnimation, QParallelAnimationGroup, QEasingCurve, Property,
     QSettings, Signal, QObject, QUrl,
@@ -49,13 +56,14 @@ GITHUB_REPOSITORY_URL = f"https://github.com/{GITHUB_REPOSITORY}"
 
 
 def latest_repository_version():
-    """Read the private repository version using the user's Git Keychain login."""
+    """Read the private repository version using the configured Git credential helper."""
     environment = os.environ.copy()
     environment.update({
         "GIT_TERMINAL_PROMPT": "0",
         "GCM_INTERACTIVE": "never",
-        "GIT_ASKPASS": "/usr/bin/false",
     })
+    if sys.platform == "darwin":
+        environment["GIT_ASKPASS"] = "/usr/bin/false"
     try:
         credential_result = subprocess.run(
             ["git", "credential", "fill"],
@@ -754,9 +762,9 @@ class TaskAssistantWindow(QMainWindow):
         auto_row.addLayout(auto_text, 1)
         automatic_card.layout().addLayout(auto_row)
 
-        if NSEvent is None:
+        if not self._hotkeys_supported():
             self.record_hotkey_button.setEnabled(False)
-            self.hotkey_value.setText("macOS keyboard monitor unavailable")
+            self.hotkey_value.setText("Keyboard shortcut support unavailable")
         self.automatic_container.setVisible(self.developer_enabled)
 
         self.guide_card = self._card(layout)
@@ -783,7 +791,7 @@ class TaskAssistantWindow(QMainWindow):
         guide_layout.setContentsMargins(4, 4, 8, 4)
         guide_layout.setSpacing(10)
         guide_items = (
-            ("Quick start", "1. Open Roblox and leave it visible. 2. Allow Screen Recording, Accessibility, and Input Monitoring for the app or Terminal running this assistant in macOS System Settings > Privacy & Security. Reopen the app after changing permissions. 3. Turn on the standalone Developer tools pill to show the Automatic actions settings. 4. Turn Automatic actions off to watch without input, or on to allow clicks and key presses. Optionally record an activation shortcut there. 5. Click Start task scanning. Keep Roblox in front while it works; use Stop task scanning when you want it to pause."),
+            ("Quick start", ("1. Open Roblox and leave it visible. 2. Allow screen capture and input access for the app. On macOS, grant Screen Recording, Accessibility, and Input Monitoring in System Settings > Privacy & Security, then reopen the app. On Windows, run the app in your normal desktop session (not a secure desktop). 3. Turn on Developer tools to show Automatic actions and shortcut settings. 4. Turn Automatic actions off to monitor without input, or on to allow clicks and key presses. 5. Start scanning and keep Roblox in front.")),
             ("What you’ll see", "Current Activity shows the latest detected task or wait state. Turn on the standalone Developer tools pill to show Automatic actions, the Activity Log, and Restart controls. If nothing is detected, make sure the Southwest Florida task prompt is visible and Roblox is foregrounded."),
             ("1. Find the task", "The Task Assistant feature is specific to Roblox Southwest Florida. It checks the middle of the screen for supported desk tasks or labelled E action prompts. When it finds a prompt, it remembers that area to check it faster on the next scan."),
             ("AFK mode", "Use AFK mode when you plan to leave your camera still. It reuses cached screen crops for the monitor and phone prompts and checks those first. If neither crop finds a prompt, it scans the full task area and refreshes the cached locations when it finds the prompt again."),
@@ -842,7 +850,12 @@ class TaskAssistantWindow(QMainWindow):
         self.log_container.setVisible(self.developer_enabled)
 
         footer_row = QHBoxLayout()
-        footer = QLabel("RTA: Roblox Task Assistant · Screen Recording + Accessibility required · Input Monitoring for shortcut recording", objectName="footer")
+        footer_text = (
+            "RTA: Roblox Task Assistant · Screen capture and input access required · Global shortcut recording"
+            if sys.platform == "win32" else
+            "RTA: Roblox Task Assistant · Screen Recording + Accessibility required · Input Monitoring for shortcut recording"
+        )
+        footer = QLabel(footer_text, objectName="footer")
         footer.setWordWrap(True)
         self.footer_rows.append(footer_row)
         footer_row.addWidget(footer, 1)
@@ -1402,9 +1415,9 @@ class TaskAssistantWindow(QMainWindow):
         if include_monitor_options:
             self._add_tab_monitor_options(card.layout())
 
-        if NSEvent is None:
+        if not self._hotkeys_supported():
             record.setEnabled(False)
-            value.setText("macOS keyboard monitor unavailable")
+            value.setText("Keyboard shortcut support unavailable")
 
     def _switch_page(self, page):
         """Switch pages with one lightweight incoming fade to avoid redraw jitter."""
@@ -1736,7 +1749,11 @@ class TaskAssistantWindow(QMainWindow):
     def _hotkey_label(spec):
         if not spec:
             return "No shortcut saved"
-        names = {"ctrl": "Ctrl", "alt": "Alt", "shift": "Shift", "cmd": "⌘", "numlock": "Num Lock"}
+        names = {
+            "ctrl": "Ctrl", "alt": "Alt", "shift": "Shift",
+            "cmd": "Win" if sys.platform == "win32" else "⌘",
+            "numlock": "Num Lock",
+        }
         symbol_names = {"+": "Plus", "-": "Minus", "*": "Asterisk", "/": "Slash", ".": "Period", ",": "Comma", "=": "Equals", "'": "Quote", '"': "Double Quote", "\\": "Backslash", "[": "Left Bracket", "]": "Right Bracket", "{": "Left Brace", "}": "Right Brace", "|": "Pipe", "<": "Less Than", ">": "Greater Than"}
         parts = []
         for token in spec.split("+"):
@@ -1757,16 +1774,122 @@ class TaskAssistantWindow(QMainWindow):
             button.setText("Record")
 
     def _remove_hotkey_monitors(self):
-        if NSEvent is not None:
-            for monitor in self.hotkey_monitors:
+        for monitor in self.hotkey_monitors:
+            if NSEvent is not None and not hasattr(monitor, "stop"):
                 try:
                     NSEvent.removeMonitor_(monitor)
                 except Exception as exc:
                     self.events.put(f"Could not remove a keyboard monitor: {exc}")
+            elif hasattr(monitor, "stop"):
+                try:
+                    monitor.stop()
+                except Exception as exc:
+                    self.events.put(f"Could not stop the keyboard listener: {exc}")
         self.hotkey_monitors = []
+
+    @staticmethod
+    def _hotkeys_supported():
+        return NSEvent is not None or (
+            sys.platform == "win32" and pynput_keyboard is not None
+        )
+
+    @staticmethod
+    def _pynput_key_name(key):
+        character = getattr(key, "char", None)
+        if character and character.isprintable() and not character.isspace():
+            return character.lower()
+        name = str(getattr(key, "name", "") or "").lower()
+        aliases = {
+            "esc": "esc", "enter": "enter", "tab": "tab", "space": "space",
+            "num_lock": "numlock", "backspace": "backspace", "delete": "delete",
+            "insert": "insert", "home": "home", "end": "end", "page_up": "pageup",
+            "page_down": "pagedown", "up": "up", "down": "down", "left": "left",
+            "right": "right",
+        }
+        if name in aliases:
+            return aliases[name]
+        if name.startswith("f") and name[1:].isdigit():
+            return name
+        virtual_key = getattr(key, "vk", None)
+        if virtual_key is not None:
+            if 48 <= virtual_key <= 57 or 65 <= virtual_key <= 90:
+                return chr(virtual_key).lower()
+            punctuation = {
+                186: ";", 187: "=", 188: ",", 189: "-", 190: ".", 191: "/",
+                192: "`", 219: "[", 220: "\\", 221: "]", 222: "'",
+            }
+            if virtual_key in punctuation:
+                return punctuation[virtual_key]
+        return None
+
+    def _install_windows_hotkey_listener(self, recording=False):
+        if pynput_keyboard is None:
+            self.hotkey_capture_failed.emit("Install the pynput package to enable Windows shortcuts.")
+            return
+
+        pressed_modifiers = set()
+        pressed_keys = set()
+        keyboard = pynput_keyboard
+
+        def modifier_for(key):
+            name = str(getattr(key, "name", "") or "").lower()
+            if not name:
+                name = str(key).replace("Key.", "").lower()
+            if name.startswith("ctrl"):
+                return "ctrl"
+            if name.startswith("alt"):
+                return "alt"
+            if name.startswith("shift"):
+                return "shift"
+            if name in {"cmd", "cmd_l", "cmd_r", "win", "win_l", "win_r"}:
+                return "cmd"
+            return None
+
+        def on_press(key):
+            try:
+                modifier = modifier_for(key)
+                if modifier:
+                    pressed_modifiers.add(modifier)
+                    return
+                name = self._pynput_key_name(key)
+                if recording and name == "esc":
+                    self.hotkey_cancelled.emit()
+                    return
+                if not name or not pressed_modifiers or name in pressed_keys:
+                    return
+                pressed_keys.add(name)
+                ordered_modifiers = [
+                    value for value in ("ctrl", "alt", "shift", "cmd")
+                    if value in pressed_modifiers
+                ]
+                spec = self._hotkey_spec([*ordered_modifiers, name])
+                if recording and spec:
+                    self.hotkey_recorded.emit(spec)
+                elif spec and spec == self.saved_hotkey:
+                    self.activation_hotkey_pressed.emit()
+            except Exception as exc:
+                self.hotkey_capture_failed.emit(str(exc))
+
+        def on_release(key):
+            modifier = modifier_for(key)
+            if modifier:
+                pressed_modifiers.discard(modifier)
+            else:
+                name = self._pynput_key_name(key)
+                if name:
+                    pressed_keys.discard(name)
+
+        listener = keyboard.Listener(on_press=on_press, on_release=on_release)
+        listener.daemon = True
+        listener.start()
+        self.hotkey_monitors.append(listener)
 
     def _install_hotkey_monitors(self, recording=False):
         self._remove_hotkey_monitors()
+        if sys.platform == "win32":
+            if recording or self.saved_hotkey:
+                self._install_windows_hotkey_listener(recording)
+            return
         if NSEvent is None or (not recording and not self.saved_hotkey):
             return
 
@@ -1813,7 +1936,7 @@ class TaskAssistantWindow(QMainWindow):
         self._install_hotkey_monitors(recording=False)
 
     def begin_hotkey_recording(self):
-        if NSEvent is None:
+        if not self._hotkeys_supported():
             return
         if self.hotkey_recording:
             self._cancel_hotkey_recording()
@@ -1821,7 +1944,11 @@ class TaskAssistantWindow(QMainWindow):
         self.hotkey_recording = True
         for value in self.hotkey_values:
             value.setText("Press modifier + key (Esc cancels)")
-            value.setToolTip("Use Ctrl, Option, Shift, or Command with a letter, number, or function key.")
+            modifier_help = (
+                "Ctrl, Alt, Shift, or Windows" if sys.platform == "win32"
+                else "Ctrl, Option, Shift, or Command"
+            )
+            value.setToolTip(f"Use {modifier_help} with a letter, number, symbol, or function key.")
         for button in self.record_hotkey_buttons:
             button.setText("Cancel")
         self._install_hotkey_monitors(recording=True)
@@ -1849,10 +1976,14 @@ class TaskAssistantWindow(QMainWindow):
         self.hotkey_recording = False
         self._remove_hotkey_monitors()
         self._refresh_hotkey_display()
+        failure_hint = "Check keyboard permissions" if sys.platform == "win32" else "Check Input Monitoring"
         for value in self.hotkey_values:
-            value.setText("Check Input Monitoring")
+            value.setText(failure_hint)
             value.setToolTip(str(error))
-        self.events.put(f"Shortcut recording/monitor failed: {error}. Check macOS Input Monitoring permission.")
+        if sys.platform == "win32":
+            self.events.put(f"Windows shortcut recording/monitor failed: {error}. Check that pynput is installed and the app is running in your desktop session.")
+        else:
+            self.events.put(f"Shortcut recording/monitor failed: {error}. Check macOS Input Monitoring permission.")
         if was_recording:
             self._start_hotkey_listener()
 
@@ -1968,8 +2099,10 @@ def main():
             splash.close()
             QMessageBox.critical(
                 None, "Screen capture unavailable",
-                "Allow Terminal / Python screen recording permission in macOS System Settings > "
-                "Privacy & Security > Screen & System Audio Recording, then reopen Terminal.\n\n" + str(exc),
+                (("Check that Windows is not showing a secure desktop and that screen capture is available.\n\n"
+                  if sys.platform == "win32" else
+                  "Allow Terminal / Python screen recording permission in macOS System Settings > "
+                  "Privacy & Security > Screen & System Audio Recording, then reopen Terminal.\n\n") + str(exc)),
             )
             app.exit(1)
             return

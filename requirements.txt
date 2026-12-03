@@ -4,5 +4,6 @@ pyautogui
 pytesseract
 Pillow
 PySide6-Essentials>=6.8
-pyobjc-framework-Cocoa
+pyobjc-framework-Cocoa; sys_platform == "darwin"
+pynput>=1.7; sys_platform == "win32"
 PyInstaller>=6.22

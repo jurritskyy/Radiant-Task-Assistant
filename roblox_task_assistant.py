@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Roblox Task Assistant for macOS
+Roblox Task Assistant
 Experimental screen-based automation. Keep Roblox in the foreground.
 Unknown tasks are never acted on. Walking tasks are dismissed only through a clear decline response.
 """
@@ -30,13 +30,26 @@ import pyautogui
 import pytesseract
 from PIL import Image, ImageDraw, ImageTk
 from pytesseract import Output
-from AppKit import NSWorkspace
+try:
+    from AppKit import NSWorkspace
+except ImportError:
+    NSWorkspace = None
 
 import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Roblox Task Assistant"
-APP_VERSION = "0.4.59"
+APP_VERSION = "0.5.0"
+
+# Windows installers commonly place Tesseract here without adding it to PATH.
+if sys.platform == "win32":
+    for _tesseract_path in (
+        r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+        r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+    ):
+        if os.path.isfile(_tesseract_path):
+            pytesseract.pytesseract.tesseract_cmd = _tesseract_path
+            break
 
 # Performance: one coordinate-aware Vision fast pass per scan; Tesseract handles focused fallbacks.
 SCAN_INTERVAL = 0.25
@@ -329,6 +342,9 @@ class VisionOCR:
         threading.Thread(target=self._prepare, name="vision-ocr-setup", daemon=True).start()
 
     def _prepare(self):
+        if sys.platform != "darwin":
+            self.error = "Apple Vision OCR is only available on macOS; using Tesseract."
+            return
         source = os.path.join(os.path.dirname(__file__), "vision_ocr.swift")
         binary = os.path.join(tempfile.gettempdir(), f"roblox_task_assistant_vision_{os.getuid()}")
         try:
@@ -654,6 +670,18 @@ def clean_prompt_label(text: str) -> Optional[str]:
         for token in tokens if token not in PROMPT_FILLER_WORDS
     ]
 
+    # Answer Call is especially easy to misread on the small translucent badge:
+    # tolerate common OCR swaps/omissions, but only in the short label beside E.
+    if 2 <= len(tokens) <= 6:
+        answer_token = tokens[0]
+        call_token = tokens[1]
+        if len(tokens) >= 3 and difflib.SequenceMatcher(None, answer_token + call_token, "answer").ratio() >= 0.80:
+            answer_token, call_token = answer_token + call_token, tokens[2]
+        answer_score = difflib.SequenceMatcher(None, answer_token, "answer").ratio()
+        call_score = difflib.SequenceMatcher(None, call_token, "call").ratio()
+        if answer_score >= 0.74 and call_score >= 0.72:
+            return "answer call"
+
     # These are the labelled interactions seen in supported task flows. Prefix
     # matching is intentional: Tesseract often appends scene/UI fragments such
     # as "ny", "if x", or a clipped final glyph after the real label.
@@ -778,6 +806,19 @@ def find_e_prompt(snapshot: OCRSnapshot) -> Optional[str]:
                 continue
             if norm(key_text) == "e":
                 return "E " + (clean_prompt_label(label) or label)
+
+    # The Answer Call badge is sometimes unreadable while its text remains
+    # clear. That prompt is safe to act on from the distinctive label alone;
+    # keep the fallback inside the same central prompt band to avoid matching
+    # ordinary task prose elsewhere on screen.
+    for line in lines:
+        if (
+            clean_prompt_label(line.text) == "answer call"
+            and 0.28 <= line.cx / max(1, width) <= 0.84
+            and 0.20 <= line.cy / max(1, height) <= 0.78
+            and line.w <= round(width * 0.38)
+        ):
+            return "E answer call"
     return None
 
 
@@ -868,9 +909,27 @@ def dialogue_visible(snapshot: OCRSnapshot, category: str) -> bool:
 
 
 def frontmost_app_is_roblox() -> bool:
-    """Use macOS workspace state first; keep AppleScript as a fallback."""
+    """Check whether Roblox is foregrounded on macOS or Windows."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            user32.GetForegroundWindow.restype = wintypes.HWND
+            user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+            user32.GetWindowTextLengthW.restype = ctypes.c_int
+            user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+            user32.GetWindowTextW.restype = ctypes.c_int
+            handle = user32.GetForegroundWindow()
+            length = user32.GetWindowTextLengthW(handle)
+            title_buffer = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(handle, title_buffer, length + 1)
+            title = title_buffer.value
+            return "roblox" in title.lower()
+        except Exception:
+            return False
     try:
-        app = NSWorkspace.sharedWorkspace().frontmostApplication()
+        app = NSWorkspace.sharedWorkspace().frontmostApplication() if NSWorkspace else None
         if app is not None:
             name = (app.localizedName() or app.bundleIdentifier() or "").lower()
             if name:
@@ -1328,11 +1387,13 @@ class TaskAssistant:
                     # The accepted desk reply always needs E. After sending it,
                     # re-read the same prompt crop and retry only if that label
                     # is still present there.
-                    hold_seconds = 0.15
+                    # This is an actual in-game interaction, not a tap. Keep E
+                    # held long enough for Roblox's hold-to-interact prompts.
+                    hold_seconds = E_HOLD_MIN_SECONDS
                     while time.monotonic() - started < hold_seconds:
                         if self.stop_event.is_set():
                             break
-                        time.sleep(0.10)
+                        time.sleep(min(0.10, hold_seconds - (time.monotonic() - started)))
                 while not expected_followup and time.monotonic() - started < E_HOLD_MAX_SECONDS:
                     remaining = E_HOLD_MAX_SECONDS - (time.monotonic() - started)
                     time.sleep(min(E_PROMPT_POLL_SECONDS, max(0.0, remaining)))
@@ -1670,7 +1731,11 @@ class TaskAssistant:
                     self.handle_e(prompt)
 
             except pytesseract.pytesseract.TesseractNotFoundError:
-                self.emit("Tesseract was not found. Install it with: brew install tesseract")
+                if sys.platform == "win32":
+                    message = "Tesseract was not found. Install Tesseract for Windows and add it to PATH."
+                else:
+                    message = "Tesseract was not found. Install it with: brew install tesseract"
+                self.emit(message)
                 self.stop_event.wait(2)
             except RuntimeError as exc:
                 self.log_throttled("ocr_timeout", f"OCR timed out; skipping this scan and retrying: {exc}")
@@ -2081,7 +2146,9 @@ class App:
 
         tk.Label(
             outer,
-            text="Needs macOS Screen Recording and Accessibility permissions.",
+            text=("Windows screen capture and input access are required."
+                  if sys.platform == "win32" else
+                  "Needs macOS Screen Recording and Accessibility permissions."),
             background="#100B1A", foreground="#9F8EAF", font=("Helvetica", 9),
             anchor="w", padx=0, pady=0,
         ).pack(anchor="w", pady=(12, 0))
@@ -2233,8 +2300,10 @@ def main():
         root.withdraw()
         messagebox.showerror(
             "Screen capture unavailable",
-            "Allow Terminal / Python screen recording permission in macOS System Settings > "
-            "Privacy & Security > Screen & System Audio Recording, then reopen Terminal.\n\n" + str(exc),
+            (("Check Windows display permissions and close protected or secure desktops.\n\n"
+              if sys.platform == "win32" else
+              "Allow Terminal / Python screen recording permission in macOS System Settings > "
+              "Privacy & Security > Screen & System Audio Recording, then reopen Terminal.\n\n") + str(exc)),
         )
         return
     root = tk.Tk()

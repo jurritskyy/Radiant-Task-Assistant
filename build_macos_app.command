@@ -21,6 +21,7 @@ fi
   --osx-bundle-identifier "com.robloxtaskassistant.rta" \
   --icon "assets/RobloxTaskAssistant.icns" \
   --add-data "vision_ocr.swift:." \
+  --add-data "CHANGELOG.md:." \
   --hidden-import AppKit \
   --hidden-import Quartz \
   roblox_task_assistant_qt.py

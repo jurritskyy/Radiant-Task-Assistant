@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0 — Windows support and detection improvements
+
+- Port the desktop app to Windows with Tesseract OCR, Roblox foreground detection, global shortcuts, setup instructions, and a Windows build script.
+- Improve Answer Call recognition for common OCR errors and allow the clear prompt label to trigger E when OCR misses its badge, on both platforms.
+- Hold E for three seconds after accepting a desk task and retry when the same prompt remains visible.
+
+## 0.4.61 — Improve Answer Call prompt detection
+
+- Recognize common OCR misspellings of “Answer Call”; if the E badge is missed, a clear label in the central prompt area is enough to activate it.
+- Apply the shared detection improvement to macOS and Windows.
+
+## 0.4.60 — Add Windows support and improve task E actions
+
+- Make the Qt app and screen scanner platform-aware so Windows can use Tesseract OCR without Apple Vision or macOS frameworks.
+- Add Windows foreground Roblox detection, global shortcut recording, and a one-folder PyInstaller build.
+- Hold E for three seconds after an accepted desk task and retry only if the prompt remains unchanged in its original crop.
+- Add Windows setup and launch instructions; keep the existing macOS app workflow.
+
 ## 0.4.59 — Check private GitHub updates and package macOS app
 
 - Check the private repository version during startup through the macOS Git Keychain credential helper and show a link when a newer version is available.
