@@ -340,4 +340,7 @@
 
 ## Earlier versions
 
-Earlier release notes were not recorded in this file.
+### Pre-0.4.0 — Early Desk Assistant prototype
+
+- The earliest project screenshots and conversation show the initial Southwest Florida desk-task workflow handling in-game calls and emails across Payment Operations, Finance, IT, and Risk & Compliance.
+- The conversation and first available Git commit do not preserve exact release numbers or enough detail to split this prototype into individual releases. The v0.4.0 entry is the first version with a recoverable feature summary.
