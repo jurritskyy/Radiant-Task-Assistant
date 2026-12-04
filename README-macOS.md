@@ -5,7 +5,7 @@
 ## Requirements
 
 - macOS or Windows with Python 3
-- Tesseract OCR for screen text recognition (`brew install tesseract` on macOS; see [Windows setup](README-Windows.md) for Windows)
+- Tesseract OCR for screen text recognition (`brew install tesseract` on macOS; RTA detects common Homebrew paths even when launched from Finder; see [Windows setup](README-Windows.md) for Windows)
 - Swift command line tools for the native Apple Vision fast OCR backend (optional; Tesseract remains the fallback)
 - The Python packages in `requirements.txt`
 - macOS Screen Recording, Accessibility, and Input Monitoring permissions on macOS (Input Monitoring enables the global activation shortcut)
@@ -44,7 +44,7 @@ python3 roblox_task_assistant_qt.py
 
 For most users, download **RTA-macos.dmg** from the latest private GitHub Release, open it, and drag Roblox Task Assistant into Applications. If macOS blocks the unsigned app, Control-click it in Applications, choose **Open**, then confirm once.
 
-To build locally, run `build_macos_app.command` to create `dist/Roblox Task Assistant.app`, which can be launched from Finder. The app still needs Tesseract installed (`brew install tesseract`) and Screen Recording, Accessibility, and optional Input Monitoring permissions. The app uses your saved GitHub credential from macOS Keychain to check and download private releases. It downloads updates in the background, then installs one when you choose **Restart to update** or next close the app.
+To build locally, run `build_macos_app.command` to create `dist/Roblox Task Assistant.app`, which can be launched from Finder. The app needs Tesseract installed (`brew install tesseract`) for focused checks and fallback; RTA automatically searches standard Homebrew locations when launched from Finder. It also needs Screen Recording, Accessibility, and optional Input Monitoring permissions. The app uses your saved GitHub credential from macOS Keychain to check and download private releases. It downloads updates in the background, then installs one when you choose **Restart to update** or next close the app.
 
 ## Use
 
@@ -53,7 +53,7 @@ To build locally, run `build_macos_app.command` to create `dist/Roblox Task Assi
 3. Turn on the standalone **Developer tools** pill to show the **Automatic actions** card, Restart button, and Activity Log. For a first run, turn **Automatic actions** off to monitor what it recognizes; turn it on only when you want clicks and key presses. Use **Record** there to save a modifier-plus-key shortcut. The app uses native macOS key monitoring and requires Input Monitoring permission for global shortcuts.
 4. Watch **Current Activity** for detections and wait states. Use **Start task scanning** and **Stop task scanning** for the Southwest Florida feature. When Developer tools is off, the Automatic actions card, Restart controls, and Activity Log are hidden. Autoclicker and Key Recorder have their own tabs and controls.
 
-The scanner runs one Vision fast OCR pass on the play area below the top HUD strip and uses returned text boxes to identify task and response text. The E-key badge is small and can be hard to read, so it confirms likely supported labels with a focused Tesseract scan. Swift command line tools are used to compile the native helper in the background; the assistant uses Tesseract while that helper builds and continues to use it if Vision cannot start. Task scans run every 0.45 seconds. After it selects a supported desk-task reply, it pauses briefly and makes one fast scan for the task-specific E prompt. If the label is not found, it sends E anyway because that follow-up is guaranteed. New email and call prompts require a supported prompt label; a clear Answer Call label can still trigger E if OCR misses its badge. If it recognizes a desk task but cannot read a safe positive reply clearly, it leaves the task alone.
+The scanner runs one Vision fast OCR pass on the play area below the top HUD strip and uses returned text boxes to identify task and response text. The E-key badge is small and can be hard to read, so it confirms likely supported labels with a focused Tesseract scan. RTA looks for Tesseract in standard Homebrew locations even when launched from Finder. Swift command line tools are used to compile the native helper in the background; the assistant uses Tesseract while that helper builds and continues to use it if Vision cannot start. Task scans run every 0.45 seconds. After it selects a supported desk-task reply, it pauses briefly and makes one fast scan for the task-specific E prompt. If the label is not found, it sends E anyway because that follow-up is guaranteed. New email and call prompts require a supported prompt label; a clear Answer Call label can still trigger E if OCR misses its badge. If it recognizes a desk task but cannot read a safe positive reply clearly, it leaves the task alone.
 
 ## What it handles
 

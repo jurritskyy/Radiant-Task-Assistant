@@ -39,7 +39,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Roblox Task Assistant"
-APP_VERSION = "0.5.5"
+APP_VERSION = "0.5.6"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
     "For the packaged app, enable Roblox Task Assistant in System Settings > Privacy & Security > "
@@ -60,14 +60,26 @@ def macos_screen_permission_help() -> str:
     return MACOS_PACKAGED_PERMISSION_HELP if getattr(sys, "frozen", False) else MACOS_SOURCE_PERMISSION_HELP
 
 # Windows installers commonly place Tesseract here without adding it to PATH.
-if sys.platform == "win32":
-    for _tesseract_path in (
+_tesseract_candidates = []
+if sys.platform == "darwin":
+    # Finder-launched apps do not inherit Homebrew's shell PATH.
+    _tesseract_candidates.extend((
+        "/opt/homebrew/bin/tesseract",  # Apple Silicon Homebrew
+        "/usr/local/bin/tesseract",     # Intel Homebrew
+        "/opt/local/bin/tesseract",     # MacPorts
+    ))
+elif sys.platform == "win32":
+    _tesseract_candidates.extend((
         r"C:\Program Files\Tesseract-OCR\tesseract.exe",
         r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
-    ):
-        if os.path.isfile(_tesseract_path):
-            pytesseract.pytesseract.tesseract_cmd = _tesseract_path
-            break
+    ))
+_tesseract_from_path = shutil.which("tesseract")
+if _tesseract_from_path:
+    _tesseract_candidates.insert(0, _tesseract_from_path)
+for _tesseract_path in _tesseract_candidates:
+    if os.path.isfile(_tesseract_path) and os.access(_tesseract_path, os.X_OK):
+        pytesseract.pytesseract.tesseract_cmd = _tesseract_path
+        break
 
 # Performance: one coordinate-aware Vision fast pass per scan; Tesseract handles focused fallbacks.
 SCAN_INTERVAL = 0.25
@@ -1780,7 +1792,7 @@ class TaskAssistant:
                     message = "Tesseract was not found. Install Tesseract for Windows and add it to PATH."
                 else:
                     message = "Tesseract was not found. Install it with: brew install tesseract"
-                self.emit(message)
+                self.log_throttled("tesseract_missing", message)
                 self.stop_event.wait(2)
             except RuntimeError as exc:
                 self.log_throttled("ocr_timeout", f"OCR timed out; skipping this scan and retrying: {exc}")

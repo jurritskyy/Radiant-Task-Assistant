@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.6 — Find Homebrew Tesseract from Finder
+
+- Automatically locate Tesseract in common Apple Silicon, Intel Homebrew, MacPorts, and PATH locations, including when RTA is launched from Finder.
+- Document OCR setup in the Desk Assistant’s “How it handles tasks” guide and throttle missing-Tesseract log messages.
+
 ## 0.5.5 — Clarify macOS screen permission recovery
 
 - Explain that Finder's Open approval is separate from Screen Recording permission.
