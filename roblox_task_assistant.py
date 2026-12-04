@@ -39,7 +39,25 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Roblox Task Assistant"
-APP_VERSION = "0.5.4"
+APP_VERSION = "0.5.5"
+MACOS_PACKAGED_PERMISSION_HELP = (
+    "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
+    "For the packaged app, enable Roblox Task Assistant in System Settings > Privacy & Security > "
+    "Screen & System Audio Recording. Then fully quit and reopen the same copy from Applications.\n\n"
+    "If access is already enabled but RTA still reports no access, quit RTA and run this app-specific "
+    "reset in Terminal, then reopen RTA and enable it again:\n"
+    "tccutil reset ScreenCapture com.robloxtaskassistant.rta\n\n"
+    "If you run from source, grant access to the terminal app instead."
+)
+MACOS_SOURCE_PERMISSION_HELP = (
+    "For a source run, enable screen access for the terminal app (Terminal, iTerm, or your IDE) in "
+    "System Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen "
+    "that terminal app. Finder's Open approval does not grant screen access."
+)
+
+
+def macos_screen_permission_help() -> str:
+    return MACOS_PACKAGED_PERMISSION_HELP if getattr(sys, "frozen", False) else MACOS_SOURCE_PERMISSION_HELP
 
 # Windows installers commonly place Tesseract here without adding it to PATH.
 if sys.platform == "win32":
@@ -292,9 +310,7 @@ def capture_screen() -> np.ndarray:
             Quartz.CGRequestScreenCaptureAccess()
         if not Quartz.CGPreflightScreenCaptureAccess():
             raise PermissionError(
-                "macOS reports that Roblox Task Assistant does not currently have "
-                "Screen Recording access. Enable it for the app in System Settings, "
-                "then quit and reopen RTA."
+                "macOS reports that Roblox Task Assistant does not currently have Screen Recording access."
             )
 
         cg_image = Quartz.CGDisplayCreateImage(Quartz.CGMainDisplayID())
@@ -2331,11 +2347,7 @@ def main():
             "Screen capture unavailable",
             (("Check Windows display permissions and close protected or secure desktops.\n\n"
               if sys.platform == "win32" else
-              "For the packaged app, allow Roblox Task Assistant in macOS System Settings > "
-              "Privacy & Security > Screen & System Audio Recording. If you run from source, "
-              "allow your terminal app instead. Quit and reopen the same app after changing "
-              "permission. If RTA was moved after permission was granted, remove its old "
-              "entry and add the copy in Applications.\n\n") + str(exc)),
+              macos_screen_permission_help() + "\n\n") + str(exc)),
         )
         return
     root = tk.Tk()

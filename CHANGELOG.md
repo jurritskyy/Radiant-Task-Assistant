@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.5 — Clarify macOS screen permission recovery
+
+- Explain that Finder's Open approval is separate from Screen Recording permission.
+- Give packaged-app and source-run permission steps, plus a targeted TCC reset command for a stale RTA permission entry.
+
 ## 0.5.4 — Apply the RTA logo
 
 - Use the supplied RTA artwork for the macOS and Windows app icons and the startup screen.
