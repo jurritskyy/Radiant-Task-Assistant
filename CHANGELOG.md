@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1 — Automatic updates and simpler installation
+
+- Download newer private GitHub Releases in the background and install the matching Mac or Windows build when the app restarts.
+- Publish macOS disk images and Windows installers, along with update archives, from tagged releases.
+
 ## 0.5.0 — Windows support and detection improvements
 
 - Port the desktop app to Windows with Tesseract OCR, Roblox foreground detection, global shortcuts, setup instructions, and a Windows build script.

@@ -1,76 +1,12 @@
 # Roblox Task Assistant
 
-**Roblox Task Assistant (RTA)** is a desktop helper for the E prompts and desk tasks in the Roblox game **Southwest Florida**. Those detection and task-response features are specific to that game. The Autoclicker is a separate configurable tool, and Key Recorder is its own feature area. On macOS, RTA uses Apple Vision fast OCR with Tesseract for focused checks and fallback; on Windows, it uses Tesseract. Text positions and task rules locate dialogue, choices, and labelled action prompts. The scanner is experimental; use monitor-only mode first and supervise it while it runs.
+Roblox Task Assistant (RTA) helps with supported desk tasks in Roblox Southwest Florida and includes a configurable autoclicker. The Desk Assistant is specific to Southwest Florida.
 
-## Requirements
+## Install
 
-- macOS or Windows with Python 3
-- Tesseract OCR for screen text recognition (`brew install tesseract` on macOS; see [Windows setup](README-Windows.md) for Windows)
-- Swift command line tools for the native Apple Vision fast OCR backend (optional; Tesseract remains the fallback)
-- The Python packages in `requirements.txt`
-- macOS Screen Recording, Accessibility, and Input Monitoring permissions on macOS (Input Monitoring enables the global activation shortcut)
+- [macOS setup and install guide](README-macOS.md)
+- [Windows setup, GitHub, and install guide](README-Windows.md)
 
-## First-time setup
+Tagged GitHub releases provide Mac disk images and Windows installers. The packaged app can download newer private releases and apply them when it restarts.
 
-For Windows setup and build steps, see [README-Windows.md](README-Windows.md). The steps below describe macOS.
-
-From the project folder:
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python3 -m pip install --upgrade pip
-python3 -m pip install -r requirements.txt
-```
-
-Install Tesseract if it is not already installed:
-
-```bash
-brew install tesseract
-```
-
-In **System Settings > Privacy & Security**, allow Screen Recording and Accessibility for the app that runs the assistant (usually Terminal). Allow Input Monitoring too if you want to use the global activation shortcut. Quit and reopen that app after changing permissions.
-
-## Launch
-
-After setup, open `Open Roblox Task Assistant.command` in Finder. You can also launch it from an activated environment:
-
-```bash
-source .venv/bin/activate
-python3 roblox_task_assistant_qt.py
-```
-
-## Build a macOS app
-
-Run `build_macos_app.command` to create `dist/Roblox Task Assistant.app`, which can be launched from Finder. The app still needs Tesseract installed (`brew install tesseract`) and Screen Recording, Accessibility, and optional Input Monitoring permissions. The private-repository update check uses the GitHub credential saved in macOS Keychain by Git; it never stores a token in the app bundle. Update notices link to the repository and do not replace files automatically.
-
-## Use
-
-1. Open Roblox and bring the task dialogue or action prompt into view.
-2. Start the assistant and keep Roblox in the foreground. The assistant will wait if another app is active.
-3. Turn on the standalone **Developer tools** pill to show the **Automatic actions** card, Restart button, and Activity Log. For a first run, turn **Automatic actions** off to monitor what it recognizes; turn it on only when you want clicks and key presses. Use **Record** there to save a modifier-plus-key shortcut. The app uses native macOS key monitoring and requires Input Monitoring permission for global shortcuts.
-4. Watch **Current Activity** for detections and wait states. Use **Start task scanning** and **Stop task scanning** for the Southwest Florida feature. When Developer tools is off, the Automatic actions card, Restart controls, and Activity Log are hidden. Autoclicker and Key Recorder have their own tabs and controls.
-
-The scanner runs one Vision fast OCR pass on the play area below the top HUD strip and uses returned text boxes to identify task and response text. The E-key badge is small and can be hard to read, so it confirms likely supported labels with a focused Tesseract scan. Swift command line tools are used to compile the native helper in the background; the assistant uses Tesseract while that helper builds and continues to use it if Vision cannot start. Task scans run every 0.45 seconds. After it selects a supported desk-task reply, it pauses briefly and makes one fast scan for the task-specific E prompt. If the label is not found, it sends E anyway because that follow-up is guaranteed. New email and call prompts require a supported prompt label; a clear Answer Call label can still trigger E if OCR misses its badge. If it recognizes a desk task but cannot read a safe positive reply clearly, it leaves the task alone.
-
-## What it handles
-
-- **Desk requests:** supported PC restarts, payment and checkout checks, chargebacks, merchant onboarding reminders, and customer-receipt resends. It selects a clearly positive reply (for example, **Sure thing**, **Will do**, or **On it**), then sends the expected E hold after the reply closes, without depending on the changing task-action label. At the desk it still checks the labelled **Answer Email** or **Answer Call** prompt before opening the next request. The E badge scan now retries multiple localized OCR readings to handle UI scaling and translucent prompt backgrounds; ordinary task-message words such as “update” are not treated as an action prompt. It holds E for at least 3 seconds and up to 5 seconds, releasing sooner if the label changes or disappears.
-- **Highlighted-text shortcut:** selects **Ctrl+C** and stops; if the broad OCR pass misses the buttons, it re-reads the response area with a focused scan. It does not press E.
-- **Walking-task dismissal:** for printing, copies, reports, shredding, and server or UPS errands, it clicks only a clearly recognized decline or non-walking alternative. Screenshot-confirmed choices include **Maybe later**, **Nah**, **I'm on break**, **I'm a little busy at the moment**, **It's probably fine**, **I'll keep the copy**, **I'll just email the PDF**, and **I'll delete the report**. It does not accept the errand or send E for it. If no clear dismissal is visible, it leaves the task untouched.
-- **Unclear tasks or replies:** left untouched rather than guessed. Destructive or refusal options are not treated as positive replies.
-
-## Troubleshooting
-
-- **“Waiting: bring Roblox to the foreground”**: click Roblox and keep it active. The assistant will not send input while another app is in front.
-- **It sees the task but does not choose a reply**: make sure the full task dialogue and response buttons are visible, wait for the display to settle, and review the OCR details in Activity Log. It intentionally does not click if it cannot identify a safe positive option.
-- **Vision unavailable**: Tesseract is used automatically. Install Apple’s Swift command line tools to enable the Vision helper. Tesseract is still needed for the focused E-key check and fallback.
-- **Screen capture or click/key permissions fail**: check Screen Recording and Accessibility permissions for the launcher process, then quit and reopen it.
-
-## Release notes
-
-The app includes a **Changelog** button at the bottom of the main window. The full release history is also in [CHANGELOG.md](CHANGELOG.md).
-
-## Updating
-
-The main scanner and version are in `roblox_task_assistant.py`; the Qt interface is in `roblox_task_assistant_qt.py`. Update `APP_VERSION` in the scanner module when preparing a new release. The launcher runs the project-local `.venv` when it exists.
+See [CHANGELOG.md](CHANGELOG.md) for release notes.

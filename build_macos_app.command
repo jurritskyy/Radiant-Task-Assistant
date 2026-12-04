@@ -4,7 +4,7 @@ cd "${0:A:h}"
 
 if [[ ! -x ".venv/bin/python" ]]; then
   print "The project virtual environment is missing. Create it and install requirements first."
-  read "?Press Return to close..."
+  if [[ -t 0 ]]; then read "?Press Return to close..."; fi
   exit 1
 fi
 
@@ -28,4 +28,4 @@ fi
 .venv/bin/python assets/finalize_macos_app.py
 
 print "Built: dist/Roblox Task Assistant.app"
-read "?Press Return to close..."
+if [[ -t 0 ]]; then read "?Press Return to close..."; fi

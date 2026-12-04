@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import random
 import html
-import base64
 import json
 import queue
 import re
@@ -50,65 +49,18 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import QRectF
 
 from roblox_task_assistant import APP_NAME, APP_VERSION, TaskAssistant
+from auto_updater import download_latest_update, schedule_install_and_restart
 
 GITHUB_REPOSITORY = "jurritskyy/Roblox-Task-Assistant"
 GITHUB_REPOSITORY_URL = f"https://github.com/{GITHUB_REPOSITORY}"
 
 
 def latest_repository_version():
-    """Read the private repository version using the configured Git credential helper."""
-    environment = os.environ.copy()
-    environment.update({
-        "GIT_TERMINAL_PROMPT": "0",
-        "GCM_INTERACTIVE": "never",
-    })
-    if sys.platform == "darwin":
-        environment["GIT_ASKPASS"] = "/usr/bin/false"
-    try:
-        credential_result = subprocess.run(
-            ["git", "credential", "fill"],
-            input="protocol=https\nhost=github.com\n\n",
-            capture_output=True, text=True, timeout=3.0, env=environment,
-        )
-        credentials = dict(
-            line.split("=", 1) for line in credential_result.stdout.splitlines()
-            if "=" in line
-        )
-        token = credentials.get("password", "")
-        if credential_result.returncode or not token:
-            return ""
-
-        request = urllib.request.Request(
-            f"https://api.github.com/repos/{GITHUB_REPOSITORY}/contents/roblox_task_assistant.py?ref=main",
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {token}",
-                "User-Agent": "Roblox-Task-Assistant-Update-Check",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-        )
-        with urllib.request.urlopen(request, timeout=4.0) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-        source = base64.b64decode(payload["content"]).decode("utf-8", errors="replace")
-        match = re.search(
-            r"(?m)^APP_VERSION\s*=\s*['\"](\d+(?:\.\d+){1,3})['\"]", source
-        )
-        if not match:
-            return ""
-        remote_version = tuple(int(part) for part in match.group(1).split("."))
-        local_version = tuple(int(part) for part in APP_VERSION.split("."))
-        width = max(len(remote_version), len(local_version))
-        if remote_version + (0,) * (width - len(remote_version)) > local_version + (0,) * (width - len(local_version)):
-            return match.group(1)
-    except Exception:
-        # A missing Keychain credential or offline connection should never
-        # prevent the main app from opening.
-        return ""
-    return ""
-
+    """Download the latest platform package if a newer private release exists."""
+    return download_latest_update(APP_VERSION)
 
 class UpdateCheckSignals(QObject):
-    finished = Signal(str)
+    finished = Signal(object)
 
 
 class ModernSpinBox(QSpinBox):
@@ -617,19 +569,20 @@ class TaskAssistantWindow(QMainWindow):
         self.timer.timeout.connect(self._drain_events)
         self.timer.start(140)
 
-    def show_update_notice(self, version):
+    def show_update_notice(self, update):
+        if not update or not update.get("archive"):
+            return
+        self.settings.setValue("pending_update_archive", update["archive"])
         dialog = QMessageBox(self)
-        dialog.setWindowTitle("Update available")
+        dialog.setWindowTitle("Update downloaded")
         dialog.setIcon(QMessageBox.Icon.Information)
-        dialog.setText(f"Roblox Task Assistant v{version} is available on GitHub.")
-        dialog.setInformativeText(
-            "Open the repository to review the update. The app will not replace files automatically."
-        )
-        open_button = dialog.addButton("Open repository", QMessageBox.ButtonRole.AcceptRole)
+        dialog.setText(f"Roblox Task Assistant v{update['version']} is ready to install.")
+        dialog.setInformativeText("Restart now to apply the update, or close the app later to install it then.")
+        restart_button = dialog.addButton("Restart to update", QMessageBox.ButtonRole.AcceptRole)
         dialog.addButton("Later", QMessageBox.ButtonRole.RejectRole)
         dialog.exec()
-        if dialog.clickedButton() is open_button:
-            QDesktopServices.openUrl(QUrl(GITHUB_REPOSITORY_URL))
+        if dialog.clickedButton() is restart_button:
+            self.close()
 
     def _build_ui(self):
         root = StarBackdrop()
@@ -2065,6 +2018,10 @@ class TaskAssistantWindow(QMainWindow):
         thread = self.assistant.thread
         if thread and thread.is_alive():
             thread.join(timeout=0.8)
+        pending_update = str(self.settings.value("pending_update_archive", "") or "")
+        if pending_update and Path(pending_update).is_file():
+            if schedule_install_and_restart(pending_update):
+                self.settings.remove("pending_update_archive")
         event.accept()
 
 
@@ -2077,14 +2034,14 @@ def main():
     splash.show()
     splash.raise_()
     update_signals = UpdateCheckSignals()
-    startup_state = {"window": None, "update_version": ""}
+    startup_state = {"window": None, "update_info": None}
 
-    def update_check_finished(version):
+    def update_check_finished(update_info):
         splash.set_status("Starting")
-        startup_state["update_version"] = version
+        startup_state["update_info"] = update_info
         window = startup_state["window"]
-        if version and window and window.isVisible():
-            QTimer.singleShot(250, lambda: window.show_update_notice(version))
+        if update_info and window and window.isVisible():
+            QTimer.singleShot(250, lambda: window.show_update_notice(update_info))
 
     update_signals.finished.connect(update_check_finished)
     threading.Thread(
@@ -2115,9 +2072,9 @@ def main():
             splash.set_ready()
             window.show()
             splash.close()
-            if startup_state["update_version"]:
-                version = startup_state["update_version"]
-                QTimer.singleShot(250, lambda: window.show_update_notice(version))
+            if startup_state["update_info"]:
+                update_info = startup_state["update_info"]
+                QTimer.singleShot(250, lambda: window.show_update_notice(update_info))
 
         remaining = max(0, 900 - int((time.monotonic() - splash._started) * 1000))
         QTimer.singleShot(remaining, finish_startup)

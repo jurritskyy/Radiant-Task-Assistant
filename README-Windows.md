@@ -26,7 +26,7 @@ On the first Git operation, Git Credential Manager should open a browser sign-in
 git pull
 ```
 
-The app's startup update check reads the saved Git credential through Git Credential Manager to check the private repository. It never stores a GitHub token in the app. If Git is not installed, you are not signed in, or the network is unavailable, the check is skipped and the app still starts. GitHub access is also required to fetch updates; it is separate from running the app after setup.
+The app uses the saved Git Credential Manager sign-in to check for and download private GitHub Releases. It never stores a GitHub token in the app. If Git is missing, you are not signed in, or the network is unavailable, the check is skipped and the app still starts. Updates install when you choose **Restart to update** or next close the app.
 
 ## Run from source
 
@@ -41,13 +41,15 @@ py -3 -m venv .venv
 
 You can also double-click `Open Roblox Task Assistant.bat` after setup.
 
-## Build a Windows app folder
+## Install or build
 
-Run `build_windows.bat`. It creates `dist\Roblox Task Assistant\Roblox Task Assistant.exe`; distribute the entire folder, not only the executable. Tesseract must still be installed on each computer. The build script must run on Windows; a macOS build cannot produce or verify a Windows executable.
+For most users, download **Roblox Task Assistant Setup.exe** from the latest private GitHub Release and run it. The installer places the app under your user profile and adds Start Menu and optional desktop shortcuts. Tesseract OCR must still be installed separately.
+
+To build locally, run `build_windows.bat`. It creates a portable app folder at `dist\Roblox Task Assistant\Roblox Task Assistant.exe`. The script must run on Windows; a macOS build cannot produce or verify a Windows executable.
 
 ## Shortcuts and input
 
-Windows global shortcut recording uses `pynput`; the app monitors keyboard input while it is open. Keep the app and Roblox in the same interactive desktop session. Windows secure desktops, such as UAC prompts and lock screens, cannot be captured or controlled. The private GitHub update check uses Git Credential Manager credentials if Git for Windows is installed and signed in; update checking is optional and does not block startup.
+Windows global shortcut recording uses `pynput`; the app monitors keyboard input while it is open. Keep the app and Roblox in the same interactive desktop session. Windows secure desktops, such as UAC prompts and lock screens, cannot be captured or controlled. Git Credential Manager must be signed in to access private release updates; update checking is optional and does not block startup.
 
 ## Safety and use
 
