@@ -48,7 +48,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import QRectF
 
-from roblox_task_assistant import APP_NAME, APP_VERSION, TaskAssistant
+from roblox_task_assistant import APP_NAME, APP_VERSION, TaskAssistant, capture_screen
 from auto_updater import download_latest_update, schedule_install_and_restart
 
 GITHUB_REPOSITORY = "jurritskyy/Roblox-Task-Assistant"
@@ -2051,7 +2051,7 @@ def main():
 
     def initialize_main_window():
         try:
-            pyautogui.screenshot()
+            capture_screen()
         except Exception as exc:
             splash.close()
             QMessageBox.critical(

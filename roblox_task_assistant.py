@@ -39,7 +39,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Roblox Task Assistant"
-APP_VERSION = "0.5.2"
+APP_VERSION = "0.5.3"
 
 # Windows installers commonly place Tesseract here without adding it to PATH.
 if sys.platform == "win32":
@@ -283,6 +283,35 @@ def norm(value: str) -> str:
 
 
 def capture_screen() -> np.ndarray:
+    if sys.platform == "darwin":
+        # Capture in-process so macOS evaluates Screen Recording access for the
+        # RTA app itself instead of a child `screencapture` command.
+        import Quartz
+
+        if not Quartz.CGPreflightScreenCaptureAccess():
+            Quartz.CGRequestScreenCaptureAccess()
+        if not Quartz.CGPreflightScreenCaptureAccess():
+            raise PermissionError(
+                "macOS reports that Roblox Task Assistant does not currently have "
+                "Screen Recording access. Enable it for the app in System Settings, "
+                "then quit and reopen RTA."
+            )
+
+        cg_image = Quartz.CGDisplayCreateImage(Quartz.CGMainDisplayID())
+        if cg_image is None:
+            raise RuntimeError("CoreGraphics could not capture the main display.")
+        from AppKit import NSBitmapImageRep
+
+        bitmap = NSBitmapImageRep.alloc().initWithCGImage_(cg_image)
+        width, height = bitmap.pixelsWide(), bitmap.pixelsHigh()
+        row_bytes = bitmap.bytesPerRow()
+        if width <= 0 or height <= 0 or bitmap.bitsPerPixel() != 32:
+            raise RuntimeError("CoreGraphics returned an unsupported screen image format.")
+        pixels = np.frombuffer(bitmap.bitmapData(), dtype=np.uint8)
+        pixels = pixels[:height * row_bytes].reshape(height, row_bytes)
+        rgba = pixels[:, :width * 4].reshape(height, width, 4)
+        return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
+
     shot = pyautogui.screenshot()
     return cv2.cvtColor(np.array(shot), cv2.COLOR_RGB2BGR)
 
@@ -2294,7 +2323,7 @@ class App:
 
 def main():
     try:
-        pyautogui.screenshot()
+            capture_screen()
     except Exception as exc:
         root = tk.Tk()
         root.withdraw()

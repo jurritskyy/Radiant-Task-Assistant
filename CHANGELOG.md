@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.3 — Capture the screen inside the app
+
+- Replace the macOS `screencapture` subprocess with in-process CoreGraphics capture so macOS checks Screen Recording access for RTA itself.
+- Check and request macOS Screen Recording access at startup, and describe the screen-reading purpose in the app bundle.
+
 ## 0.5.2 — Fix macOS installation and permission guidance
 
 - Add an Applications shortcut to the macOS disk image so users can drag the app into Applications.

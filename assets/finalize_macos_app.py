@@ -23,6 +23,9 @@ info["CFBundleDisplayName"] = "Roblox Task Assistant"
 info["CFBundleShortVersionString"] = version
 info["CFBundleVersion"] = version
 info["NSHighResolutionCapable"] = True
+info["NSScreenCaptureUsageDescription"] = (
+    "RTA reads the visible Roblox task prompt to recognize and assist with supported tasks."
+)
 with PLIST.open("wb") as file:
     plistlib.dump(info, file, sort_keys=False)
 
