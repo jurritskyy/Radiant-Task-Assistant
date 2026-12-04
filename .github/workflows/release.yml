@@ -24,9 +24,11 @@ jobs:
         run: zsh ./build_macos_app.command
       - name: Package Mac install image and update archive
         run: |
-          mkdir -p dist/release
+          mkdir -p dist/release dist/dmg-staging
           ditto -c -k --sequesterRsrc --keepParent "dist/Roblox Task Assistant.app" "dist/release/RTA-macos.zip"
-          hdiutil create -volname "Roblox Task Assistant" -srcfolder "dist/Roblox Task Assistant.app" -ov -format UDZO "dist/release/RTA-macos.dmg"
+          ditto "dist/Roblox Task Assistant.app" "dist/dmg-staging/Roblox Task Assistant.app"
+          ln -s /Applications dist/dmg-staging/Applications
+          hdiutil create -volname "Roblox Task Assistant" -srcfolder "dist/dmg-staging" -ov -format UDZO "dist/release/RTA-macos.dmg"
       - uses: actions/upload-artifact@v4
         with:
           name: rta-macos
@@ -46,7 +48,7 @@ jobs:
       - name: Windows source smoke check
         run: |
           python -m compileall -q auto_updater.py roblox_task_assistant.py roblox_task_assistant_qt.py
-          python -c "import auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == '0.5.1'"
+          python -c "import auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == '0.5.2'"
       - name: Build app folder
         run: |
           python assets\make_windows_icon.py

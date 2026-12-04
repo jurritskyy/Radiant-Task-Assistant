@@ -39,7 +39,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Roblox Task Assistant"
-APP_VERSION = "0.5.1"
+APP_VERSION = "0.5.2"
 
 # Windows installers commonly place Tesseract here without adding it to PATH.
 if sys.platform == "win32":
@@ -2302,8 +2302,11 @@ def main():
             "Screen capture unavailable",
             (("Check Windows display permissions and close protected or secure desktops.\n\n"
               if sys.platform == "win32" else
-              "Allow Terminal / Python screen recording permission in macOS System Settings > "
-              "Privacy & Security > Screen & System Audio Recording, then reopen Terminal.\n\n") + str(exc)),
+              "For the packaged app, allow Roblox Task Assistant in macOS System Settings > "
+              "Privacy & Security > Screen & System Audio Recording. If you run from source, "
+              "allow your terminal app instead. Quit and reopen the same app after changing "
+              "permission. If RTA was moved after permission was granted, remove its old "
+              "entry and add the copy in Applications.\n\n") + str(exc)),
         )
         return
     root = tk.Tk()

@@ -2058,8 +2058,11 @@ def main():
                 None, "Screen capture unavailable",
                 (("Check that Windows is not showing a secure desktop and that screen capture is available.\n\n"
                   if sys.platform == "win32" else
-                  "Allow Terminal / Python screen recording permission in macOS System Settings > "
-                  "Privacy & Security > Screen & System Audio Recording, then reopen Terminal.\n\n") + str(exc)),
+                  "For the packaged app, allow Roblox Task Assistant in macOS System Settings > "
+                  "Privacy & Security > Screen & System Audio Recording. If you run from source, "
+                  "allow your terminal app instead. Quit and reopen the same app after changing "
+                  "permission. If RTA was moved after permission was granted, remove its old "
+                  "entry and add the copy in Applications.\n\n") + str(exc)),
             )
             app.exit(1)
             return

@@ -29,7 +29,7 @@ Install Tesseract if it is not already installed:
 brew install tesseract
 ```
 
-In **System Settings > Privacy & Security**, allow Screen Recording and Accessibility for the app that runs the assistant (usually Terminal). Allow Input Monitoring too if you want to use the global activation shortcut. Quit and reopen that app after changing permissions.
+In **System Settings > Privacy & Security**, allow Screen Recording and Accessibility for the app that runs the assistant. For the packaged app, enable **Roblox Task Assistant**; when running from source, enable your terminal app (usually Terminal). Allow Input Monitoring too if you want to use the global activation shortcut. Quit and reopen the same app after changing permissions. If you granted access before moving the packaged app into Applications, remove the old permission entry and add the copy in Applications.
 
 ## Launch
 
@@ -67,7 +67,7 @@ The scanner runs one Vision fast OCR pass on the play area below the top HUD str
 - **“Waiting: bring Roblox to the foreground”**: click Roblox and keep it active. The assistant will not send input while another app is in front.
 - **It sees the task but does not choose a reply**: make sure the full task dialogue and response buttons are visible, wait for the display to settle, and review the OCR details in Activity Log. It intentionally does not click if it cannot identify a safe positive option.
 - **Vision unavailable**: Tesseract is used automatically. Install Apple’s Swift command line tools to enable the Vision helper. Tesseract is still needed for the focused E-key check and fallback.
-- **Screen capture or click/key permissions fail**: check Screen Recording and Accessibility permissions for the launcher process, then quit and reopen it.
+- **Screen capture or click/key permissions fail**: for the packaged app, check Screen Recording and Accessibility for **Roblox Task Assistant**; for source runs, check the terminal app. Quit and reopen the same app. If the packaged app was moved after permission was granted, remove its old Screen Recording entry and add the Applications copy.
 
 ## Release notes
 
