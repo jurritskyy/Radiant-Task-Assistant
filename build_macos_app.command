@@ -22,6 +22,7 @@ fi
   --icon "assets/RobloxTaskAssistant.icns" \
   --add-data "vision_ocr.swift:." \
   --add-data "CHANGELOG.md:." \
+  --add-data "assets/RTA-transparent.png:assets" \
   --hidden-import AppKit \
   --hidden-import Quartz \
   roblox_task_assistant_qt.py

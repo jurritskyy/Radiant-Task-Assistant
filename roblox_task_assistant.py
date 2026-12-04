@@ -39,7 +39,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Roblox Task Assistant"
-APP_VERSION = "0.5.3"
+APP_VERSION = "0.5.4"
 
 # Windows installers commonly place Tesseract here without adding it to PATH.
 if sys.platform == "win32":

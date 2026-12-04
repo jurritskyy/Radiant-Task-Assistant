@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.4 — Apply the RTA logo
+
+- Use the supplied RTA artwork for the macOS and Windows app icons and the startup screen.
+
 ## 0.5.3 — Capture the screen inside the app
 
 - Replace the macOS `screencapture` subprocess with in-process CoreGraphics capture so macOS checks Screen Recording access for RTA itself.

@@ -39,7 +39,7 @@ from PySide6.QtCore import (
     Qt, QEvent, QTimer, QPropertyAnimation, QParallelAnimationGroup, QEasingCurve, Property,
     QSettings, Signal, QObject, QUrl,
 )
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QAbstractSpinBox, QBoxLayout, QCheckBox, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QLayout,
     QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QScrollArea,
@@ -450,6 +450,8 @@ class BootSplash(QWidget):
         self._dots = 0
         self._status_text = "Checking for updates"
         self._ready_to_close = False
+        app_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+        self._logo = QPixmap(str(app_root / "assets" / "RTA-transparent.png"))
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._advance)
         self._timer.start(35)
@@ -486,12 +488,8 @@ class BootSplash(QWidget):
         painter.setPen(QPen(QColor(190, 155, 225, 125), 1.2))
         painter.drawPath(panel)
 
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#8B5CF6"))
-        painter.drawRoundedRect(QRectF(25, 34, 48, 34), 12, 12)
-        painter.setPen(QColor("#FFFFFF"))
-        painter.setFont(QFont("Arial", 10, QFont.Weight.Bold))
-        painter.drawText(QRectF(25, 34, 48, 34), Qt.AlignmentFlag.AlignCenter, "RTA")
+        if not self._logo.isNull():
+            painter.drawPixmap(QRectF(18, 24, 54, 54).toRect(), self._logo)
 
         painter.setPen(QColor("#F3ECFA"))
         painter.setFont(QFont("Arial", 18, QFont.Weight.Bold))

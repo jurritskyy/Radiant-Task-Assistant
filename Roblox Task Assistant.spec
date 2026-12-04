@@ -5,7 +5,7 @@ a = Analysis(
     ['roblox_task_assistant_qt.py'],
     pathex=[],
     binaries=[],
-    datas=[('vision_ocr.swift', '.'), ('CHANGELOG.md', '.')],
+    datas=[('vision_ocr.swift', '.'), ('CHANGELOG.md', '.'), ('assets/RTA-transparent.png', 'assets')],
     hiddenimports=['AppKit', 'Quartz'],
     hookspath=[],
     hooksconfig={},
