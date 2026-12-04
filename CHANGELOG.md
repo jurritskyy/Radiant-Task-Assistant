@@ -340,6 +340,11 @@
 
 ## Earlier versions
 
+### 0.3.1 — Screenshot shows a bugged UI state
+
+- The available v0.3.1 screenshot was captured while the interface was bugged, so it does not establish the intended layout changes for this release.
+- Specific v0.3.1 changes remain undocumented in the available chat and repository history.
+
 ### 0.2.0 — Major UI overhaul
 
 - Introduced the purple card-based main window with a shared version and running-status header, Current Activity panel, and Start/Stop scanning controls.
