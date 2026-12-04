@@ -8,8 +8,10 @@ import html
 import json
 import queue
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -55,6 +57,60 @@ from auto_updater import download_latest_update, schedule_install_and_restart
 
 GITHUB_REPOSITORY = "jurritskyy/Roblox-Task-Assistant"
 GITHUB_REPOSITORY_URL = f"https://github.com/{GITHUB_REPOSITORY}"
+
+
+def open_tesseract_installer():
+    """Open a visible, user-confirmed Tesseract install path for this platform."""
+    if sys.platform == "darwin":
+        brew = next((path for path in (
+            "/opt/homebrew/bin/brew", "/usr/local/bin/brew",
+        ) if os.path.isfile(path)), None)
+        if not brew:
+            QDesktopServices.openUrl(QUrl("https://brew.sh/"))
+            return False, "Homebrew is not installed. Install Homebrew, then choose Install Tesseract again."
+
+        fd, script_path = tempfile.mkstemp(prefix="rta-install-tesseract-", suffix=".command")
+        script = (
+            "#!/bin/zsh\n"
+            f'"{brew}" install tesseract\n'
+            "result=$?\n"
+            "echo\n"
+            "if [ $result -eq 0 ]; then\n"
+            '  echo "Tesseract installed. Quit and reopen Roblox Task Assistant."\n'
+            "else\n"
+            '  echo "Installation did not complete. Review the error above."\n'
+            "fi\n"
+            'read -k 1 "?Press any key to close this window..."\n'
+            'rm -f -- "$0"\n'
+        )
+        with os.fdopen(fd, "w", encoding="utf-8") as installer:
+            installer.write(script)
+        os.chmod(script_path, 0o700)
+        try:
+            subprocess.Popen(["open", script_path])
+        except OSError as exc:
+            try:
+                os.unlink(script_path)
+            except OSError:
+                pass
+            return False, f"Could not open Terminal for installation: {exc}"
+        return True, "Terminal opened to install Tesseract with Homebrew. Reopen RTA when installation finishes."
+
+    if sys.platform == "win32":
+        winget = shutil.which("winget")
+        if winget:
+            try:
+                subprocess.Popen(
+                    ["cmd.exe", "/k", "winget install --id UB-Mannheim.TesseractOCR --exact"],
+                    creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+                )
+            except OSError as exc:
+                return False, f"Could not open a command window for installation: {exc}"
+            return True, "A command window opened to install Tesseract. Reopen RTA when installation finishes."
+        QDesktopServices.openUrl(QUrl("https://github.com/UB-Mannheim/tesseract/wiki"))
+        return False, "Windows Package Manager (winget) was not found. The Tesseract Windows installer page was opened."
+
+    return False, "Automatic installation is not configured for this operating system."
 
 
 def latest_repository_version():
@@ -528,6 +584,7 @@ class TaskAssistantWindow(QMainWindow):
         self.setMinimumSize(560, 400)
         self.resize(800, 720)
         self.events = queue.Queue()
+        self.tesseract_install_prompted = False
         self.automatic = True
         self.assistant = TaskAssistant(self.events.put, lambda: self.automatic)
         self.settings = QSettings("RobloxTaskAssistant", "RobloxTaskAssistant")
@@ -747,7 +804,7 @@ class TaskAssistantWindow(QMainWindow):
             ("Quick start", ("1. Open Roblox and leave it visible. 2. Allow screen capture and input access for the app. On macOS, grant Screen Recording, Accessibility, and Input Monitoring in System Settings > Privacy & Security, then reopen the app. On Windows, run the app in your normal desktop session (not a secure desktop). 3. Turn on Developer tools to show Automatic actions and shortcut settings. 4. Turn Automatic actions off to monitor without input, or on to allow clicks and key presses. 5. Start scanning and keep Roblox in front.")),
             ("What you’ll see", "Current Activity shows the latest detected task or wait state. Turn on the standalone Developer tools pill to show Automatic actions, the Activity Log, and Restart controls. If nothing is detected, make sure the Southwest Florida task prompt is visible and Roblox is foregrounded."),
             ("1. Find the task", "The Task Assistant feature is specific to Roblox Southwest Florida. It checks the middle of the screen for supported desk tasks or labelled E action prompts. When it finds a prompt, it remembers that area to check it faster on the next scan."),
-            ("Screen reading", "On macOS, Apple Vision reads the screen and RTA automatically finds an installed Tesseract in common Homebrew locations for focused OCR checks, even when opened from Finder. If Tesseract is installed elsewhere, add it to PATH. On Windows, Tesseract must be installed and available to RTA."),
+            ("Screen reading", "On macOS, Apple Vision reads the screen and RTA automatically finds an installed Tesseract in common Homebrew locations for focused OCR checks, even when opened from Finder. If Tesseract is missing, choose Install when prompted to open Terminal and install it with Homebrew. On Windows, choose Install when prompted to run winget, or use the linked installer page if winget is unavailable."),
             ("AFK mode", "Use AFK mode when you plan to leave your camera still. It reuses cached screen crops for the monitor and phone prompts and checks those first. If neither crop finds a prompt, it scans the full task area and refreshes the cached locations when it finds the prompt again."),
             ("2. Accept supported desk requests", "PC restarts, payment and checkout checks, chargebacks, merchant onboarding reminders, and customer receipt resends are handled at the desk. The assistant selects a positive reply, makes one quick scan for the task-specific E action, then presses E even if the varying label is unreadable."),
             ("3. Follow the live action prompt", "The prompt text can change with the task, so the assistant reads the current E label instead of expecting one fixed phrase. It holds E for at least 3 seconds, up to 5 seconds, and releases sooner if the label changes or disappears."),
@@ -1973,6 +2030,24 @@ class TaskAssistantWindow(QMainWindow):
                 stamp = time.strftime("[%H:%M:%S]")
                 self.log_box.append(f"<span style='color:#9F8EAF'>{stamp}</span>  {message}")
                 self.current_label.setText(message)
+                if message.startswith("Tesseract was not found") and not self.tesseract_install_prompted:
+                    self.tesseract_install_prompted = True
+                    install_command = "brew install tesseract" if sys.platform == "darwin" else "winget install --id UB-Mannheim.TesseractOCR --exact"
+                    answer = QMessageBox.question(
+                        self,
+                        "Tesseract OCR is needed",
+                        "RTA needs Tesseract for its focused screen checks.\n\n"
+                        f"Install it now? This opens a visible {('Terminal' if sys.platform == 'darwin' else 'command')} window to run:\n{install_command}\n\n"
+                        "You can review or cancel the install there. Reopen RTA after it finishes.",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No,
+                    )
+                    if answer == QMessageBox.StandardButton.Yes:
+                        self.assistant.stop()
+                        opened, detail = open_tesseract_installer()
+                        self.events.put(detail)
+                        if not opened:
+                            QMessageBox.information(self, "Install Tesseract", detail)
                 alive = bool(self.assistant.thread and self.assistant.thread.is_alive())
                 if message == "Stopped.":
                     self._set_status("Stopped")

@@ -23,7 +23,7 @@ python3 -m pip install --upgrade pip
 python3 -m pip install -r requirements.txt
 ```
 
-Install Tesseract if it is not already installed:
+If Tesseract is missing when you start scanning, RTA offers to open Terminal and run the Homebrew install command. Review the command there and leave Terminal open until it finishes. You can also install it manually:
 
 ```bash
 brew install tesseract
@@ -44,7 +44,7 @@ python3 roblox_task_assistant_qt.py
 
 For most users, download **RTA-macos.dmg** from the latest private GitHub Release, open it, and drag Roblox Task Assistant into Applications. If macOS blocks the unsigned app, Control-click it in Applications, choose **Open**, then confirm once.
 
-To build locally, run `build_macos_app.command` to create `dist/Roblox Task Assistant.app`, which can be launched from Finder. The app needs Tesseract installed (`brew install tesseract`) for focused checks and fallback; RTA automatically searches standard Homebrew locations when launched from Finder. It also needs Screen Recording, Accessibility, and optional Input Monitoring permissions. The app uses your saved GitHub credential from macOS Keychain to check and download private releases. It downloads updates in the background, then installs one when you choose **Restart to update** or next close the app.
+To build locally, run `build_macos_app.command` to create `dist/Roblox Task Assistant.app`, which can be launched from Finder. The app needs Tesseract for focused checks and fallback; if it is missing, RTA offers to launch `brew install tesseract` in Terminal. RTA automatically searches standard Homebrew locations when launched from Finder. It also needs Screen Recording, Accessibility, and optional Input Monitoring permissions. The app uses your saved GitHub credential from macOS Keychain to check and download private releases. It downloads updates in the background, then installs one when you choose **Restart to update** or next close the app.
 
 ## Use
 

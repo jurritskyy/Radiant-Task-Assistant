@@ -9,7 +9,7 @@ The **Desk Assistant** is the Southwest Florida specific feature. The Autoclicke
 - Tesseract OCR for screen text recognition
 - The packages listed in `requirements.txt`
 
-Install Tesseract from the UB Mannheim Windows builds or another trusted Tesseract distribution. Ensure `tesseract.exe` is on `PATH`, or install it in the standard `C:\Program Files\Tesseract-OCR` directory. The app checks that standard location automatically.
+If Tesseract is missing when you start scanning, RTA offers to run `winget install --id UB-Mannheim.TesseractOCR --exact` in a visible command window. Review or cancel the install there. If Windows Package Manager is unavailable, RTA opens the [UB Mannheim Windows installer page](https://github.com/UB-Mannheim/tesseract/wiki). You can also run the command manually in PowerShell. Install to `C:\Program Files\Tesseract-OCR` or add `tesseract.exe` to `PATH`; RTA checks both the standard location and `PATH`.
 
 ## Get the project from private GitHub
 
@@ -43,7 +43,7 @@ You can also double-click `Open Roblox Task Assistant.bat` after setup.
 
 ## Install or build
 
-For most users, download **Roblox Task Assistant Setup.exe** from the latest private GitHub Release and run it. The installer places the app under your user profile and adds Start Menu and optional desktop shortcuts. Tesseract OCR must still be installed separately.
+For most users, download **Roblox Task Assistant Setup.exe** from the latest private GitHub Release and run it. The installer places the app under your user profile and adds Start Menu and optional desktop shortcuts. If needed, RTA offers a Tesseract install flow the first time you start scanning.
 
 To build locally, run `build_windows.bat`. It creates a portable app folder at `dist\Roblox Task Assistant\Roblox Task Assistant.exe`. The script must run on Windows; a macOS build cannot produce or verify a Windows executable.
 

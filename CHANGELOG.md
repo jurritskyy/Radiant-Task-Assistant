@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.7 — Offer one-click Tesseract setup
+
+- When Tesseract is missing, RTA offers to open a visible installer flow: Homebrew in Terminal on macOS, or winget in a command window on Windows.
+- If a package manager is unavailable, RTA opens the corresponding install instructions. The user confirms before any installation starts.
+
 ## 0.5.6 — Find Homebrew Tesseract from Finder
 
 - Automatically locate Tesseract in common Apple Silicon, Intel Homebrew, MacPorts, and PATH locations, including when RTA is launched from Finder.
