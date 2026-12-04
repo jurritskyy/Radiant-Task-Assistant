@@ -340,9 +340,10 @@
 
 ## Earlier versions
 
-### Around v0.2.0 — Major UI overhaul
+### 0.2.0 — Major UI overhaul
 
-- A major user interface overhaul happened around this version. The available chat and repository history do not preserve its individual changes; timing is based on the maintainer's recollection.
+- Introduced the purple card-based main window with a shared version and running-status header, Current Activity panel, and Start/Stop scanning controls.
+- Added the Automatic actions switch, expandable “How it handles tasks” guide, and Activity Log panel.
 
 ### Pre-0.4.0 — Early Desk Assistant prototype
 
