@@ -340,7 +340,11 @@
 
 ## Earlier versions
 
+### Around v0.2.0 — Major UI overhaul
+
+- A major user interface overhaul happened around this version. The available chat and repository history do not preserve its individual changes; timing is based on the maintainer's recollection.
+
 ### Pre-0.4.0 — Early Desk Assistant prototype
 
 - The earliest project screenshots and conversation show the initial Southwest Florida desk-task workflow handling in-game calls and emails across Payment Operations, Finance, IT, and Risk & Compliance.
-- The conversation and first available Git commit do not preserve exact release numbers or enough detail to split this prototype into individual releases. The v0.4.0 entry is the first version with a recoverable feature summary.
+- The first available Git commit is already at v0.4.58, so exact patch numbers and changes before v0.4.0 cannot be recovered from repository history. The v0.4.0 entry is the first version with a detailed feature summary.
