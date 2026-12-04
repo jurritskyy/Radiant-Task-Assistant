@@ -340,17 +340,19 @@
 
 ## Earlier versions
 
-### 0.3.1 — Screenshot shows a bugged UI state
+### 0.3.1 — Bugged UI state documented
 
-- The available v0.3.1 screenshot was captured while the interface was bugged, so it does not establish the intended layout changes for this release.
-- Specific v0.3.1 changes remain undocumented in the available chat and repository history.
+- The supplied screenshot shows the v0.3.1 interface in a bugged state and does not establish that layout as an intended feature.
 
 ### 0.2.0 — Major UI overhaul
 
 - Introduced the purple card-based main window with a shared version and running-status header, Current Activity panel, and Start/Stop scanning controls.
 - Added the Automatic actions switch, expandable “How it handles tasks” guide, and Activity Log panel.
 
-### Pre-0.4.0 — Early Desk Assistant prototype
+### 0.1.x — UI and reliability improvements
 
-- The earliest project screenshots and conversation show the initial Southwest Florida desk-task workflow handling in-game calls and emails across Payment Operations, Finance, IT, and Risk & Compliance.
-- The first available Git commit is already at v0.4.58, so exact patch numbers and changes before v0.4.0 cannot be recovered from repository history. The v0.4.0 entry is the first version with a detailed feature summary.
+- Refresh the interface with a larger window, clearer status badge, separate Current Activity and task-guidance cards, and a timestamped Activity Log.
+- Fix task-guide accordion sizing so expanding and collapsing preserves the chosen window width and adjusts the height to fit the guide.
+- Add an executable Finder launcher that starts the assistant with the project virtual environment.
+- Improve E-prompt detection by checking the E icon at higher resolution beside recognized action labels such as “Open Email.”
+- These changes are grouped under v0.1.x because the older chat identifies the version family but not exact patch numbers.
