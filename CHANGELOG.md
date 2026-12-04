@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.8 — Refresh RTA branding
+
+- Apply the updated RTA logo to the app window, macOS app icon, and Windows icon.
+- Display the logo at the top of the GitHub repository README.
+
 ## 0.5.7 — Offer one-click Tesseract setup
 
 - When Tesseract is missing, RTA offers to open a visible installer flow: Homebrew in Terminal on macOS, or winget in a command window on Windows.
