@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.10 — Style the automatic update prompt
+
+- Replace the generic startup question with a compact RTA-styled dialog.
+
 ## 0.5.9 — Make update-check failures visible
 
 - Search common Homebrew paths for Git and GitHub CLI credentials when RTA is launched from Finder.

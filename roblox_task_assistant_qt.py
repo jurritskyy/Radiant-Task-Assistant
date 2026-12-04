@@ -43,7 +43,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QAbstractSpinBox, QBoxLayout, QCheckBox, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QLayout,
+    QApplication, QAbstractSpinBox, QBoxLayout, QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QLayout,
     QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QScrollArea,
     QStackedLayout, QStackedWidget, QTextBrowser, QTextEdit, QVBoxLayout, QWidget, QSizePolicy,
     QSpinBox, QComboBox, QRadioButton, QButtonGroup,
@@ -2200,15 +2200,41 @@ def main():
             if not getattr(sys, "frozen", False):
                 return
             if update_preference_missing:
-                answer = QMessageBox.question(
-                    window,
-                    "Automatic updates",
-                    "Would you like RTA to check for private GitHub releases each time it starts?\n\n"
-                    "You can also open Releases at the bottom of the app to install updates manually.",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.Yes,
-                )
-                enabled = answer == QMessageBox.StandardButton.Yes
+                dialog = QDialog(window)
+                dialog.setWindowTitle("Automatic updates")
+                dialog.setObjectName("updatePrompt")
+                dialog.setFixedWidth(390)
+                dialog.setStyleSheet("""
+                    QDialog#updatePrompt { background: #21172F; }
+                    QLabel { color: #F3ECFA; background: transparent; }
+                    QLabel#promptTitle { color: #F4ECFC; font-size: 16px; font-weight: 700; }
+                    QLabel#promptDetail { color: #B6A6C9; font-size: 11px; }
+                    QPushButton { color: #F2EAF8; border: 0; border-radius: 12px; padding: 8px 14px; font-weight: 700; background: rgba(67, 48, 82, 220); }
+                    QPushButton#enableUpdates { background: #8B5CF6; }
+                    QPushButton#enableUpdates:hover { background: #9B70FF; }
+                """)
+                prompt_layout = QVBoxLayout(dialog)
+                prompt_layout.setContentsMargins(22, 18, 22, 18)
+                prompt_layout.setSpacing(8)
+                prompt_title = QLabel("Enable automatic updates?")
+                prompt_title.setObjectName("promptTitle")
+                prompt_layout.addWidget(prompt_title)
+                prompt_detail = QLabel("RTA checks on startup. Change this anytime in Updates.")
+                prompt_detail.setObjectName("promptDetail")
+                prompt_detail.setWordWrap(True)
+                prompt_layout.addWidget(prompt_detail)
+                button_row = QHBoxLayout()
+                button_row.addStretch(1)
+                no_button = QPushButton("Not now")
+                no_button.clicked.connect(dialog.reject)
+                yes_button = QPushButton("Enable")
+                yes_button.setObjectName("enableUpdates")
+                yes_button.clicked.connect(dialog.accept)
+                button_row.addWidget(no_button)
+                button_row.addWidget(yes_button)
+                prompt_layout.addSpacing(4)
+                prompt_layout.addLayout(button_row)
+                enabled = dialog.exec() == QDialog.DialogCode.Accepted
                 update_settings.setValue("automatic_updates_enabled", enabled)
                 if not enabled:
                     window.events.put("Automatic updates are off. Use Releases at the bottom to update manually.")
