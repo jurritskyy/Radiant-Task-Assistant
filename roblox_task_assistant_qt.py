@@ -627,7 +627,7 @@ class TaskAssistantWindow(QMainWindow):
         self.timer.start(140)
 
     def show_update_notice(self, update):
-        if not update or not update.get("archive"):
+        if not update or update.get("error") or not update.get("archive"):
             return
         self.settings.setValue("pending_update_archive", update["archive"])
         dialog = QMessageBox(self)
@@ -874,6 +874,12 @@ class TaskAssistantWindow(QMainWindow):
         self.changelog_button.setAccessibleName("View changelog")
         self.changelog_button.clicked.connect(self.open_changelog)
         footer_row.addWidget(self.changelog_button)
+        updates_button = QPushButton("Updates", objectName="textButton")
+        updates_button.clicked.connect(self.show_update_settings)
+        footer_row.addWidget(updates_button)
+        releases_button = QPushButton("Releases  ↗", objectName="textButton")
+        releases_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"{GITHUB_REPOSITORY_URL}/releases")))
+        footer_row.addWidget(releases_button)
         layout.addLayout(footer_row)
         self._apply_styles()
 
@@ -943,6 +949,30 @@ class TaskAssistantWindow(QMainWindow):
             layout.addWidget(viewer, 1)
             self.pages.addWidget(page)
         self._switch_page(self.changelog_page)
+
+    def show_update_settings(self):
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Update settings")
+        dialog.setIcon(QMessageBox.Icon.Information)
+        enabled = self.settings.value("automatic_updates_enabled", True)
+        if isinstance(enabled, str):
+            enabled = enabled.strip().lower() in {"1", "true", "yes", "on"}
+        dialog.setText(f"Automatic updates are currently {'on' if enabled else 'off'}.")
+        dialog.setInformativeText("Choose whether RTA checks the private GitHub Releases page each time it starts.")
+        enable_button = dialog.addButton("Enable automatic updates", QMessageBox.ButtonRole.AcceptRole)
+        manual_button = dialog.addButton("Manual updates only", QMessageBox.ButtonRole.DestructiveRole)
+        releases_button = dialog.addButton("Open Releases", QMessageBox.ButtonRole.HelpRole)
+        dialog.addButton("Close", QMessageBox.ButtonRole.RejectRole)
+        dialog.exec()
+        clicked = dialog.clickedButton()
+        if clicked is enable_button:
+            self.settings.setValue("automatic_updates_enabled", True)
+            self.events.put("Automatic updates enabled; RTA will check on its next launch.")
+        elif clicked is manual_button:
+            self.settings.setValue("automatic_updates_enabled", False)
+            self.events.put("Automatic updates are off. Use Releases at the bottom to update manually.")
+        elif clicked is releases_button:
+            QDesktopServices.openUrl(QUrl(f"{GITHUB_REPOSITORY_URL}/releases"))
 
     def close_changelog(self):
         """Return to the main app page."""
@@ -1027,6 +1057,12 @@ class TaskAssistantWindow(QMainWindow):
             changelog_button.setAccessibleName("View changelog")
             changelog_button.clicked.connect(self.open_changelog)
             footer_row.addWidget(changelog_button)
+            updates_button = QPushButton("Updates", objectName="textButton")
+            updates_button.clicked.connect(self.show_update_settings)
+            footer_row.addWidget(updates_button)
+            releases_button = QPushButton("Releases  ↗", objectName="textButton")
+            releases_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"{GITHUB_REPOSITORY_URL}/releases")))
+            footer_row.addWidget(releases_button)
             self.footer_rows.append(footer_row)
             layout.addLayout(footer_row)
         self._switch_page(page)
@@ -2110,20 +2146,34 @@ def main():
     splash.show()
     splash.raise_()
     update_signals = UpdateCheckSignals()
-    startup_state = {"window": None, "update_info": None}
+    startup_state = {"window": None}
+    update_settings = QSettings("RobloxTaskAssistant", "RobloxTaskAssistant")
+    saved_update_preference = update_settings.value("automatic_updates_enabled", None)
+    if isinstance(saved_update_preference, str):
+        saved_update_preference = saved_update_preference.strip().lower() in {"1", "true", "yes", "on"}
+    update_preference_missing = saved_update_preference is None
+
+    def start_update_check():
+        window = startup_state["window"]
+        if window:
+            window.events.put("Checking for updates…")
+        threading.Thread(
+            target=lambda: update_signals.finished.emit(latest_repository_version()),
+            name="RTA-update-check", daemon=True,
+        ).start()
 
     def update_check_finished(update_info):
-        splash.set_status("Starting")
-        startup_state["update_info"] = update_info
         window = startup_state["window"]
-        if update_info and window and window.isVisible():
+        if not window or not window.isVisible():
+            return
+        if update_info and update_info.get("error"):
+            window.events.put(update_info["error"])
+        elif update_info:
             QTimer.singleShot(250, lambda: window.show_update_notice(update_info))
+        else:
+            window.events.put("Update check complete; RTA is up to date.")
 
     update_signals.finished.connect(update_check_finished)
-    threading.Thread(
-        target=lambda: update_signals.finished.emit(latest_repository_version()),
-        name="RTA-update-check", daemon=True,
-    ).start()
 
     def initialize_main_window():
         try:
@@ -2147,9 +2197,27 @@ def main():
             splash.set_ready()
             window.show()
             splash.close()
-            if startup_state["update_info"]:
-                update_info = startup_state["update_info"]
-                QTimer.singleShot(250, lambda: window.show_update_notice(update_info))
+            if not getattr(sys, "frozen", False):
+                return
+            if update_preference_missing:
+                answer = QMessageBox.question(
+                    window,
+                    "Automatic updates",
+                    "Would you like RTA to check for private GitHub releases each time it starts?\n\n"
+                    "You can also open Releases at the bottom of the app to install updates manually.",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes,
+                )
+                enabled = answer == QMessageBox.StandardButton.Yes
+                update_settings.setValue("automatic_updates_enabled", enabled)
+                if not enabled:
+                    window.events.put("Automatic updates are off. Use Releases at the bottom to update manually.")
+                    return
+                start_update_check()
+            elif saved_update_preference:
+                start_update_check()
+            else:
+                window.events.put("Automatic updates are off. Use Releases at the bottom to update manually.")
 
         remaining = max(0, 900 - int((time.monotonic() - splash._started) * 1000))
         QTimer.singleShot(remaining, finish_startup)

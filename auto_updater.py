@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,14 +20,39 @@ def _credential_token():
     env.update({"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"})
     if sys.platform == "darwin":
         env["GIT_ASKPASS"] = "/usr/bin/false"
-    result = subprocess.run(
-        ["git", "credential", "fill"],
-        input="protocol=https\nhost=github.com\n\n",
-        text=True, capture_output=True, timeout=12, env=env,
-    )
-    values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-    token = values.get("password", "")
-    return token if result.returncode == 0 and token else ""
+        # Finder does not inherit Homebrew's PATH. Git credential helpers and
+        # GitHub CLI may live there, even when /usr/bin/git is available.
+        paths = ["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"]
+        env["PATH"] = os.pathsep.join(paths + [env.get("PATH", "")])
+
+    git = shutil.which("git", path=env.get("PATH")) or ("/usr/bin/git" if sys.platform == "darwin" else "git")
+    try:
+        result = subprocess.run(
+            [git, "credential", "fill"],
+            input="protocol=https\nhost=github.com\n\n",
+            text=True, capture_output=True, timeout=12, env=env,
+        )
+        values = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+        token = values.get("password", "")
+        if result.returncode == 0 and token:
+            return token
+    except Exception:
+        pass
+
+    # A GitHub CLI sign-in is also a valid private-release credential.
+    gh = shutil.which("gh", path=env.get("PATH"))
+    if gh:
+        try:
+            result = subprocess.run(
+                [gh, "auth", "token", "--hostname", "github.com"],
+                text=True, capture_output=True, timeout=12, env=env,
+            )
+            token = result.stdout.strip()
+            if result.returncode == 0 and token:
+                return token
+        except Exception:
+            pass
+    return ""
 
 
 def _request(url, token, accept="application/vnd.github+json"):
@@ -45,13 +71,13 @@ def _version_tuple(value):
 
 
 def download_latest_update(local_version):
-    """Download the matching private release zip when it is newer; return metadata."""
+    """Download the matching private release zip when newer; report check failures."""
     if not getattr(sys, "frozen", False):
         return None
     try:
         token = _credential_token()
         if not token:
-            return None
+            return {"error": "Could not check for updates: no GitHub sign-in was available. Sign in to the private repository or install the latest release manually."}
         with _request(f"https://api.github.com/repos/{REPOSITORY}/releases/latest", token) as response:
             release = json.loads(response.read().decode("utf-8"))
         tag = release.get("tag_name", "")
@@ -73,8 +99,8 @@ def download_latest_update(local_version):
                 archive.unlink(missing_ok=True)
                 return None
         return {"version": tag.lstrip("v"), "archive": str(archive)}
-    except Exception:
-        return None
+    except Exception as exc:
+        return {"error": f"Could not check for updates: {exc}"}
 
 
 def schedule_install_and_restart(archive_path):

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.9 — Make update-check failures visible
+
+- Search common Homebrew paths for Git and GitHub CLI credentials when RTA is launched from Finder.
+- Fall back to an authenticated GitHub CLI session and show a useful status when a private release check fails.
+
 ## 0.5.8 — Refresh RTA branding
 
 - Apply the updated RTA logo to the app window, macOS app icon, and Windows icon.
