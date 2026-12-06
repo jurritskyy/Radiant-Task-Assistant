@@ -26,8 +26,9 @@ fi
   --hidden-import AppKit \
   --hidden-import Quartz \
   --collect-data certifi \
+  --collect-submodules playsound3 \
   roblox_task_assistant_qt.py
 .venv/bin/python assets/finalize_macos_app.py
 
-print "Built: dist/Roblox Task Assistant.app"
+print "Built: Radiant Task Assistant (legacy-compatible app bundle path)"
 if [[ -t 0 ]]; then read "?Press Return to close..."; fi

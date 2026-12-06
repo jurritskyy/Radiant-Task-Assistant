@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Qt interface for Roblox Task Assistant. Scanner behavior lives in the existing module."""
+"""Qt interface for Radiant Task Assistant. Scanner behavior lives in the existing module."""
 from __future__ import annotations
 
 import os
@@ -43,7 +43,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QAbstractSpinBox, QBoxLayout, QCheckBox, QDialog, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QLayout,
+    QApplication, QAbstractSpinBox, QBoxLayout, QCheckBox, QDialog, QFileDialog, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QLayout,
     QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QScrollArea,
     QStackedLayout, QStackedWidget, QTextBrowser, QTextEdit, QVBoxLayout, QWidget, QSizePolicy,
     QSpinBox, QComboBox, QRadioButton, QButtonGroup,
@@ -76,7 +76,7 @@ def open_tesseract_installer():
             "result=$?\n"
             "echo\n"
             "if [ $result -eq 0 ]; then\n"
-            '  echo "Tesseract installed. Quit and reopen Roblox Task Assistant."\n'
+            '  echo "Tesseract installed. Quit and reopen Radiant Task Assistant."\n'
             "else\n"
             '  echo "Installation did not complete. Review the error above."\n'
             "fi\n"
@@ -598,6 +598,15 @@ class TaskAssistantWindow(QMainWindow):
         if isinstance(saved_developer_state, str):
             saved_developer_state = saved_developer_state.strip().lower() in {"1", "true", "yes", "on"}
         self.developer_enabled = bool(saved_developer_state)
+        self.shortcut_sound_path = str(self.settings.value("shortcut_sound_path", "") or "")
+        saved_sound_enabled = self.settings.value("shortcut_sound_enabled", False)
+        if isinstance(saved_sound_enabled, str):
+            saved_sound_enabled = saved_sound_enabled.strip().lower() in {"1", "true", "yes", "on"}
+        self.shortcut_sound_enabled = bool(saved_sound_enabled)
+        self._shortcut_sound_playback = None
+        self.shortcut_sound_checks = []
+        self.shortcut_sound_labels = []
+        self.shortcut_sound_preview_buttons = []
         self.hotkey_monitors = []
         self.hotkey_recording = False
         self.developer_checks = []
@@ -762,6 +771,7 @@ class TaskAssistantWindow(QMainWindow):
         self.shortcut_controls.addWidget(self.record_hotkey_button)
         self.shortcut_row.addLayout(self.shortcut_controls)
         developer_card.layout().addWidget(self.shortcut_container)
+        self._add_shortcut_sound_controls(developer_card.layout())
 
         self.afk_settings_container = QWidget()
         afk_row = QHBoxLayout(self.afk_settings_container)
@@ -837,7 +847,7 @@ class TaskAssistantWindow(QMainWindow):
             ("Shortcut copy", "For the highlighted-text copy question, the assistant selects the Ctrl+C response and stops. It does not press E for this task."),
             ("Walking tasks", "For printing, copies, reports, shredding, and server or UPS errands, it clicks only a clearly recognized dismissal or non-walking alternative. If none is legible, it leaves the task untouched and sends no E action."),
             ("Unclear tasks", "If the task text or response is unclear, the assistant leaves it alone rather than guessing. The activity log records what it detected and what it is waiting for."),
-            ("Automatic actions and safety", "With Automatic actions on, clicks and key presses are enabled. Turn it off to monitor without sending input. The saved activation shortcut starts or stops scanning. Roblox must be the foreground app before the assistant acts; if another app is in front, it waits."),
+            ("Automatic actions and safety", "With Automatic actions on, clicks and key presses are enabled. Turn it off to monitor without sending input. The saved activation shortcut starts or stops scanning, briefly draws attention to RTA, and can play your selected MP3. Roblox must be the foreground app before the assistant acts; if another app is in front, it waits."),
         )
         for heading, detail in guide_items:
             item = QWidget(objectName="guideItem")
@@ -888,9 +898,9 @@ class TaskAssistantWindow(QMainWindow):
 
         footer_row = QHBoxLayout()
         footer_text = (
-            "RTA: Roblox Task Assistant · Screen capture and input access required · Global shortcut recording"
+            "RTA: Radiant Task Assistant · Screen capture and input access required · Global shortcut recording"
             if sys.platform == "win32" else
-            "RTA: Roblox Task Assistant · Screen Recording + Accessibility required · Input Monitoring for shortcut recording"
+            "RTA: Radiant Task Assistant · Screen Recording + Accessibility required · Input Monitoring for shortcut recording"
         )
         footer = QLabel(footer_text, objectName="footer")
         footer.setWordWrap(True)
@@ -968,7 +978,7 @@ class TaskAssistantWindow(QMainWindow):
                 changelog = Path(__file__).with_name("CHANGELOG.md").read_text(encoding="utf-8")
             except OSError:
                 changelog = (
-                    f"# Roblox Task Assistant v{APP_VERSION}\n\n"
+                    f"# Radiant Task Assistant v{APP_VERSION}\n\n"
                     "Release notes are included in CHANGELOG.md alongside the app files."
                 )
             viewer.setMarkdown(changelog)
@@ -1111,7 +1121,7 @@ class TaskAssistantWindow(QMainWindow):
                 self._reorder_autoclicker_sections(layout)
             layout.addStretch(1)
             footer_row = QHBoxLayout()
-            footer_label = QLabel("RTA: Roblox Task Assistant", objectName="footer")
+            footer_label = QLabel("RTA: Radiant Task Assistant", objectName="footer")
             footer_label.setWordWrap(True)
             footer_row.addWidget(footer_label, 1)
             changelog_button = QPushButton("Changelog  ↗", objectName="textButton")
@@ -1476,6 +1486,85 @@ class TaskAssistantWindow(QMainWindow):
         delay = min(self._autoclick_interval_ms(), 2_147_483_647)
         self.autoclick_timer.start(delay)
 
+    def _add_shortcut_sound_controls(self, layout):
+        """Add optional, user-selected MP3 feedback controls to a developer card."""
+        container = QWidget()
+        row = QHBoxLayout(container)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        row.addSpacing(84)
+
+        enabled = PillCheckBox()
+        enabled.setAccessibleName("Play a sound when the activation shortcut is pressed")
+        enabled.setChecked(self.shortcut_sound_enabled)
+        enabled.toggled.connect(
+            lambda checked, source=enabled: self._shortcut_sound_enabled_changed(checked, source)
+        )
+        self.shortcut_sound_checks.append(enabled)
+        row.addWidget(enabled)
+
+        sound_label = "Shortcut sound"
+        if self.shortcut_sound_path:
+            sound_label += f" · {Path(self.shortcut_sound_path).name}"
+        label = QLabel(sound_label, objectName="strongText")
+        label.setToolTip(self.shortcut_sound_path or "Choose an MP3 to play when the shortcut toggles an action.")
+        row.addWidget(label, 1)
+        self.shortcut_sound_labels.append(label)
+
+        choose = QPushButton("Choose MP3", objectName="secondaryButton")
+        choose.setFixedWidth(112)
+        choose.clicked.connect(self._choose_shortcut_sound)
+        row.addWidget(choose)
+
+        preview = QPushButton("Preview", objectName="secondaryButton")
+        preview.setFixedWidth(88)
+        preview.setEnabled(bool(self.shortcut_sound_path))
+        preview.clicked.connect(lambda: self._play_shortcut_sound(force=True))
+        self.shortcut_sound_preview_buttons.append(preview)
+        row.addWidget(preview)
+        layout.addWidget(container)
+
+    def _shortcut_sound_enabled_changed(self, enabled, source):
+        self.shortcut_sound_enabled = bool(enabled)
+        self.settings.setValue("shortcut_sound_enabled", self.shortcut_sound_enabled)
+        for check in self.shortcut_sound_checks:
+            if check is source or check.isChecked() == self.shortcut_sound_enabled:
+                continue
+            check.blockSignals(True)
+            check.setChecked(self.shortcut_sound_enabled)
+            check.blockSignals(False)
+
+    def _choose_shortcut_sound(self):
+        current = self.shortcut_sound_path
+        filename, _ = QFileDialog.getOpenFileName(
+            self, "Choose shortcut sound", current, "MP3 audio (*.mp3)"
+        )
+        if not filename:
+            return
+        self.shortcut_sound_path = filename
+        self.settings.setValue("shortcut_sound_path", filename)
+        display_name = Path(filename).name
+        for label in self.shortcut_sound_labels:
+            label.setText(f"Shortcut sound · {display_name}")
+            label.setToolTip(filename)
+        for button in self.shortcut_sound_preview_buttons:
+            button.setEnabled(True)
+
+    def _play_shortcut_sound(self, force=False):
+        if not force and not self.shortcut_sound_enabled:
+            return
+        if not self.shortcut_sound_path or not Path(self.shortcut_sound_path).is_file():
+            self.events.put("Choose an MP3 file before previewing shortcut sound.")
+            return
+        try:
+            from playsound3 import playsound
+            previous = self._shortcut_sound_playback
+            if previous is not None and previous.is_alive():
+                previous.stop()
+            self._shortcut_sound_playback = playsound(self.shortcut_sound_path, block=False)
+        except Exception as exc:
+            self.events.put(f"Could not play shortcut sound: {exc}")
+
     def _add_tab_developer_controls(self, layout, include_monitor_options=False):
         """Add shared developer settings to a secondary feature tab."""
         card = self._card(layout)
@@ -1520,6 +1609,7 @@ class TaskAssistantWindow(QMainWindow):
         controls.addWidget(record)
         shortcut_row.addLayout(controls)
         card.layout().addWidget(shortcut_container)
+        self._add_shortcut_sound_controls(card.layout())
         if include_monitor_options:
             self._add_tab_monitor_options(card.layout())
 
@@ -2100,8 +2190,10 @@ class TaskAssistantWindow(QMainWindow):
         if self.active_tab_name == "Autoclicker":
             if self.autoclicker_running:
                 self.stop_autoclicker()
+                self._shortcut_feedback("Autoclicker stopped.")
             else:
                 self.start_autoclicker()
+                self._shortcut_feedback("Autoclicker started.")
             return
         if self.active_tab_name != "Desk Assistant":
             # Key Recorder is still a placeholder; never start another tab's action.
@@ -2109,11 +2201,27 @@ class TaskAssistantWindow(QMainWindow):
         thread = self.assistant.thread
         if thread and thread.is_alive():
             if self.assistant.stop_event.is_set():
+                self._shortcut_feedback("Scanning is already stopping.")
                 QTimer.singleShot(120, self.toggle_scanning_hotkey)
             else:
                 self.stop()
+                self._shortcut_feedback("Scanning stopped from the activation shortcut.")
         else:
             self.start()
+            self._shortcut_feedback("Scanning started from the activation shortcut.")
+
+    def _shortcut_feedback(self, message):
+        """Log shortcut actions and briefly draw attention without raising the window."""
+        self.events.put(message)
+        QApplication.alert(self, 1800)
+        sound_messages = {
+            "Scanning started from the activation shortcut.",
+            "Scanning stopped from the activation shortcut.",
+            "Autoclicker started.",
+            "Autoclicker stopped.",
+        }
+        if message in sound_messages:
+            self._play_shortcut_sound()
 
     def _set_status(self, text):
         self.status_badge.setText(f"●  {text}")

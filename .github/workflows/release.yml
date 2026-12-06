@@ -50,10 +50,20 @@ jobs:
       - name: Package Mac install image and update archive
         run: |
           mkdir -p dist/release dist/dmg-staging
+          brew install create-dmg
+          .venv/bin/python assets/make_dmg_background.py
           ditto -c -k --sequesterRsrc --keepParent "dist/Roblox Task Assistant.app" "dist/release/RTA-macos.zip"
           ditto "dist/Roblox Task Assistant.app" "dist/dmg-staging/Roblox Task Assistant.app"
-          ln -s /Applications dist/dmg-staging/Applications
-          hdiutil create -volname "Roblox Task Assistant" -srcfolder "dist/dmg-staging" -ov -format UDZO "dist/release/RTA-macos.dmg"
+          create-dmg \
+            --volname "Radiant Task Assistant" \
+            --background "assets/dmg-background.png" \
+            --window-pos 180 120 \
+            --window-size 760 440 \
+            --icon-size 120 \
+            --icon "Roblox Task Assistant.app" 180 250 \
+            --hide-extension "Roblox Task Assistant.app" \
+            --app-drop-link 580 250 \
+            "dist/release/RTA-macos.dmg" "dist/dmg-staging"
       - uses: actions/upload-artifact@v4
         with:
           name: rta-macos
@@ -75,11 +85,12 @@ jobs:
       - name: Windows source smoke check
         run: |
           python -m compileall -q auto_updater.py roblox_task_assistant.py roblox_task_assistant_qt.py
-          python -c "import auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == '0.5.15'"
+          python -c "import playsound3; assert callable(playsound3.playsound)"
+          python -c "import auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == '0.6.0'"
       - name: Build app folder
         run: |
           python assets\make_windows_icon.py
-          python -m PyInstaller --clean --noconfirm --windowed --onedir --name "Roblox Task Assistant" --icon "assets\RobloxTaskAssistant.ico" --add-data "CHANGELOG.md;." --add-data "assets\RTA-transparent.png;assets" --collect-data certifi --collect-submodules pynput roblox_task_assistant_qt.py
+          python -m PyInstaller --clean --noconfirm --windowed --onedir --name "Roblox Task Assistant" --icon "assets\RobloxTaskAssistant.ico" --add-data "CHANGELOG.md;." --add-data "assets\RTA-transparent.png;assets" --collect-data certifi --collect-submodules pynput --collect-submodules playsound3 roblox_task_assistant_qt.py
       - name: Build Windows installer
         shell: pwsh
         run: |
@@ -96,7 +107,7 @@ jobs:
           name: rta-windows
           path: |
             dist/RTA-windows.zip
-            dist/Roblox Task Assistant Setup.exe
+            dist/Radiant Task Assistant Setup.exe
 
   publish:
     runs-on: ubuntu-latest

@@ -1,4 +1,4 @@
-# Roblox Task Assistant on Windows
+# Radiant Task Assistant on Windows
 
 The **Desk Assistant** is the Southwest Florida specific feature. The Autoclicker is a separate configurable tool; Key Recorder remains a separate feature area.
 
@@ -39,13 +39,13 @@ py -3 -m venv .venv
 .venv\Scripts\python roblox_task_assistant_qt.py
 ```
 
-You can also double-click `Open Roblox Task Assistant.bat` after setup.
+You can also double-click `Open Roblox Task Assistant.bat` after setup; the launcher keeps its original filename for compatibility.
 
 ## Install or build
 
-For most users, download **Roblox Task Assistant Setup.exe** from the latest private GitHub Release and run it. The installer places the app under your user profile and adds Start Menu and optional desktop shortcuts. If needed, RTA offers a Tesseract install flow the first time you start scanning.
+For most users, download **Radiant Task Assistant Setup.exe** from the latest private GitHub Release and run it. The installer places the app under your user profile and adds Start Menu and optional desktop shortcuts. If needed, RTA offers a Tesseract install flow the first time you start scanning.
 
-To build locally, run `build_windows.bat`. It creates a portable app folder at `dist\Roblox Task Assistant\Roblox Task Assistant.exe`. The script must run on Windows; a macOS build cannot produce or verify a Windows executable.
+To build locally, run `build_windows.bat`. It creates a portable app folder at `dist\Roblox Task Assistant\Roblox Task Assistant.exe` so existing update paths keep working; the app and installer display **Radiant Task Assistant**. The script must run on Windows; a macOS build cannot produce or verify a Windows executable.
 
 ## Shortcuts and input
 

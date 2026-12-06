@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Roblox Task Assistant
+Radiant Task Assistant
 Experimental screen-based automation. Keep Roblox in the foreground.
 Unknown tasks are never acted on. Walking tasks are dismissed only through a clear decline response.
 """
@@ -38,11 +38,11 @@ except ImportError:
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-APP_NAME = "Roblox Task Assistant"
-APP_VERSION = "0.5.15"
+APP_NAME = "Radiant Task Assistant"
+APP_VERSION = "0.6.0"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
-    "For the packaged app, enable Roblox Task Assistant in System Settings > Privacy & Security > "
+    "For the packaged app, enable Radiant Task Assistant in System Settings > Privacy & Security > "
     "Screen & System Audio Recording. Then fully quit and reopen the same copy from Applications.\n\n"
     "If access is already enabled but RTA still reports no access, quit RTA and run this app-specific "
     "reset in Terminal, then reopen RTA and enable it again:\n"
@@ -322,7 +322,7 @@ def capture_screen() -> np.ndarray:
             Quartz.CGRequestScreenCaptureAccess()
         if not Quartz.CGPreflightScreenCaptureAccess():
             raise PermissionError(
-                "macOS reports that Roblox Task Assistant does not currently have Screen Recording access."
+                "macOS reports that Radiant Task Assistant does not currently have Screen Recording access."
             )
 
         cg_image = Quartz.CGDisplayCreateImage(Quartz.CGMainDisplayID())
@@ -1004,6 +1004,38 @@ def frontmost_app_is_roblox() -> bool:
         return False
 
 
+def frontmost_roblox_process_id() -> Optional[int]:
+    """Return the PID only when the actual foreground app is Roblox (macOS)."""
+    if sys.platform != "darwin" or NSWorkspace is None:
+        return None
+    try:
+        app = NSWorkspace.sharedWorkspace().frontmostApplication()
+        if app is None:
+            return None
+        name = (app.localizedName() or app.bundleIdentifier() or "").lower()
+        return int(app.processIdentifier()) if "roblox" in name else None
+    except Exception:
+        return None
+
+
+def set_e_key(down: bool, process_id: Optional[int] = None):
+    """Send E to the foreground Roblox process on macOS, or use PyAutoGUI elsewhere."""
+    if sys.platform == "darwin":
+        import Quartz
+
+        if process_id is None:
+            raise RuntimeError("Roblox is no longer the foreground app; E was not sent.")
+        event = Quartz.CGEventCreateKeyboardEvent(None, 14, bool(down))  # macOS virtual keycode for E
+        if event is None:
+            raise RuntimeError("macOS could not create the E key event.")
+        Quartz.CGEventPostToPid(process_id, event)
+        return
+    if down:
+        pyautogui.keyDown("e", _pause=False)
+    else:
+        pyautogui.keyUp("e", _pause=False)
+
+
 class TaskAssistant:
     def __init__(self, emit, get_automatic):
         self.emit = emit
@@ -1418,10 +1450,16 @@ class TaskAssistant:
         if not self.check_frontmost():
             self.log_throttled("focus", "Waiting: Roblox must be in front before sending E.")
             return
+        target_process_id = None
+        if sys.platform == "darwin":
+            target_process_id = frontmost_roblox_process_id()
+            if target_process_id is None:
+                self.log_throttled("focus", "Roblox is no longer in front; E was not sent.")
+                return
         if expected_followup:
             self.emit("Task reply accepted; sending the expected E action without depending on its label.")
         else:
-            self.emit(f"Valid labelled E prompt detected: {prompt}. Holding E…")
+            self.emit(f"Valid labelled E prompt detected: {prompt}.")
         self.e_prompt_latched = True
         missing_frames = 0
         attempt = 0
@@ -1435,10 +1473,12 @@ class TaskAssistant:
             attempt += 1
             started = time.monotonic()
             try:
-                pyautogui.keyDown("e", _pause=False)
-            except Exception:
+                set_e_key(True, target_process_id)
+                self.emit("Sent E key-down to Roblox; holding it for the interaction.")
+            except Exception as exc:
                 self.e_prompt_latched = False
-                raise
+                self.emit(f"Could not send E to Roblox: {exc}")
+                return
             try:
                 if expected_followup:
                     # The accepted desk reply always needs E. After sending it,
@@ -1450,14 +1490,29 @@ class TaskAssistant:
                     while time.monotonic() - started < hold_seconds:
                         if self.stop_event.is_set():
                             break
+                        if target_process_id is not None and frontmost_roblox_process_id() != target_process_id:
+                            self.emit("Roblox lost foreground focus; releasing E immediately.")
+                            break
                         time.sleep(min(0.10, hold_seconds - (time.monotonic() - started)))
                 if not expected_followup:
                     while time.monotonic() - started < E_HOLD_MIN_SECONDS:
                         if self.stop_event.is_set():
                             break
+                        if target_process_id is not None and frontmost_roblox_process_id() != target_process_id:
+                            self.emit("Roblox lost foreground focus; releasing E immediately.")
+                            break
                         time.sleep(min(0.10, E_HOLD_MIN_SECONDS - (time.monotonic() - started)))
             finally:
-                pyautogui.keyUp("e", _pause=False)
+                try:
+                    set_e_key(False, target_process_id)
+                except Exception as exc:
+                    # Send a best-effort system key-up too, so an input backend
+                    # error cannot leave E logically held after the attempt.
+                    try:
+                        pyautogui.keyUp("e", _pause=False)
+                    except Exception:
+                        pass
+                    self.emit(f"E release needed a fallback key-up: {exc}")
 
             if self.stop_event.is_set():
                 break
