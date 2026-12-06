@@ -1075,6 +1075,7 @@ class TaskAssistantWindow(QMainWindow):
 
     def _add_tab_navigation(self, layout, active_tab):
         row = QHBoxLayout()
+        row.setContentsMargins(18, 7, 18, 0)
         row.setSpacing(7)
         self.tab_buttons = {}
         for tab_name in ("Desk Assistant", "Autoclicker", "Key Recorder"):

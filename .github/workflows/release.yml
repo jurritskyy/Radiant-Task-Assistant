@@ -86,7 +86,7 @@ jobs:
         run: |
           python -m compileall -q auto_updater.py roblox_task_assistant.py roblox_task_assistant_qt.py
           python -c "import playsound3; assert callable(playsound3.playsound)"
-          python -c "import auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == '0.6.2'"
+          python -c "import auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == '0.6.3'"
       - name: Build app folder
         run: |
           python assets\make_windows_icon.py

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.3 — Improve tab spacing
+
+- Add breathing room around the tab row so it no longer touches the header or window edges.
+
 ## 0.6.2 — Make shortcut feedback visible in the Dock
 
 - Use macOS's native Dock attention request when the activation shortcut toggles scanning or autoclicking, while keeping the app window in the background.
