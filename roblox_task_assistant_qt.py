@@ -920,11 +920,7 @@ class TaskAssistantWindow(QMainWindow):
         self.log_container.setVisible(self.developer_enabled)
 
         footer_row = QHBoxLayout()
-        footer_text = (
-            "© 2026 Radiant Task Assistant · Screen capture and input access required · Global shortcut recording"
-            if sys.platform == "win32" else
-            "© 2026 Radiant Task Assistant · Screen Recording + Accessibility required · Input Monitoring for shortcut recording"
-        )
+        footer_text = "© 2026 Radiant Task Assistant"
         footer = QLabel(footer_text, objectName="footer")
         footer.setWordWrap(True)
         self.footer_rows.append(footer_row)
@@ -1076,7 +1072,7 @@ class TaskAssistantWindow(QMainWindow):
 
     def _add_tab_navigation(self, layout, active_tab):
         row = QHBoxLayout()
-        row.setContentsMargins(0, 7, 0, 0)
+        row.setContentsMargins(0, 7, 0, 8)
         row.setSpacing(7)
         self.tab_buttons = {}
         for tab_name in ("Desk Assistant", "Autoclicker", "Key Recorder"):

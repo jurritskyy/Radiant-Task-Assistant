@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.6 — Refine footer and tab spacing
+
+- Leave a visible gap between the tab buttons and the page content.
+- Keep the footer focused on the copyright notice.
+
 ## 0.6.5 — Add consistent window spacing
 
 - Inset the shared header and tab navigation from the window edges, and align them with the page content.
