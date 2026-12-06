@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.2 — Make shortcut feedback visible in the Dock
+
+- Use macOS's native Dock attention request when the activation shortcut toggles scanning or autoclicking, while keeping the app window in the background.
+
 ## 0.6.1 — Add default activation and stop sounds
 
 - Bundle the selected confirmation MP3 as the default for activation and stop feedback; allow either sound to be customized and reset independently.

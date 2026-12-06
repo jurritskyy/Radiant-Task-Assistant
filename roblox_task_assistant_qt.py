@@ -22,6 +22,7 @@ try:
     from AppKit import (
         NSEvent, NSEventMaskKeyDown, NSEventModifierFlagCommand,
         NSEventModifierFlagControl, NSEventModifierFlagOption, NSEventModifierFlagShift,
+        NSApplication, NSInformationalRequest,
     )
 except ImportError:
     NSEvent = None
@@ -30,6 +31,8 @@ except ImportError:
     NSEventModifierFlagControl = 0
     NSEventModifierFlagOption = 0
     NSEventModifierFlagShift = 0
+    NSApplication = None
+    NSInformationalRequest = 0
 if sys.platform == "win32":
     try:
         from pynput import keyboard as pynput_keyboard
@@ -2322,7 +2325,15 @@ class TaskAssistantWindow(QMainWindow):
     def _shortcut_feedback(self, message):
         """Log shortcut actions and briefly draw attention without raising the window."""
         self.events.put(message)
-        QApplication.alert(self, 1800)
+        if sys.platform == "darwin" and NSApplication is not None:
+            try:
+                app = NSApplication.sharedApplication()
+                request_id = app.requestUserAttention_(NSInformationalRequest)
+                QTimer.singleShot(2200, lambda app=app, request_id=request_id: app.cancelUserAttentionRequest_(request_id))
+            except Exception:
+                QApplication.alert(self, 1800)
+        else:
+            QApplication.alert(self, 1800)
         sound_messages = {
             "Scanning started from the activation shortcut.",
             "Scanning stopped from the activation shortcut.",
