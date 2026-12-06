@@ -86,11 +86,11 @@ jobs:
         run: |
           python -m compileall -q auto_updater.py roblox_task_assistant.py roblox_task_assistant_qt.py
           python -c "import playsound3; assert callable(playsound3.playsound)"
-          python -c "import auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == '0.6.0'"
+          python -c "import auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == '0.6.1'"
       - name: Build app folder
         run: |
           python assets\make_windows_icon.py
-          python -m PyInstaller --clean --noconfirm --windowed --onedir --name "Roblox Task Assistant" --icon "assets\RobloxTaskAssistant.ico" --add-data "CHANGELOG.md;." --add-data "assets\RTA-transparent.png;assets" --collect-data certifi --collect-submodules pynput --collect-submodules playsound3 roblox_task_assistant_qt.py
+          python -m PyInstaller --clean --noconfirm --windowed --onedir --name "Roblox Task Assistant" --icon "assets\RobloxTaskAssistant.ico" --add-data "CHANGELOG.md;." --add-data "assets\RTA-transparent.png;assets" --add-data "assets\activation-default.mp3;assets" --collect-data certifi --collect-submodules pynput --collect-submodules playsound3 roblox_task_assistant_qt.py
       - name: Build Windows installer
         shell: pwsh
         run: |

@@ -598,7 +598,19 @@ class TaskAssistantWindow(QMainWindow):
         if isinstance(saved_developer_state, str):
             saved_developer_state = saved_developer_state.strip().lower() in {"1", "true", "yes", "on"}
         self.developer_enabled = bool(saved_developer_state)
-        self.shortcut_sound_path = str(self.settings.value("shortcut_sound_path", "") or "")
+        app_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+        self.default_shortcut_sound_path = str(app_root / "assets" / "activation-default.mp3")
+        saved_shortcut_sound = str(self.settings.value("shortcut_sound_path", "") or "")
+        if saved_shortcut_sound and Path(saved_shortcut_sound).is_file():
+            self.shortcut_sound_path = saved_shortcut_sound
+        else:
+            self.shortcut_sound_path = self.default_shortcut_sound_path
+            if saved_shortcut_sound:
+                self.settings.remove("shortcut_sound_path")
+        saved_stop_sound = str(self.settings.value("stop_sound_path", "") or "")
+        self.stop_sound_path = saved_stop_sound if saved_stop_sound and Path(saved_stop_sound).is_file() else self.default_shortcut_sound_path
+        if saved_stop_sound and not Path(saved_stop_sound).is_file():
+            self.settings.remove("stop_sound_path")
         saved_sound_enabled = self.settings.value("shortcut_sound_enabled", False)
         if isinstance(saved_sound_enabled, str):
             saved_sound_enabled = saved_sound_enabled.strip().lower() in {"1", "true", "yes", "on"}
@@ -607,6 +619,8 @@ class TaskAssistantWindow(QMainWindow):
         self.shortcut_sound_checks = []
         self.shortcut_sound_labels = []
         self.shortcut_sound_preview_buttons = []
+        self.stop_sound_path_labels = []
+        self.stop_sound_preview_buttons = []
         self.hotkey_monitors = []
         self.hotkey_recording = False
         self.developer_checks = []
@@ -682,7 +696,11 @@ class TaskAssistantWindow(QMainWindow):
         self.pages = QStackedWidget(self)
         self.page_stack = self.pages.layout()
         self.pages.addWidget(root)
-        self.setCentralWidget(self.pages)
+        shell = QWidget()
+        self.shell_layout = QVBoxLayout(shell)
+        self.shell_layout.setContentsMargins(0, 0, 0, 0)
+        self.shell_layout.setSpacing(0)
+        self.setCentralWidget(shell)
         self.tab_pages = {"Desk Assistant": root}
         self.tab_scrolls = {}
         root_layout = QVBoxLayout(root)
@@ -709,8 +727,9 @@ class TaskAssistantWindow(QMainWindow):
         header, self.restart_button, self.status_badge = self._make_header(
             "Southwest Florida task handling"
         )
-        layout.addWidget(header)
-        self._add_tab_navigation(layout, "Desk Assistant")
+        self.shell_layout.addWidget(header)
+        self._add_tab_navigation(self.shell_layout, "Desk Assistant")
+        self.shell_layout.addWidget(self.pages, 1)
 
         self.current_card = self._card(layout, "CURRENT ACTIVITY")
         self.current_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
@@ -935,7 +954,8 @@ class TaskAssistantWindow(QMainWindow):
         name_row.addWidget(version)
         name_row.addStretch(1)
         title_col.addLayout(name_row)
-        title_col.addWidget(QLabel(subtitle, objectName="subtitle"))
+        self.header_subtitle = QLabel(subtitle, objectName="subtitle")
+        title_col.addWidget(self.header_subtitle)
         header_row.addLayout(title_col, 1)
         restart = HoverRestartButton()
         restart.clicked.connect(self.restart)
@@ -1053,6 +1073,7 @@ class TaskAssistantWindow(QMainWindow):
     def _add_tab_navigation(self, layout, active_tab):
         row = QHBoxLayout()
         row.setSpacing(7)
+        self.tab_buttons = {}
         for tab_name in ("Desk Assistant", "Autoclicker", "Key Recorder"):
             object_name = "activeTab" if tab_name == active_tab else "tabButton"
             button = QPushButton(tab_name, objectName=object_name)
@@ -1060,11 +1081,16 @@ class TaskAssistantWindow(QMainWindow):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda _checked=False, name=tab_name: self.open_tab(name))
             row.addWidget(button)
+            self.tab_buttons[tab_name] = button
         row.addStretch(1)
         layout.addLayout(row)
 
     def open_tab(self, tab_name):
         self.active_tab_name = tab_name
+        for name, button in self.tab_buttons.items():
+            button.setObjectName("activeTab" if name == tab_name else "tabButton")
+            button.style().unpolish(button)
+            button.style().polish(button)
         page = self.tab_pages.get(tab_name)
         if page is None:
             page = StarBackdrop()
@@ -1091,15 +1117,8 @@ class TaskAssistantWindow(QMainWindow):
             layout.setSpacing(7)
             layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
             layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-            subtitle = {
-                "Autoclicker": "Configurable mouse clicking",
-                "Key Recorder": "Key Recorder · feature not implemented",
-            }.get(tab_name, tab_name)
-            header, _restart, status = self._make_header(subtitle)
             if tab_name == "Autoclicker":
-                self.autoclick_status = status
-            layout.addWidget(header)
-            self._add_tab_navigation(layout, tab_name)
+                self.autoclick_status = self.status_badge
             if tab_name == "Autoclicker":
                 self._build_autoclicker_page(layout)
             else:
@@ -1137,6 +1156,8 @@ class TaskAssistantWindow(QMainWindow):
             self.footer_rows.append(footer_row)
             layout.addLayout(footer_row)
         self._switch_page(page)
+        subtitle = {"Desk Assistant": "Southwest Florida task handling", "Autoclicker": "Configurable mouse clicking", "Key Recorder": "Key Recorder · feature not implemented"}.get(tab_name, tab_name)
+        self._fade_header_subtitle(subtitle)
         scroll = self.main_scroll if tab_name == "Desk Assistant" else self.tab_scrolls.get(tab_name)
         if scroll is not None:
             scroll.verticalScrollBar().setValue(0)
@@ -1149,9 +1170,9 @@ class TaskAssistantWindow(QMainWindow):
             if section is not None:
                 layout.removeWidget(section)
         if developer_card is not None:
-            layout.insertWidget(6, developer_card)
-        layout.insertWidget(7, self.autoclicker_guide_card)
-        layout.insertWidget(8, self.autoclick_log_card)
+            layout.insertWidget(4, developer_card)
+        layout.insertWidget(5, self.autoclicker_guide_card)
+        layout.insertWidget(6, self.autoclick_log_card)
 
     def _build_autoclicker_page(self, layout):
         self.autoclicker_running = False
@@ -1492,7 +1513,7 @@ class TaskAssistantWindow(QMainWindow):
         row = QHBoxLayout(container)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
-        row.addSpacing(84)
+        row.addSpacing(0)
 
         enabled = PillCheckBox()
         enabled.setAccessibleName("Play a sound when the activation shortcut is pressed")
@@ -1503,30 +1524,91 @@ class TaskAssistantWindow(QMainWindow):
         self.shortcut_sound_checks.append(enabled)
         row.addWidget(enabled)
 
-        sound_label = "Shortcut sound"
-        if self.shortcut_sound_path:
-            sound_label += f" · {Path(self.shortcut_sound_path).name}"
+        sound_label = "Activation SFX · " + ("Default" if self.shortcut_sound_path == self.default_shortcut_sound_path else Path(self.shortcut_sound_path).name)
         label = QLabel(sound_label, objectName="strongText")
         label.setToolTip(self.shortcut_sound_path or "Choose an MP3 to play when the shortcut toggles an action.")
         row.addWidget(label, 1)
         self.shortcut_sound_labels.append(label)
 
-        choose = QPushButton("Choose MP3", objectName="secondaryButton")
+        choose = QPushButton("Choose MP3", objectName="primaryButton")
         choose.setFixedWidth(112)
         choose.clicked.connect(self._choose_shortcut_sound)
         row.addWidget(choose)
 
         preview = QPushButton("Preview", objectName="secondaryButton")
         preview.setFixedWidth(88)
-        preview.setEnabled(bool(self.shortcut_sound_path))
+        preview.setEnabled(Path(self.shortcut_sound_path).is_file())
         preview.clicked.connect(lambda: self._play_shortcut_sound(force=True))
         self.shortcut_sound_preview_buttons.append(preview)
         row.addWidget(preview)
+        reset = QPushButton("Reset", objectName="secondaryButton")
+        reset.setFixedWidth(76)
+        reset.clicked.connect(self._reset_shortcut_sound)
+        row.addWidget(reset)
         layout.addWidget(container)
+
+        stop_row = QHBoxLayout()
+        stop_row.setContentsMargins(0, 0, 0, 0)
+        stop_row.setSpacing(8)
+        stop_row.addSpacing(48)
+        stop_label = QLabel("Stop SFX · " + ("Default" if self.stop_sound_path == self.default_shortcut_sound_path else Path(self.stop_sound_path).name if self.stop_sound_path else "None"), objectName="strongText")
+        stop_row.addWidget(stop_label, 1)
+        self.stop_sound_path_labels.append(stop_label)
+        choose_stop = QPushButton("Choose stop MP3", objectName="secondaryButton")
+        choose_stop.clicked.connect(self._choose_stop_sound)
+        stop_row.addWidget(choose_stop)
+        preview_stop = QPushButton("Preview", objectName="secondaryButton")
+        preview_stop.setEnabled(Path(self.stop_sound_path).is_file())
+        preview_stop.clicked.connect(lambda: self._play_stop_sound(force=True))
+        self.stop_sound_preview_buttons.append(preview_stop)
+        stop_row.addWidget(preview_stop)
+        layout.addLayout(stop_row)
+        reset_stop = QPushButton("Reset", objectName="secondaryButton")
+        reset_stop.clicked.connect(self._reset_stop_sound)
+        stop_row.addWidget(reset_stop)
+
+    def _reset_shortcut_sound(self):
+        self.settings.remove("shortcut_sound_path")
+        self.shortcut_sound_path = self.default_shortcut_sound_path
+        for label in self.shortcut_sound_labels:
+            label.setText("Activation SFX · Default")
+            label.setToolTip("Bundled default activation sound")
+        for button in self.shortcut_sound_preview_buttons:
+            button.setEnabled(Path(self.shortcut_sound_path).is_file())
+
+    def _choose_stop_sound(self):
+        filename, _ = QFileDialog.getOpenFileName(self, "Choose stop sound", self.stop_sound_path, "MP3 audio (*.mp3)")
+        if not filename:
+            return
+        self.stop_sound_path = filename
+        self.settings.setValue("stop_sound_path", filename)
+        for label in self.stop_sound_path_labels:
+            label.setText(f"Stop SFX · {Path(filename).name}")
+        for button in self.stop_sound_preview_buttons:
+            button.setEnabled(True)
+
+    def _reset_stop_sound(self):
+        self.settings.remove("stop_sound_path")
+        self.stop_sound_path = self.default_shortcut_sound_path
+        for label in self.stop_sound_path_labels:
+            label.setText("Stop SFX · Default")
+        for button in self.stop_sound_preview_buttons:
+            button.setEnabled(Path(self.stop_sound_path).is_file())
+
+    def _play_stop_sound(self, force=False):
+        if not force and not self.shortcut_sound_enabled:
+            return
+        if self.stop_sound_path and Path(self.stop_sound_path).is_file():
+            try:
+                from playsound3 import playsound
+                self._shortcut_sound_playback = playsound(self.stop_sound_path, block=False)
+            except Exception as exc:
+                self.events.put(f"Could not play stop sound: {exc}")
 
     def _shortcut_sound_enabled_changed(self, enabled, source):
         self.shortcut_sound_enabled = bool(enabled)
         self.settings.setValue("shortcut_sound_enabled", self.shortcut_sound_enabled)
+        self.settings.sync()
         for check in self.shortcut_sound_checks:
             if check is source or check.isChecked() == self.shortcut_sound_enabled:
                 continue
@@ -1545,7 +1627,7 @@ class TaskAssistantWindow(QMainWindow):
         self.settings.setValue("shortcut_sound_path", filename)
         display_name = Path(filename).name
         for label in self.shortcut_sound_labels:
-            label.setText(f"Shortcut sound · {display_name}")
+            label.setText(f"Activation SFX · {display_name}")
             label.setToolTip(filename)
         for button in self.shortcut_sound_preview_buttons:
             button.setEnabled(True)
@@ -1554,13 +1636,18 @@ class TaskAssistantWindow(QMainWindow):
         if not force and not self.shortcut_sound_enabled:
             return
         if not self.shortcut_sound_path or not Path(self.shortcut_sound_path).is_file():
-            self.events.put("Choose an MP3 file before previewing shortcut sound.")
-            return
+            fallback = Path(self.default_shortcut_sound_path)
+            if fallback.is_file():
+                self.shortcut_sound_path = str(fallback)
+                self.settings.remove("shortcut_sound_path")
+                for label in self.shortcut_sound_labels:
+                    label.setText(f"Activation SFX · {fallback.name}")
+                    label.setToolTip("Bundled default activation sound")
+            else:
+                self.events.put("The selected MP3 is missing, and the bundled default sound was not found. Choose another MP3.")
+                return
         try:
             from playsound3 import playsound
-            previous = self._shortcut_sound_playback
-            if previous is not None and previous.is_alive():
-                previous.stop()
             self._shortcut_sound_playback = playsound(self.shortcut_sound_path, block=False)
         except Exception as exc:
             self.events.put(f"Could not play shortcut sound: {exc}")
@@ -1618,36 +1705,58 @@ class TaskAssistantWindow(QMainWindow):
             value.setText("Keyboard shortcut support unavailable")
 
     def _switch_page(self, page):
-        """Switch pages with one lightweight incoming fade to avoid redraw jitter."""
-        previous_animation = getattr(self, "_page_animation", None)
-        transition_pages = getattr(self, "_page_transition_pages", ())
-        if previous_animation is not None:
-            previous_animation.stop()
-        for transition_page in transition_pages:
-            transition_page.setGraphicsEffect(None)
-        self.page_stack.setStackingMode(QStackedLayout.StackingMode.StackOne)
-
+        """Collapse old tab content upward, then expand the next page into place."""
         if self.pages.currentWidget() is page:
             return
-        self.pages.setCurrentWidget(page)
-        effect = QGraphicsOpacityEffect(page)
-        effect.setOpacity(0.0)
-        page.setGraphicsEffect(effect)
-        animation = QPropertyAnimation(effect, b"opacity", self)
-        animation.setDuration(220)
-        animation.setStartValue(0.0)
-        animation.setEndValue(1.0)
-        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        old_page = self.pages.currentWidget()
+        old_animation = getattr(self, "_page_animation", None)
+        if old_animation:
+            old_animation.stop()
+        old_page.setMaximumHeight(16777215)
+        collapse = QPropertyAnimation(old_page, b"maximumHeight", self)
+        collapse.setDuration(150)
+        collapse.setStartValue(max(1, old_page.height()))
+        collapse.setEndValue(0)
+        collapse.setEasingCurve(QEasingCurve.Type.InCubic)
 
-        def finish():
-            page.setGraphicsEffect(None)
-            self._page_animation = None
-            self._page_transition_pages = ()
+        def expand_new_page():
+            old_page.setMaximumHeight(16777215)
+            self.pages.setCurrentWidget(page)
+            target_height = max(1, self.pages.height())
+            page.setMaximumHeight(0)
+            expand = QPropertyAnimation(page, b"maximumHeight", self)
+            expand.setDuration(210)
+            expand.setStartValue(0)
+            expand.setEndValue(target_height)
+            expand.setEasingCurve(QEasingCurve.Type.OutCubic)
+            expand.finished.connect(lambda: page.setMaximumHeight(16777215))
+            expand.finished.connect(lambda: setattr(self, "_page_animation", None))
+            self._page_animation = expand
+            expand.start()
 
-        animation.finished.connect(finish)
-        self._page_animation = animation
-        self._page_transition_pages = (page,)
-        animation.start()
+        collapse.finished.connect(expand_new_page)
+        self._page_animation = collapse
+        collapse.start()
+
+    def _fade_header_subtitle(self, text):
+        effect = QGraphicsOpacityEffect(self.header_subtitle)
+        self.header_subtitle.setGraphicsEffect(effect)
+        fade_out = QPropertyAnimation(effect, b"opacity", self)
+        fade_out.setDuration(100)
+        fade_out.setStartValue(1.0)
+        fade_out.setEndValue(0.0)
+        def update_text():
+            self.header_subtitle.setText(text)
+            fade_in = QPropertyAnimation(effect, b"opacity", self)
+            fade_in.setDuration(180)
+            fade_in.setStartValue(0.0)
+            fade_in.setEndValue(1.0)
+            fade_in.finished.connect(lambda: self.header_subtitle.setGraphicsEffect(None))
+            self._subtitle_animation = fade_in
+            fade_in.start()
+        fade_out.finished.connect(update_text)
+        self._subtitle_animation = fade_out
+        fade_out.start()
 
     def _card(self, parent_layout, heading=None):
         card = QFrame(objectName="card")
@@ -2221,7 +2330,10 @@ class TaskAssistantWindow(QMainWindow):
             "Autoclicker stopped.",
         }
         if message in sound_messages:
-            self._play_shortcut_sound()
+            if message in {"Scanning stopped from the activation shortcut.", "Autoclicker stopped."}:
+                self._play_stop_sound()
+            else:
+                self._play_shortcut_sound()
 
     def _set_status(self, text):
         self.status_badge.setText(f"●  {text}")

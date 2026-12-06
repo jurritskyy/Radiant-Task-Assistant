@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1 — Add default activation and stop sounds
+
+- Bundle the selected confirmation MP3 as the default for activation and stop feedback; allow either sound to be customized and reset independently.
+- Fall back to the bundled sound when a saved custom file was deleted, and keep activation sound disabled by default.
+- Keep the app header fixed while tab content collapses upward and expands into the next page; fade the header subtitle between tabs.
+- Include the bundled sound in macOS and Windows builds.
+
 ## 0.6.0 — Rebrand and improve shortcut feedback
 
 - Rename the product to **Radiant Task Assistant (RTA)** while keeping the legacy app bundle and settings identifiers so existing permission and update behavior carry forward.

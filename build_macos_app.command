@@ -23,6 +23,7 @@ fi
   --add-data "vision_ocr.swift:." \
   --add-data "CHANGELOG.md:." \
   --add-data "assets/RTA-transparent.png:assets" \
+  --add-data "assets/activation-default.mp3:assets" \
   --hidden-import AppKit \
   --hidden-import Quartz \
   --collect-data certifi \
