@@ -25,6 +25,7 @@ fi
   --add-data "assets/RTA-transparent.png:assets" \
   --hidden-import AppKit \
   --hidden-import Quartz \
+  --collect-data certifi \
   roblox_task_assistant_qt.py
 .venv/bin/python assets/finalize_macos_app.py
 

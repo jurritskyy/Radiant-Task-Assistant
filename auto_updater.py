@@ -5,12 +5,18 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
+
+try:
+    import certifi
+except ImportError:
+    certifi = None
 
 REPOSITORY = "jurritskyy/Roblox-Task-Assistant"
 
@@ -62,7 +68,8 @@ def _request(url, token, accept="application/vnd.github+json"):
         "User-Agent": "Roblox-Task-Assistant-Updater",
         "X-GitHub-Api-Version": "2022-11-28",
     })
-    return urllib.request.urlopen(request, timeout=20)
+    context = ssl.create_default_context(cafile=certifi.where()) if certifi else ssl.create_default_context()
+    return urllib.request.urlopen(request, timeout=20, context=context)
 
 
 def _version_tuple(value):

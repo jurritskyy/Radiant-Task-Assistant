@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.11 — Fix update-check certificates
+
+- Bundle Certifi's trusted certificate authorities so update checks work in packaged apps.
+
 ## 0.5.10 — Style the automatic update prompt
 
 - Replace the generic startup question with a compact RTA-styled dialog.
