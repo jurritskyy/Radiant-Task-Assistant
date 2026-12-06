@@ -388,7 +388,7 @@
 - Kept printing, shredding, server/UPS, and other walking requests ignored. Unclear tasks and replies remain untouched.
 - Added a Changelog button at the bottom of the main window.
 
-## Earlier versions
+## Earlier versions ( Mostly lost )
 
 ### 0.3.1 — Bugged UI state documented
 
