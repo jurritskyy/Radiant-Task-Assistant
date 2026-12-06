@@ -630,15 +630,41 @@ class TaskAssistantWindow(QMainWindow):
         if not update or update.get("error") or not update.get("archive"):
             return
         self.settings.setValue("pending_update_archive", update["archive"])
-        dialog = QMessageBox(self)
+        dialog = QDialog(self)
         dialog.setWindowTitle("Update downloaded")
-        dialog.setIcon(QMessageBox.Icon.Information)
-        dialog.setText(f"Roblox Task Assistant v{update['version']} is ready to install.")
-        dialog.setInformativeText("Restart now to apply the update, or close the app later to install it then.")
-        restart_button = dialog.addButton("Restart to update", QMessageBox.ButtonRole.AcceptRole)
-        dialog.addButton("Later", QMessageBox.ButtonRole.RejectRole)
-        dialog.exec()
-        if dialog.clickedButton() is restart_button:
+        dialog.setObjectName("updatePrompt")
+        dialog.setFixedWidth(440)
+        dialog.setStyleSheet("""
+            QDialog#updatePrompt { background: #21172F; }
+            QLabel { color: #F3ECFA; background: transparent; }
+            QLabel#promptTitle { color: #F4ECFC; font-size: 16px; font-weight: 700; }
+            QLabel#promptDetail { color: #B6A6C9; font-size: 11px; }
+            QPushButton { color: #F2EAF8; border: 0; border-radius: 12px; padding: 8px 14px; font-weight: 700; background: rgba(67, 48, 82, 220); }
+            QPushButton#installUpdate { background: #8B5CF6; }
+            QPushButton#installUpdate:hover { background: #9B70FF; }
+        """)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(8)
+        title = QLabel(f"RTA {update['version']} is ready")
+        title.setObjectName("promptTitle")
+        layout.addWidget(title)
+        detail = QLabel("Restart RTA to install the update. Your settings will be kept.")
+        detail.setObjectName("promptDetail")
+        detail.setWordWrap(True)
+        layout.addWidget(detail)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        later = QPushButton("Later")
+        install = QPushButton("Restart to update")
+        install.setObjectName("installUpdate")
+        buttons.addWidget(later)
+        buttons.addWidget(install)
+        layout.addSpacing(4)
+        layout.addLayout(buttons)
+        later.clicked.connect(dialog.reject)
+        install.clicked.connect(dialog.accept)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
             self.close()
 
     def _build_ui(self):

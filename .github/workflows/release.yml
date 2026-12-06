@@ -25,6 +25,26 @@ jobs:
           .venv/bin/python -m pip install -r requirements.txt
       - name: Build app bundle
         run: zsh ./build_macos_app.command
+      - name: Sign app with the persistent self-signed identity
+        env:
+          MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
+          MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          CERT_PATH="$RUNNER_TEMP/rta-signing.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/rta-signing.keychain-db"
+          printf '%s' "$MACOS_SIGNING_CERT_P12" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$MACOS_SIGNING_CERT_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$MACOS_SIGNING_CERT_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -k "$KEYCHAIN_PATH" -P "$MACOS_SIGNING_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$MACOS_SIGNING_CERT_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH"
+          codesign --force --deep --options runtime --timestamp=none --sign "$MACOS_SIGNING_IDENTITY" "dist/Roblox Task Assistant.app"
+          codesign --verify --deep --strict "dist/Roblox Task Assistant.app"
+          rm -f "$CERT_PATH"
+          security delete-keychain "$KEYCHAIN_PATH"
       - name: Package Mac install image and update archive
         run: |
           mkdir -p dist/release dist/dmg-staging
@@ -53,7 +73,7 @@ jobs:
       - name: Windows source smoke check
         run: |
           python -m compileall -q auto_updater.py roblox_task_assistant.py roblox_task_assistant_qt.py
-          python -c "import auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == '0.5.13'"
+          python -c "import auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == '0.5.14'"
       - name: Build app folder
         run: |
           python assets\make_windows_icon.py

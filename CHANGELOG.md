@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.14 — Keep macOS identity stable across updates
+
+- Sign macOS releases with a persistent self-signed identity to help preserve Screen Recording permission across updates.
+- Restyle the restart-to-install update prompt to match RTA.
+
 ## 0.5.13 — Retry E prompts in place
 
 - Hold E for the full minimum interaction interval, then recheck the original prompt crop and retry if it remains.
