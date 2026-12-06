@@ -920,9 +920,9 @@ class TaskAssistantWindow(QMainWindow):
 
         footer_row = QHBoxLayout()
         footer_text = (
-            "RTA: Radiant Task Assistant · Screen capture and input access required · Global shortcut recording"
+            "© 2026 Radiant Task Assistant · Screen capture and input access required · Global shortcut recording"
             if sys.platform == "win32" else
-            "RTA: Radiant Task Assistant · Screen Recording + Accessibility required · Input Monitoring for shortcut recording"
+            "© 2026 Radiant Task Assistant · Screen Recording + Accessibility required · Input Monitoring for shortcut recording"
         )
         footer = QLabel(footer_text, objectName="footer")
         footer.setWordWrap(True)
@@ -1144,7 +1144,7 @@ class TaskAssistantWindow(QMainWindow):
                 self._reorder_autoclicker_sections(layout)
             layout.addStretch(1)
             footer_row = QHBoxLayout()
-            footer_label = QLabel("RTA: Radiant Task Assistant", objectName="footer")
+            footer_label = QLabel("© 2026 Radiant Task Assistant", objectName="footer")
             footer_label.setWordWrap(True)
             footer_row.addWidget(footer_label, 1)
             changelog_button = QPushButton("Changelog  ↗", objectName="textButton")

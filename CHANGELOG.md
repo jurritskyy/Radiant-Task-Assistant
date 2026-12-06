@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.4 — Add the full copyright notice
+
+- Show “© 2026 Radiant Task Assistant” in the app footer.
+
 ## 0.6.3 — Improve tab spacing
 
 - Add breathing room around the tab row so it no longer touches the header or window edges.
