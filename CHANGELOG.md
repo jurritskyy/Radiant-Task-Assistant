@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.12 — Restyle update settings
+
+- Match the Updates settings dialog to RTA's purple theme and compact controls.
+
 ## 0.5.11 — Fix update-check certificates
 
 - Bundle Certifi's trusted certificate authorities so update checks work in packaged apps.

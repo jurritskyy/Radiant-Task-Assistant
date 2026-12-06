@@ -951,28 +951,63 @@ class TaskAssistantWindow(QMainWindow):
         self._switch_page(self.changelog_page)
 
     def show_update_settings(self):
-        dialog = QMessageBox(self)
+        dialog = QDialog(self)
         dialog.setWindowTitle("Update settings")
-        dialog.setIcon(QMessageBox.Icon.Information)
+        dialog.setObjectName("updatePrompt")
+        dialog.setFixedWidth(440)
+        dialog.setStyleSheet("""
+            QDialog#updatePrompt { background: #21172F; }
+            QLabel { color: #F3ECFA; background: transparent; }
+            QLabel#promptTitle { color: #F4ECFC; font-size: 16px; font-weight: 700; }
+            QLabel#promptDetail { color: #B6A6C9; font-size: 11px; }
+            QPushButton { color: #F2EAF8; border: 0; border-radius: 12px; padding: 8px 12px; font-weight: 700; background: rgba(67, 48, 82, 220); }
+            QPushButton:hover { background: #63417E; }
+            QPushButton#enableUpdates { background: #8B5CF6; }
+            QPushButton#enableUpdates:hover { background: #9B70FF; }
+            QPushButton#textAction { color: #C4B5FD; background: transparent; }
+        """)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(8)
         enabled = self.settings.value("automatic_updates_enabled", True)
         if isinstance(enabled, str):
             enabled = enabled.strip().lower() in {"1", "true", "yes", "on"}
-        dialog.setText(f"Automatic updates are currently {'on' if enabled else 'off'}.")
-        dialog.setInformativeText("Choose whether RTA checks the private GitHub Releases page each time it starts.")
-        enable_button = dialog.addButton("Enable automatic updates", QMessageBox.ButtonRole.AcceptRole)
-        manual_button = dialog.addButton("Manual updates only", QMessageBox.ButtonRole.DestructiveRole)
-        releases_button = dialog.addButton("Open Releases", QMessageBox.ButtonRole.HelpRole)
-        dialog.addButton("Close", QMessageBox.ButtonRole.RejectRole)
-        dialog.exec()
-        clicked = dialog.clickedButton()
-        if clicked is enable_button:
-            self.settings.setValue("automatic_updates_enabled", True)
-            self.events.put("Automatic updates enabled; RTA will check on its next launch.")
-        elif clicked is manual_button:
+        title = QLabel("Automatic updates")
+        title.setObjectName("promptTitle")
+        layout.addWidget(title)
+        detail = QLabel(f"Updates are <b>{'on' if enabled else 'off'}</b>. RTA can check for new versions whenever it starts.")
+        detail.setObjectName("promptDetail")
+        detail.setWordWrap(True)
+        layout.addWidget(detail)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        actions.addStretch(1)
+        releases_button = QPushButton("Releases ↗")
+        releases_button.setObjectName("textAction")
+        releases_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"{GITHUB_REPOSITORY_URL}/releases")))
+        close_button = QPushButton("Close")
+        manual_button = QPushButton("Turn off")
+        enable_button = QPushButton("Turn on")
+        enable_button.setObjectName("enableUpdates")
+        actions.addWidget(releases_button)
+        actions.addWidget(close_button)
+        actions.addWidget(manual_button)
+        actions.addWidget(enable_button)
+        layout.addSpacing(4)
+        layout.addLayout(actions)
+        close_button.clicked.connect(dialog.reject)
+        enable_button.clicked.connect(dialog.accept)
+        def disable_updates():
             self.settings.setValue("automatic_updates_enabled", False)
             self.events.put("Automatic updates are off. Use Releases at the bottom to update manually.")
-        elif clicked is releases_button:
-            QDesktopServices.openUrl(QUrl(f"{GITHUB_REPOSITORY_URL}/releases"))
+            dialog.reject()
+
+        manual_button.clicked.connect(disable_updates)
+        dialog.exec()
+        clicked = dialog.result()
+        if clicked == QDialog.DialogCode.Accepted:
+            self.settings.setValue("automatic_updates_enabled", True)
+            self.events.put("Automatic updates enabled; RTA will check on its next launch.")
 
     def close_changelog(self):
         """Return to the main app page."""
