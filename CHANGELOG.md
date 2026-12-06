@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.5 — Add consistent window spacing
+
+- Inset the shared header and tab navigation from the window edges, and align them with the page content.
+
 ## 0.6.4 — Add the full copyright notice
 
 - Show “© 2026 Radiant Task Assistant” in the app footer.

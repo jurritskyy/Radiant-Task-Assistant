@@ -701,7 +701,8 @@ class TaskAssistantWindow(QMainWindow):
         self.pages.addWidget(root)
         shell = QWidget()
         self.shell_layout = QVBoxLayout(shell)
-        self.shell_layout.setContentsMargins(0, 0, 0, 0)
+        # Inset the shared header, tabs, and page from the native window frame.
+        self.shell_layout.setContentsMargins(18, 12, 18, 14)
         self.shell_layout.setSpacing(0)
         self.setCentralWidget(shell)
         self.tab_pages = {"Desk Assistant": root}
@@ -722,7 +723,7 @@ class TaskAssistantWindow(QMainWindow):
         root_layout.addWidget(self.main_scroll)
         self.main_scroll.setWidget(self.main_content)
         layout = QVBoxLayout(self.main_content)
-        layout.setContentsMargins(18, 16, 18, 14)
+        layout.setContentsMargins(0, 16, 0, 14)
         layout.setSpacing(7)
         layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
@@ -1075,7 +1076,7 @@ class TaskAssistantWindow(QMainWindow):
 
     def _add_tab_navigation(self, layout, active_tab):
         row = QHBoxLayout()
-        row.setContentsMargins(18, 7, 18, 0)
+        row.setContentsMargins(0, 7, 0, 0)
         row.setSpacing(7)
         self.tab_buttons = {}
         for tab_name in ("Desk Assistant", "Autoclicker", "Key Recorder"):
@@ -1117,7 +1118,7 @@ class TaskAssistantWindow(QMainWindow):
             content.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             self.tab_scroll.setWidget(content)
             layout = QVBoxLayout(content)
-            layout.setContentsMargins(18, 16, 18, 14)
+            layout.setContentsMargins(0, 16, 0, 14)
             layout.setSpacing(7)
             layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
             layout.setAlignment(Qt.AlignmentFlag.AlignTop)
