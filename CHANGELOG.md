@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.15 — Fix signed macOS app startup
+
+- Remove hardened-runtime library validation that rejected the embedded Python framework in self-signed builds.
+
 ## 0.5.14 — Keep macOS identity stable across updates
 
 - Sign macOS releases with a persistent self-signed identity to help preserve Screen Recording permission across updates.

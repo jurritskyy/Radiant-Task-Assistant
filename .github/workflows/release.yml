@@ -41,7 +41,9 @@ jobs:
           security import "$CERT_PATH" -k "$KEYCHAIN_PATH" -P "$MACOS_SIGNING_CERT_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -s -k "$MACOS_SIGNING_CERT_PASSWORD" "$KEYCHAIN_PATH"
           security list-keychains -d user -s "$KEYCHAIN_PATH"
-          codesign --force --deep --options runtime --timestamp=none --sign "$MACOS_SIGNING_IDENTITY" "dist/Roblox Task Assistant.app"
+          # Keep the embedded Python framework loadable with this self-signed app identity.
+          # Hardened runtime's library validation rejects its differing Team ID.
+          codesign --force --deep --timestamp=none --sign "$MACOS_SIGNING_IDENTITY" "dist/Roblox Task Assistant.app"
           codesign --verify --deep --strict "dist/Roblox Task Assistant.app"
           rm -f "$CERT_PATH"
           security delete-keychain "$KEYCHAIN_PATH"
@@ -73,7 +75,7 @@ jobs:
       - name: Windows source smoke check
         run: |
           python -m compileall -q auto_updater.py roblox_task_assistant.py roblox_task_assistant_qt.py
-          python -c "import auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == '0.5.14'"
+          python -c "import auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == '0.5.15'"
       - name: Build app folder
         run: |
           python assets\make_windows_icon.py
