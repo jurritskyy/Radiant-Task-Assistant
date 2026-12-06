@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.13 — Retry E prompts in place
+
+- Hold E for the full minimum interaction interval, then recheck the original prompt crop and retry if it remains.
+
 ## 0.5.12 — Restyle update settings
 
 - Match the Updates settings dialog to RTA's purple theme and compact controls.

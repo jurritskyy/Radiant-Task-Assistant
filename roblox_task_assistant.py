@@ -39,7 +39,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Roblox Task Assistant"
-APP_VERSION = "0.5.12"
+APP_VERSION = "0.5.13"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
     "For the packaged app, enable Roblox Task Assistant in System Settings > Privacy & Security > "
@@ -1427,10 +1427,10 @@ class TaskAssistant:
         attempt = 0
         baseline_prompt = (
             norm(prompt)
-            if expected_followup and norm(prompt) != "e follow-up action"
+            if norm(prompt) != "e follow-up action"
             else ""
         )
-        retry_limit = E_MAX_ATTEMPTS if expected_followup else 1
+        retry_limit = E_MAX_ATTEMPTS
         while attempt < retry_limit and not self.stop_event.is_set():
             attempt += 1
             started = time.monotonic()
@@ -1451,43 +1451,15 @@ class TaskAssistant:
                         if self.stop_event.is_set():
                             break
                         time.sleep(min(0.10, hold_seconds - (time.monotonic() - started)))
-                while not expected_followup and time.monotonic() - started < E_HOLD_MAX_SECONDS:
-                    remaining = E_HOLD_MAX_SECONDS - (time.monotonic() - started)
-                    time.sleep(min(E_PROMPT_POLL_SECONDS, max(0.0, remaining)))
-                    elapsed = time.monotonic() - started
-                    if self.stop_event.is_set():
-                        break
-                    if elapsed < E_HOLD_MIN_SECONDS:
-                        continue
-                    try:
-                        probe_image = capture_screen()
-                        probe, current_prompt = self.scan_e_prompt(
-                            probe_image, timeout=E_PROMPT_OCR_TIMEOUT
-                        )
-                        if not current_prompt and not self.vision_ocr.ready:
-                            probe = read_screen(
-                                probe_image, timeout=E_PROMPT_OCR_TIMEOUT
-                            )
-                            current_prompt = find_e_prompt(probe)
-                            if current_prompt:
-                                self.cache_e_prompt_roi(probe, current_prompt)
-                    except RuntimeError:
-                        continue
-                    if current_prompt:
-                        similarity = difflib.SequenceMatcher(
-                            None, norm(prompt), norm(current_prompt)
-                        ).ratio()
-                        if similarity < 0.72:
+                if not expected_followup:
+                    while time.monotonic() - started < E_HOLD_MIN_SECONDS:
+                        if self.stop_event.is_set():
                             break
-                        missing_frames = 0
-                    else:
-                        missing_frames += 1
-                        if missing_frames >= 2:
-                            break
+                        time.sleep(min(0.10, E_HOLD_MIN_SECONDS - (time.monotonic() - started)))
             finally:
                 pyautogui.keyUp("e", _pause=False)
 
-            if not expected_followup or self.stop_event.is_set():
+            if self.stop_event.is_set():
                 break
 
             # Give the UI a short moment to react before checking the prompt.

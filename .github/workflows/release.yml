@@ -53,7 +53,7 @@ jobs:
       - name: Windows source smoke check
         run: |
           python -m compileall -q auto_updater.py roblox_task_assistant.py roblox_task_assistant_qt.py
-          python -c "import auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == '0.5.12'"
+          python -c "import auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == '0.5.13'"
       - name: Build app folder
         run: |
           python assets\make_windows_icon.py
