@@ -1,6 +1,6 @@
-# Roblox Task Assistant
+# Radiant Task Assistant
 
-**Roblox Task Assistant (RTA)** is a desktop helper for the E prompts and desk tasks in the Roblox game **Southwest Florida**. Those detection and task-response features are specific to that game. The Autoclicker is a separate configurable tool, and Key Recorder is its own feature area. On macOS, RTA uses Apple Vision fast OCR with Tesseract for focused checks and fallback; on Windows, it uses Tesseract. Text positions and task rules locate dialogue, choices, and labelled action prompts. The scanner is experimental; use monitor-only mode first and supervise it while it runs.
+**Radiant Task Assistant (RTA)** is a desktop helper for the E prompts and desk tasks in the Roblox game **Southwest Florida**. Those detection and task-response features are specific to that game. The Autoclicker is a separate configurable tool, and Key Recorder is its own feature area. On macOS, RTA uses Apple Vision fast OCR with Tesseract for focused checks and fallback; on Windows, it uses Tesseract. Text positions and task rules locate dialogue, choices, and labelled action prompts. The scanner is experimental; use monitor-only mode first and supervise it while it runs.
 
 ## Requirements
 
@@ -29,11 +29,11 @@ If Tesseract is missing when you start scanning, RTA offers to open Terminal and
 brew install tesseract
 ```
 
-In **System Settings > Privacy & Security**, allow Screen Recording and Accessibility for the app that runs the assistant. For the packaged app, enable **Roblox Task Assistant**; when running from source, enable your terminal app (usually Terminal). Allow Input Monitoring too if you want to use the global activation shortcut. Quit and reopen the same app after changing permissions. If you granted access before moving the packaged app into Applications, remove the old permission entry and add the copy in Applications.
+In **System Settings > Privacy & Security**, allow Screen Recording and Accessibility for the app that runs the assistant. For the packaged app, enable **Radiant Task Assistant**; when running from source, enable your terminal app (usually Terminal). Allow Input Monitoring too if you want to use the global activation shortcut. Quit and reopen the same app after changing permissions. If you granted access before moving the packaged app into Applications, remove the old permission entry and add the copy in Applications.
 
 ## Launch
 
-After setup, open `Open Roblox Task Assistant.command` in Finder. You can also launch it from an activated environment:
+After setup, open `Open Roblox Task Assistant.command` in Finder (the launcher keeps its original filename for compatibility). You can also launch it from an activated environment:
 
 ```bash
 source .venv/bin/activate
@@ -42,15 +42,15 @@ python3 roblox_task_assistant_qt.py
 
 ## Install or build
 
-For most users, download **RTA-macos.dmg** from the latest private GitHub Release, open it, and drag Roblox Task Assistant into Applications. If macOS blocks the unsigned app, Control-click it in Applications, choose **Open**, then confirm once.
+For most users, download **RTA-macos.dmg** from the latest private GitHub Release and open it. In the installer window, drag **Radiant Task Assistant** across the arrow onto **Applications**. If macOS blocks the unsigned app, Control-click it in Applications, choose **Open**, then confirm once.
 
-To build locally, run `build_macos_app.command` to create `dist/Roblox Task Assistant.app`, which can be launched from Finder. The app needs Tesseract for focused checks and fallback; if it is missing, RTA offers to launch `brew install tesseract` in Terminal. RTA automatically searches standard Homebrew locations when launched from Finder. It also needs Screen Recording, Accessibility, and optional Input Monitoring permissions. The app uses your saved GitHub credential from macOS Keychain to check and download private releases. It downloads updates in the background, then installs one when you choose **Restart to update** or next close the app.
+To build locally, run `build_macos_app.command` to create `dist/Roblox Task Assistant.app` (the legacy-compatible bundle path; Finder displays **Radiant Task Assistant**). The app needs Tesseract for focused checks and fallback; if it is missing, RTA offers to launch `brew install tesseract` in Terminal. RTA automatically searches standard Homebrew locations when launched from Finder. It also needs Screen Recording, Accessibility, and optional Input Monitoring permissions. The app uses your saved GitHub credential from macOS Keychain to check and download private releases. It downloads updates in the background, then installs one when you choose **Restart to update** or next close the app.
 
 ## Use
 
 1. Open Roblox and bring the task dialogue or action prompt into view.
 2. Start the assistant and keep Roblox in the foreground. The assistant will wait if another app is active.
-3. Turn on the standalone **Developer tools** pill to show the **Automatic actions** card, Restart button, and Activity Log. For a first run, turn **Automatic actions** off to monitor what it recognizes; turn it on only when you want clicks and key presses. Use **Record** there to save a modifier-plus-key shortcut. The app uses native macOS key monitoring and requires Input Monitoring permission for global shortcuts.
+3. Turn on the standalone **Developer tools** pill to show the **Automatic actions** card, Restart button, Activity Log, and shortcut sound controls. For a first run, turn **Automatic actions** off to monitor what it recognizes; turn it on only when you want clicks and key presses. Use **Record** there to save a modifier-plus-key shortcut. The app uses native macOS key monitoring and requires Input Monitoring permission for global shortcuts. Pick an optional MP3 to play on shortcut toggles; the Dock briefly indicates the same action.
 4. Watch **Current Activity** for detections and wait states. Use **Start task scanning** and **Stop task scanning** for the Southwest Florida feature. When Developer tools is off, the Automatic actions card, Restart controls, and Activity Log are hidden. Autoclicker and Key Recorder have their own tabs and controls.
 
 The scanner runs one Vision fast OCR pass on the play area below the top HUD strip and uses returned text boxes to identify task and response text. The E-key badge is small and can be hard to read, so it confirms likely supported labels with a focused Tesseract scan. RTA looks for Tesseract in standard Homebrew locations even when launched from Finder. Swift command line tools are used to compile the native helper in the background; the assistant uses Tesseract while that helper builds and continues to use it if Vision cannot start. Task scans run every 0.45 seconds. After it selects a supported desk-task reply, it pauses briefly and makes one fast scan for the task-specific E prompt. If the label is not found, it sends E anyway because that follow-up is guaranteed. New email and call prompts require a supported prompt label; a clear Answer Call label can still trigger E if OCR misses its badge. If it recognizes a desk task but cannot read a safe positive reply clearly, it leaves the task alone.
@@ -67,7 +67,7 @@ The scanner runs one Vision fast OCR pass on the play area below the top HUD str
 - **“Waiting: bring Roblox to the foreground”**: click Roblox and keep it active. The assistant will not send input while another app is in front.
 - **It sees the task but does not choose a reply**: make sure the full task dialogue and response buttons are visible, wait for the display to settle, and review the OCR details in Activity Log. It intentionally does not click if it cannot identify a safe positive option.
 - **Vision unavailable**: Tesseract is used automatically. Install Apple’s Swift command line tools to enable the Vision helper. Tesseract is still needed for the focused E-key check and fallback.
-- **Screen capture or click/key permissions fail**: for the packaged app, check Screen Recording and Accessibility for **Roblox Task Assistant**; for source runs, check the terminal app. Quit and reopen the same app. If the packaged app was moved after permission was granted, remove its old Screen Recording entry and add the Applications copy.
+- **Screen capture or click/key permissions fail**: for the packaged app, check Screen Recording and Accessibility for **Radiant Task Assistant**; for source runs, check the terminal app. Quit and reopen the same app. If the packaged app was moved after permission was granted, remove its old Screen Recording entry and add the Applications copy.
 
 ## Release notes
 

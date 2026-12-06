@@ -1,6 +1,6 @@
-#define MyAppName "Roblox Task Assistant"
+#define MyAppName "Radiant Task Assistant"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.5.1"
+  #define MyAppVersion "0.6.0"
 #endif
 #define MyAppExeName "Roblox Task Assistant.exe"
 
@@ -11,7 +11,7 @@ AppVersion={#MyAppVersion}
 DefaultDirName={localappdata}\Programs\Roblox Task Assistant
 DefaultGroupName={#MyAppName}
 OutputDir=dist
-OutputBaseFilename=Roblox Task Assistant Setup
+OutputBaseFilename=Radiant Task Assistant Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

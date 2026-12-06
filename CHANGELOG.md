@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0 — Rebrand and improve shortcut feedback
+
+- Rename the product to **Radiant Task Assistant (RTA)** while keeping the legacy app bundle and settings identifiers so existing permission and update behavior carry forward.
+- Add a styled macOS disk image window with a large drag arrow and an Applications shortcut.
+- Rename the Windows installer and Start Menu entry to Radiant Task Assistant.
+- Route macOS E key events to the foreground Roblox process and release the key immediately if focus changes; report key dispatch status clearly.
+- Give activation-shortcut toggles explicit log feedback and a brief Dock/taskbar attention flash.
+- Add optional, saved MP3 shortcut feedback with file selection and preview.
+
 ## 0.5.15 — Fix signed macOS app startup
 
 - Remove hardened-runtime library validation that rejected the embedded Python framework in self-signed builds.

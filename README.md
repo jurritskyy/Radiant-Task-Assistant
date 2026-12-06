@@ -1,10 +1,10 @@
-# Roblox Task Assistant
+# Radiant Task Assistant
 
 <p align="center">
   <img src="assets/RTA-transparent.png" alt="RTA logo" width="180">
 </p>
 
-Roblox Task Assistant (RTA) helps with supported desk tasks in Roblox Southwest Florida and includes a configurable autoclicker. The Desk Assistant is specific to Southwest Florida.
+Radiant Task Assistant (RTA) helps with supported desk tasks in Roblox Southwest Florida and includes a configurable autoclicker and key recorder. The Desk Assistant is specific to Southwest Florida.
 
 ## Install
 

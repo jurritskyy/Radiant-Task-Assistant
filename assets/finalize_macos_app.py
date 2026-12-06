@@ -19,7 +19,8 @@ version = next(
 
 with PLIST.open("rb") as file:
     info = plistlib.load(file)
-info["CFBundleDisplayName"] = "Roblox Task Assistant"
+info["CFBundleDisplayName"] = "Radiant Task Assistant"
+info["CFBundleName"] = "Radiant Task Assistant"
 info["CFBundleShortVersionString"] = version
 info["CFBundleVersion"] = version
 info["NSHighResolutionCapable"] = True
