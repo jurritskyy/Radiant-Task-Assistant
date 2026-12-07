@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   macos:
+    needs: [prepare-release]
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -64,15 +65,13 @@ jobs:
             --hide-extension "Roblox Task Assistant.app" \
             --app-drop-link 580 250 \
             "dist/release/RTA-macos.dmg" "dist/dmg-staging"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rta-macos
-          retention-days: 1
-          path: |
-            dist/release/RTA-macos.zip
-            dist/release/RTA-macos.dmg
+      - name: Upload Mac builds directly to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" "dist/release/RTA-macos.zip" "dist/release/RTA-macos.dmg" --clobber
 
   windows:
+    needs: [prepare-release]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -103,21 +102,24 @@ jobs:
       - name: Package Windows update archive
         shell: pwsh
         run: Compress-Archive -Path "dist\Roblox Task Assistant" -DestinationPath "dist\RTA-windows.zip" -Force
-      - uses: actions/upload-artifact@v4
+      - name: Upload Windows builds directly to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$env:GITHUB_REF_NAME" "dist/RTA-windows.zip" "dist/Radiant Task Assistant Setup.exe" --clobber
+
+  prepare-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: softprops/action-gh-release@v2
         with:
-          name: rta-windows
-          retention-days: 1
-          path: |
-            dist/RTA-windows.zip
-            dist/Radiant Task Assistant Setup.exe
+          draft: true
 
   publish:
     runs-on: ubuntu-latest
-    needs: [macos, windows]
+    needs: [prepare-release, macos, windows]
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-files
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: release-files/**/*
+      - name: Publish completed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false
