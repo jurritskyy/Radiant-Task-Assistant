@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.7 — Fix dialogue detection and settings stability
+
+- Recognize call dialogues when scanning desk tasks.
+- Keep Developer tools controls visible when re-enabled and stabilize expanding settings.
+
+
 ## 0.6.6 — Refine footer and tab spacing
 
 - Leave a visible gap between the tab buttons and the page content.
@@ -101,8 +107,9 @@
 - Add an Applications shortcut to the macOS disk image so users can drag the app into Applications.
 - Explain that Screen Recording permission applies to the packaged app, while source runs use the terminal app; include steps for refreshing permission after moving the app.
 
-## 0.5.1 — Automatic updates and simpler installation
+## 0.5.1 — First GitHub release
 
+- First published RTA release on GitHub, with automatic update checks and simpler installation for macOS and Windows.
 - Download newer private GitHub Releases in the background and install the matching Mac or Windows build when the app restarts.
 - Publish macOS disk images and Windows installers, along with update archives, from tagged releases.
 

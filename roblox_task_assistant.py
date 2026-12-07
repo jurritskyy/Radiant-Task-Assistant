@@ -39,7 +39,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Radiant Task Assistant"
-APP_VERSION = "0.6.6"
+APP_VERSION = "0.6.7"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
     "For the packaged app, enable Radiant Task Assistant in System Settings > Privacy & Security > "
@@ -84,6 +84,7 @@ for _tesseract_path in _tesseract_candidates:
 # Performance: one coordinate-aware Vision fast pass per scan; Tesseract handles focused fallbacks.
 SCAN_INTERVAL = 0.25
 TASK_SCAN_INTERVAL = 0.35
+AFK_FULL_SCAN_INTERVAL = 0.9
 TASK_STEP_ROI = (0.30, 0.10, 0.70, 0.23)
 STABLE_FRAMES = 2
 ACTION_COOLDOWN = 1.0
@@ -159,7 +160,7 @@ ACTION_WORDS = {
     "respond", "reply", "enter", "talk", "speak", "call", "grab", "pick",
     "place", "deliver", "upload", "download", "sign", "approve", "accept",
 }
-DIALOGUE_MARKERS = ("email from", "message from", "request from", "notification from")
+DIALOGUE_MARKERS = ("email from", "call from", "message from", "request from", "notification from")
 
 PROMPT_ACTION_VERBS = {
     "open", "answer", "anwser", "call", "respond", "run", "check", "view",
@@ -1055,6 +1056,7 @@ class TaskAssistant:
         self.cached_monitor_roi = None
         self.cached_phone_roi = None
         self.afk_mode = False
+        self.last_afk_full_scan = 0.0
         self.e_retry_signature = ""
         self.e_retry_count = 0
         self.e_retry_time = 0.0
@@ -1128,6 +1130,8 @@ class TaskAssistant:
 
     def set_afk_mode(self, enabled: bool):
         self.afk_mode = bool(enabled)
+        if self.afk_mode:
+            self.last_afk_full_scan = 0.0
         self.emit(
             "AFK mode enabled: reusing the cached monitor and phone prompt crops."
             if self.afk_mode else "AFK mode disabled: returning to normal full-area scanning."
@@ -1635,6 +1639,12 @@ class TaskAssistant:
                 prompt_region_checked = False
                 vision_used = False
                 cached_result = self.scan_cached_prompt_regions(image) if self.afk_mode else None
+                if self.afk_mode and cached_result is None:
+                    now = time.monotonic()
+                    if now - self.last_afk_full_scan < AFK_FULL_SCAN_INTERVAL:
+                        self.wait_for_next_scan(cycle_started)
+                        continue
+                    self.last_afk_full_scan = now
                 if cached_result is not None:
                     snapshot, category, visible, prompt = cached_result
                     prompt_region_checked = True
