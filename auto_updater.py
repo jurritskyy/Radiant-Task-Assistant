@@ -77,6 +77,71 @@ def _version_tuple(value):
     return tuple(int(part) for part in match.group(0).split(".")) if match else ()
 
 
+def _designated_requirement(app_path):
+    """Return the app's normalized macOS designated requirement, or an empty string."""
+    try:
+        result = subprocess.run(
+            ["/usr/bin/codesign", "-d", "-r-", str(app_path)],
+            text=True, capture_output=True, timeout=30,
+        )
+    except Exception:
+        return ""
+    output = f"{result.stdout or ''}\n{result.stderr or ''}"
+    for line in output.splitlines():
+        line = line.strip()
+        if line.startswith("designated =>"):
+            return " ".join(line.split("=>", 1)[1].split())
+    return ""
+
+
+def _current_app_bundle():
+    if sys.platform != "darwin" or not getattr(sys, "frozen", False):
+        return None
+    try:
+        return Path(sys.executable).resolve().parents[2]
+    except Exception:
+        return None
+
+
+def update_identity_matches(archive_path):
+    """Return (ok, detail) after comparing the update app with the running app."""
+    current = _current_app_bundle()
+    if current is None:
+        return True, ""
+    current_requirement = _designated_requirement(current)
+    # Unsigned and ad-hoc builds have no stable TCC identity. They may move to
+    # a certificate-signed release once, but never continue with an unstable
+    # identity that would drop permissions again.
+    current_is_ad_hoc = not current_requirement or current_requirement.startswith("cdhash")
+    work = Path(tempfile.mkdtemp(prefix="rta-update-verify-"))
+    try:
+        result = subprocess.run(
+            ["/usr/bin/ditto", "-x", "-k", str(archive_path), str(work)],
+            text=True, capture_output=True, timeout=180,
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "ditto failed").strip()
+            return False, f"The update archive could not be opened: {detail}"
+        apps = [path for path in work.glob("*.app") if path.is_dir()]
+        if len(apps) != 1:
+            return False, "The update archive did not contain exactly one app."
+        new_requirement = _designated_requirement(apps[0])
+        if not new_requirement or new_requirement.startswith("cdhash"):
+            return False, "The update app is not signed with a stable macOS identity."
+        if current_is_ad_hoc:
+            # Ad-hoc builds get a new identity for every build. Allow the
+            # one-time transition to a certificate-signed release; the app
+            # offers to clear the stale TCC rows after relaunch.
+            return True, ""
+        if new_requirement != current_requirement:
+            return False, "The update app is signed with a different macOS identity."
+        return True, ""
+    except Exception as exc:
+        return False, f"The update signature could not be checked: {exc}"
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def download_latest_update(local_version):
     """Download the matching private release zip when newer; report check failures."""
     if not getattr(sys, "frozen", False):
@@ -105,6 +170,17 @@ def download_latest_update(local_version):
             if not package.namelist() or package.testzip():
                 archive.unlink(missing_ok=True)
                 return None
+        identity_ok, identity_detail = update_identity_matches(archive)
+        if not identity_ok:
+            archive.unlink(missing_ok=True)
+            return {
+                "error": (
+                    f"Update {tag.lstrip('v')} is available, but it was not installed automatically: "
+                    f"{identity_detail} Install it manually from Releases so macOS can ask for "
+                    "permissions once."
+                ),
+                "manual_update": True,
+            }
         return {"version": tag.lstrip("v"), "archive": str(archive)}
     except Exception as exc:
         return {"error": f"Could not check for updates: {exc}"}

@@ -1,12 +1,19 @@
 # -*- mode: python ; coding: utf-8 -*-
+from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_submodules
+
+datas = [('vision_ocr.swift', '.'), ('CHANGELOG.md', '.'), ('assets/RTA-transparent.png', 'assets'), ('assets/activation-default.mp3', 'assets')]
+hiddenimports = ['AppKit', 'Quartz', 'HIServices']
+datas += collect_data_files('certifi')
+hiddenimports += collect_submodules('playsound3')
 
 
 a = Analysis(
     ['roblox_task_assistant_qt.py'],
     pathex=[],
     binaries=[],
-    datas=[('vision_ocr.swift', '.'), ('CHANGELOG.md', '.'), ('assets/RTA-transparent.png', 'assets'), ('assets/activation-default.mp3', 'assets')],
-    hiddenimports=['AppKit', 'Quartz', 'playsound3'],
+    datas=datas,
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

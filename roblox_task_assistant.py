@@ -34,20 +34,30 @@ try:
     from AppKit import NSWorkspace
 except ImportError:
     NSWorkspace = None
+try:
+    from HIServices import AXIsProcessTrusted
+except ImportError:
+    AXIsProcessTrusted = None
 
 import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Radiant Task Assistant"
-APP_VERSION = "0.6.7"
+APP_VERSION = "0.6.8"
+MACOS_BUNDLE_ID = "com.robloxtaskassistant.rta"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
     "For the packaged app, enable Radiant Task Assistant in System Settings > Privacy & Security > "
-    "Screen & System Audio Recording. Then fully quit and reopen the same copy from Applications.\n\n"
-    "If access is already enabled but RTA still reports no access, quit RTA and run this app-specific "
-    "reset in Terminal, then reopen RTA and enable it again:\n"
-    "tccutil reset ScreenCapture com.robloxtaskassistant.rta\n\n"
-    "If you run from source, grant access to the terminal app instead."
+    "Screen & System Audio Recording, Accessibility, and Input Monitoring (for shortcuts). Then fully "
+    "quit and reopen the same copy from Applications.\n\n"
+    "If a permission is already enabled but RTA still reports no access, macOS may have a stale record "
+    "from an older build. Quit RTA and run these app-specific resets in Terminal, then reopen RTA and "
+    "enable the permissions again:\n"
+    f"tccutil reset ScreenCapture {MACOS_BUNDLE_ID}\n"
+    f"tccutil reset Accessibility {MACOS_BUNDLE_ID}\n"
+    f"tccutil reset ListenEvent {MACOS_BUNDLE_ID}\n\n"
+    "RTA can also clear these records from Updates > Permissions. If you run from source, grant access "
+    "to the terminal app instead."
 )
 MACOS_SOURCE_PERMISSION_HELP = (
     "For a source run, enable screen access for the terminal app (Terminal, iTerm, or your IDE) in "
@@ -1019,17 +1029,48 @@ def frontmost_roblox_process_id() -> Optional[int]:
         return None
 
 
+def macos_accessibility_granted():
+    """Return the current app's Accessibility trust, or None when unavailable."""
+    if sys.platform != "darwin" or AXIsProcessTrusted is None:
+        return None
+    try:
+        return bool(AXIsProcessTrusted())
+    except Exception:
+        return None
+
+
 def set_e_key(down: bool, process_id: Optional[int] = None):
-    """Send E to the foreground Roblox process on macOS, or use PyAutoGUI elsewhere."""
+    """Send E through macOS's HID event tap, or use PyAutoGUI elsewhere."""
     if sys.platform == "darwin":
         import Quartz
 
         if process_id is None:
             raise RuntimeError("Roblox is no longer the foreground app; E was not sent.")
+        if down:
+            if macos_accessibility_granted() is False:
+                if getattr(sys, "frozen", False):
+                    hint = (
+                        "If RTA already appears enabled in System Settings, use "
+                        "Updates > Permissions > Repair and Relaunch."
+                    )
+                else:
+                    hint = (
+                        "A source run uses the terminal's permission; enable Terminal, iTerm, or "
+                        "your IDE in System Settings > Privacy & Security > Accessibility, then "
+                        "reopen the terminal and RTA."
+                    )
+                raise RuntimeError(
+                    "macOS Accessibility permission is missing; E was not sent. " + hint
+                )
+            if frontmost_roblox_process_id() != process_id:
+                raise RuntimeError("Roblox is no longer the foreground app; E was not sent.")
         event = Quartz.CGEventCreateKeyboardEvent(None, 14, bool(down))  # macOS virtual keycode for E
         if event is None:
             raise RuntimeError("macOS could not create the E key event.")
-        Quartz.CGEventPostToPid(process_id, event)
+        # Roblox ignores events addressed directly to its PID on macOS. Post
+        # through the HID tap instead; the foreground checks above and in
+        # handle_e keep E from reaching any other app.
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
         return
     if down:
         pyautogui.keyDown("e", _pause=False)
@@ -1450,6 +1491,22 @@ class TaskAssistant:
                 return
         if self.e_prompt_latched:
             self.log_throttled("e_latched", "Answer prompt detected; waiting for the current E interaction to finish.")
+            return
+        if sys.platform == "darwin" and macos_accessibility_granted() is False:
+            if getattr(sys, "frozen", False):
+                hint = (
+                    "Open Updates > Permissions and choose Repair and Relaunch, or enable RTA in "
+                    "System Settings > Privacy & Security > Accessibility."
+                )
+            else:
+                hint = (
+                    "Enable the terminal app that launched RTA in System Settings > Privacy & "
+                    "Security > Accessibility, then reopen the terminal and RTA."
+                )
+            self.log_throttled(
+                "e_accessibility",
+                "macOS Accessibility permission is missing, so E was not sent. " + hint,
+            )
             return
         if not self.check_frontmost():
             self.log_throttled("focus", "Waiting: Roblox must be in front before sending E.")

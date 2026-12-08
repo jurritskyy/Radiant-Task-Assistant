@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import random
 import html
+import ctypes
 import json
 import queue
 import re
@@ -33,6 +34,18 @@ except ImportError:
     NSEventModifierFlagShift = 0
     NSApplication = None
     NSInformationalRequest = 0
+try:
+    import Quartz
+except ImportError:
+    Quartz = None
+try:
+    from HIServices import (
+        AXIsProcessTrusted, AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt,
+    )
+except ImportError:
+    AXIsProcessTrusted = None
+    AXIsProcessTrustedWithOptions = None
+    kAXTrustedCheckOptionPrompt = ""
 if sys.platform == "win32":
     try:
         from pynput import keyboard as pynput_keyboard
@@ -49,17 +62,28 @@ from PySide6.QtWidgets import (
     QApplication, QAbstractSpinBox, QBoxLayout, QCheckBox, QDialog, QFileDialog, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QLayout,
     QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QScrollArea,
     QStackedLayout, QStackedWidget, QTextBrowser, QTextEdit, QVBoxLayout, QWidget, QSizePolicy,
-    QSpinBox, QComboBox, QRadioButton, QButtonGroup,
+    QSpinBox, QComboBox, QRadioButton, QButtonGroup, QSlider, QStyle, QStyleOptionSlider,
 )
 from PySide6.QtCore import QRectF
 
 from roblox_task_assistant import (
-    APP_NAME, APP_VERSION, TaskAssistant, capture_screen, macos_screen_permission_help,
+    APP_NAME, APP_VERSION, MACOS_BUNDLE_ID, TaskAssistant, capture_screen,
+    macos_screen_permission_help,
 )
 from auto_updater import download_latest_update, schedule_install_and_restart
 
 GITHUB_REPOSITORY = "jurritskyy/Roblox-Task-Assistant"
 GITHUB_REPOSITORY_URL = f"https://github.com/{GITHUB_REPOSITORY}"
+
+SOUND_VOLUME_LABELS = {
+    1: "Very quiet", 2: "Quiet", 3: "Soft", 4: "Medium", 5: "Loud", 6: "Full",
+}
+MACOS_SOUND_VOLUME_LEVELS = {
+    1: "0.15", 2: "0.25", 3: "0.35", 4: "0.50", 5: "0.65", 6: "0.80",
+}
+WINDOWS_SOUND_VOLUME_LEVELS = {
+    1: 150, 2: 250, 3: 350, 4: 500, 5: 650, 6: 800,
+}
 
 
 def open_tesseract_installer():
@@ -120,8 +144,358 @@ def latest_repository_version():
     """Download the latest platform package if a newer private release exists."""
     return download_latest_update(APP_VERSION)
 
+
+MACOS_TCC_SERVICES = ("ScreenCapture", "Accessibility", "ListenEvent")
+MACOS_TCC_BY_PERMISSION = {
+    "screen": "ScreenCapture",
+    "accessibility": "Accessibility",
+    "input": "ListenEvent",
+}
+MACOS_PRIVACY_PANES = {
+    "screen": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+    "accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+    "input": "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+}
+
+
+def macos_screen_recording_granted():
+    if sys.platform != "darwin" or Quartz is None:
+        return None
+    try:
+        return bool(Quartz.CGPreflightScreenCaptureAccess())
+    except Exception:
+        return None
+
+
+def macos_accessibility_granted():
+    if sys.platform != "darwin" or AXIsProcessTrusted is None:
+        return None
+    try:
+        return bool(AXIsProcessTrusted())
+    except Exception:
+        return None
+
+
+def macos_input_monitoring_state():
+    """Return granted/denied/unknown for Input Monitoring, or None off macOS."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        iokit = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+        iokit.IOHIDCheckAccess.argtypes = [ctypes.c_uint32]
+        iokit.IOHIDCheckAccess.restype = ctypes.c_uint32
+        # kIOHIDRequestTypeListenEvent = 1; access types are granted/denied/unknown.
+        return {0: "granted", 1: "denied", 2: "unknown"}.get(iokit.IOHIDCheckAccess(1), "unknown")
+    except Exception:
+        return None
+
+
+def macos_permission_snapshot():
+    return {
+        "screen": macos_screen_recording_granted(),
+        "accessibility": macos_accessibility_granted(),
+        "input": macos_input_monitoring_state(),
+    }
+
+
+def macos_permission_status_text(status, key):
+    value = status.get(key)
+    if key == "input":
+        return {"granted": "Granted", "denied": "Not granted", "unknown": "Not requested"}.get(
+            value, "Unknown"
+        )
+    if value is None:
+        return "Unknown"
+    return "Granted" if value else "Not granted"
+
+
+def open_macos_privacy_settings(service, register_accessibility=True):
+    """Open the matching Privacy & Security pane, registering Accessibility first."""
+    if service == "accessibility" and register_accessibility and AXIsProcessTrustedWithOptions is not None:
+        try:
+            AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: True})
+        except Exception:
+            pass
+    url = MACOS_PRIVACY_PANES.get(service)
+    return bool(url and QDesktopServices.openUrl(QUrl(url)))
+
+
+def reset_macos_permissions(services=None, bundle_id=MACOS_BUNDLE_ID):
+    """Clear stale TCC rows for RTA only, returning a list of failures."""
+    errors = []
+    for service in services or MACOS_TCC_SERVICES:
+        try:
+            result = subprocess.run(
+                ["/usr/bin/tccutil", "reset", service, bundle_id],
+                text=True, capture_output=True, timeout=20,
+            )
+        except Exception as exc:
+            errors.append(f"{service}: {exc}")
+            continue
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()
+            errors.append(f"{service}: {detail or f'tccutil exited with {result.returncode}'}")
+    return errors
+
+
+def relaunch_app_for_permission_repair():
+    """Start a fresh copy so macOS re-evaluates the repaired TCC records."""
+    if sys.platform != "darwin" or not getattr(sys, "frozen", False):
+        return False
+    try:
+        bundle = Path(sys.executable).resolve().parents[2]
+        subprocess.run(
+            ["/usr/bin/open", "-n", str(bundle)],
+            check=True, capture_output=True, timeout=15,
+        )
+    except Exception:
+        return False
+    return True
+
+
+def show_macos_screen_capture_failure(exc, parent=None):
+    """Explain a missing Screen Recording grant and offer a stale-record repair."""
+    status = macos_permission_snapshot()
+    settings = QSettings("RobloxTaskAssistant", "RobloxTaskAssistant")
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("Screen Recording permission needed")
+    dialog.setObjectName("updatePrompt")
+    dialog.setFixedWidth(470)
+    dialog.setStyleSheet("""
+        QDialog#updatePrompt { background: #21172F; }
+        QLabel { color: #F3ECFA; background: transparent; }
+        QLabel#promptTitle { color: #F4ECFC; font-size: 16px; font-weight: 700; }
+        QLabel#promptDetail { color: #B6A6C9; font-size: 11px; }
+        QPushButton { color: #F2EAF8; border: 0; border-radius: 12px; padding: 8px 12px; font-weight: 700; background: rgba(67, 48, 82, 220); }
+        QPushButton:hover { background: #63417E; }
+        QPushButton#enableUpdates { background: #8B5CF6; }
+        QPushButton#enableUpdates:hover { background: #9B70FF; }
+        QPushButton#textAction { color: #C4B5FD; background: transparent; }
+    """)
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(22, 18, 22, 18)
+    layout.setSpacing(8)
+    title = QLabel("Screen Recording permission needed")
+    title.setObjectName("promptTitle")
+    layout.addWidget(title)
+    detail = QLabel(
+        "RTA could not read the screen. If the toggle is already on in System Settings, macOS is "
+        "matching a permission record from an older RTA build.\n\n"
+        f"Screen Recording: <b>{macos_permission_status_text(status, 'screen')}</b><br><br>"
+        "Turn RTA on under System Settings > Privacy & Security > Screen & System Audio Recording, "
+        "then quit and reopen RTA. If RTA is not listed, click + and choose it from Applications."
+    )
+    detail.setObjectName("promptDetail")
+    detail.setWordWrap(True)
+    detail.setTextFormat(Qt.TextFormat.RichText)
+    layout.addWidget(detail)
+    error_label = QLabel(str(exc))
+    error_label.setObjectName("promptDetail")
+    error_label.setWordWrap(True)
+    layout.addWidget(error_label)
+    actions = QHBoxLayout()
+    actions.setSpacing(8)
+    actions.addStretch(1)
+    quit_button = QPushButton("Quit")
+    open_button = QPushButton("Open Settings")
+    open_button.setObjectName("enableUpdates")
+    repair_button = QPushButton("Already enabled? Repair")
+    repair_button.setObjectName("textAction")
+    repair_button.setToolTip("Clear RTA's stale macOS Screen Recording record, then reopen RTA")
+    actions.addWidget(repair_button)
+    actions.addWidget(quit_button)
+    actions.addWidget(open_button)
+    layout.addSpacing(4)
+    layout.addLayout(actions)
+
+    def open_settings():
+        if not open_macos_privacy_settings("screen"):
+            QMessageBox.information(
+                dialog, "Open System Settings",
+                "Open System Settings > Privacy & Security > Screen & System Audio Recording manually.",
+            )
+
+    def repair():
+        errors = reset_macos_permissions(["ScreenCapture"])
+        if errors:
+            QMessageBox.warning(
+                dialog, "Permission repair failed",
+                "RTA could not clear its old Screen Recording record:\n\n" + "\n".join(errors)
+                + "\n\nYou can run this in Terminal instead:\n"
+                f"tccutil reset ScreenCapture {MACOS_BUNDLE_ID}",
+            )
+            return
+        settings.setValue("macos_permissions_working", False)
+        settings.setValue("macos_permission_setup_shown", False)
+        settings.setValue("macos_permission_repair_pending", True)
+        settings.sync()
+        if relaunch_app_for_permission_repair():
+            dialog.accept()
+            QApplication.quit()
+            return
+        QMessageBox.information(
+            dialog, "Permissions reset",
+            "RTA's old Screen Recording record was cleared. Quit RTA, reopen it, and enable "
+            "Screen Recording in System Settings.",
+        )
+        dialog.reject()
+
+    quit_button.clicked.connect(dialog.reject)
+    open_button.clicked.connect(open_settings)
+    repair_button.clicked.connect(repair)
+    dialog.exec()
+
+
 class UpdateCheckSignals(QObject):
     finished = Signal(object)
+
+
+class VolumeLevelSlider(QSlider):
+    """Six-stop slider with visible track markers and direct-click selection."""
+    def __init__(self, orientation, parent=None):
+        super().__init__(orientation, parent)
+
+    def _track_geometry(self):
+        option = QStyleOptionSlider()
+        self.initStyleOption(option)
+        groove = self.style().subControlRect(
+            QStyle.ComplexControl.CC_Slider, option,
+            QStyle.SubControl.SC_SliderGroove, self,
+        )
+        option.sliderPosition = self.minimum()
+        option.sliderValue = self.minimum()
+        first = self.style().subControlRect(
+            QStyle.ComplexControl.CC_Slider, option,
+            QStyle.SubControl.SC_SliderHandle, self,
+        )
+        option.sliderPosition = self.maximum()
+        option.sliderValue = self.maximum()
+        last = self.style().subControlRect(
+            QStyle.ComplexControl.CC_Slider, option,
+            QStyle.SubControl.SC_SliderHandle, self,
+        )
+        first_x, last_x = first.center().x(), last.center().x()
+        left = min(first_x, last_x)
+        span = max(1, abs(last_x - first_x))
+        return option, groove, left, span
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.orientation() == Qt.Orientation.Horizontal:
+            option, _groove, left, span = self._track_geometry()
+            value = QStyle.sliderValueFromPosition(
+                self.minimum(), self.maximum(), round(event.position().x()) - left,
+                span, option.upsideDown,
+            )
+            self.setValue(value)
+            self.setSliderDown(True)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if event.buttons() & Qt.MouseButton.LeftButton:
+            option, _groove, left, span = self._track_geometry()
+            value = QStyle.sliderValueFromPosition(
+                self.minimum(), self.maximum(), round(event.position().x()) - left,
+                span, option.upsideDown,
+            )
+            self.setValue(value)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.setSliderDown(False)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.maximum() <= self.minimum():
+            return
+        option, _groove, _left, _span = self._track_geometry()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for value in range(self.minimum(), self.maximum() + 1):
+            option.sliderPosition = value
+            option.sliderValue = value
+            handle = self.style().subControlRect(
+                QStyle.ComplexControl.CC_Slider, option,
+                QStyle.SubControl.SC_SliderHandle, self,
+            )
+            x, y = handle.center().x(), handle.center().y()
+            painter.setBrush(QColor("#F5ECFF" if value == self.value() else "#9B7DB1"))
+            painter.drawEllipse(QRectF(x - 2.0, y - 2.0, 4.0, 4.0))
+        painter.end()
+
+
+class _WindowsMciPlayback:
+    """Play an MP3 through MCI so Windows can honor the saved SFX volume."""
+
+    def __init__(self, path, volume):
+        import ctypes
+
+        self._ctypes = ctypes
+        self._winmm = ctypes.WinDLL("winmm.dll")
+        self._winmm.mciSendStringW.argtypes = [
+            ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_void_p,
+        ]
+        self._winmm.mciSendStringW.restype = ctypes.c_uint
+        self._alias = f"rta{time.time_ns()}"
+        self._closed = False
+        self._command_lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
+        self.volume_applied = False
+        try:
+            self._send(f'open "{path}" type mpegvideo alias {self._alias}')
+            try:
+                self._send(f"setaudio {self._alias} volume to {int(volume)}")
+                self.volume_applied = True
+            except OSError:
+                # Some codecs expose playback but not per-file volume control.
+                pass
+            self._send(f"play {self._alias}")
+        except Exception:
+            self.stop()
+            raise
+        threading.Thread(
+            target=self._monitor, name="RTA-sfx-playback", daemon=True
+        ).start()
+
+    def _send(self, command):
+        buffer = self._ctypes.create_unicode_buffer(256)
+        with self._command_lock:
+            error = self._winmm.mciSendStringW(command, buffer, 255, None)
+        if error:
+            raise OSError(f"MCI error {error}: {buffer.value}")
+        return buffer.value
+
+    def _monitor(self):
+        while not self._closed:
+            time.sleep(0.05)
+            try:
+                if self._send(f"status {self._alias} mode") != "playing":
+                    break
+            except OSError:
+                break
+        self.stop()
+
+    def stop(self):
+        with self._lifecycle_lock:
+            if self._closed:
+                return
+            self._closed = True
+        for command in (f"stop {self._alias}", f"close {self._alias}"):
+            try:
+                self._send(command)
+            except OSError:
+                pass
+
+    def poll(self):
+        return 0 if self._closed else None
 
 
 class ModernSpinBox(QSpinBox):
@@ -638,9 +1012,17 @@ class TaskAssistantWindow(QMainWindow):
             saved_sound_enabled = saved_sound_enabled.strip().lower() in {"1", "true", "yes", "on"}
         self.shortcut_sound_enabled = bool(saved_sound_enabled)
         self._shortcut_sound_playback = None
+        self._windows_volume_warning_shown = False
+        try:
+            saved_volume = int(self.settings.value("shortcut_sound_volume", 4))
+        except (TypeError, ValueError):
+            saved_volume = 4
+        self.shortcut_sound_volume = min(6, max(1, saved_volume))
         self.shortcut_sound_checks = []
         self.shortcut_sound_labels = []
         self.shortcut_sound_preview_buttons = []
+        self.sound_volume_sliders = []
+        self.sound_volume_labels = []
         self.stop_sound_path_labels = []
         self.stop_sound_preview_buttons = []
         self.sound_option_containers = []
@@ -664,6 +1046,10 @@ class TaskAssistantWindow(QMainWindow):
         self.hotkey_values = []
         self.record_hotkey_buttons = []
         self.active_tab_name = "Desk Assistant"
+        self._relaunching_for_permission_repair = False
+        self._scanner_status = "Stopped"
+        self.status_badges = []
+        self.main_header_subtitle = None
         self.restart_buttons = []
         self.header_layouts = []
         self.footer_rows = []
@@ -762,7 +1148,7 @@ class TaskAssistantWindow(QMainWindow):
         layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-        header, self.restart_button, self.status_badge = self._make_header(
+        header, self.restart_button, self.status_badge, self.main_header_subtitle = self._make_header(
             "Southwest Florida task handling"
         )
         self.shell_layout.addWidget(header)
@@ -773,6 +1159,7 @@ class TaskAssistantWindow(QMainWindow):
         self.current_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self.current_label = QLabel("No task detected", objectName="currentText")
         self.current_label.setWordWrap(True)
+        self.current_label.setTextFormat(Qt.TextFormat.PlainText)
         # Keep the activity panel the same height as developer and sound
         # controls appear or disappear; long messages remain available on hover.
         self.current_label.setFixedHeight(40)
@@ -1001,8 +1388,8 @@ class TaskAssistantWindow(QMainWindow):
         name_row.addWidget(version)
         name_row.addStretch(1)
         title_col.addLayout(name_row)
-        self.header_subtitle = QLabel(subtitle, objectName="subtitle")
-        title_col.addWidget(self.header_subtitle)
+        subtitle_label = QLabel(subtitle, objectName="subtitle")
+        title_col.addWidget(subtitle_label)
         header_row.addLayout(title_col, 1)
         restart = HoverRestartButton()
         restart.clicked.connect(self.restart)
@@ -1018,7 +1405,7 @@ class TaskAssistantWindow(QMainWindow):
         restart_slot_layout.addWidget(
             restart, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
-        status = QLabel("●  Stopped", objectName="statusBadge")
+        status = QLabel(f"●  {self._scanner_status}", objectName="statusBadge")
         status.setFixedSize(118, 40)
         status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         controls = QWidget(header)
@@ -1029,11 +1416,13 @@ class TaskAssistantWindow(QMainWindow):
         controls_layout.addWidget(status)
         header_row.addWidget(controls)
         self.header_layouts.append((header_row, controls, header, status))
-        return header, restart, status
+        self.status_badges.append(status)
+        return header, restart, status, subtitle_label
 
     def open_changelog(self):
         """Switch the main window to its in-window release notes page."""
-        self._tab_before_changelog = self.active_tab_name
+        if self.active_tab_name != "Changelog":
+            self._tab_before_changelog = self.active_tab_name
         self.active_tab_name = "Changelog"
         if getattr(self, "changelog_page", None) is None:
             page = QWidget(objectName="changelogPage")
@@ -1045,8 +1434,11 @@ class TaskAssistantWindow(QMainWindow):
             back = QPushButton("←  Back", objectName="secondaryButton")
             back.setAccessibleName("Back to main window")
             back.clicked.connect(self.close_changelog)
-            header, _restart, _status = self._make_header("Release notes", back)
-            layout.addWidget(header)
+            back_row = QHBoxLayout()
+            back_row.setContentsMargins(0, 0, 0, 0)
+            back_row.addWidget(back, 0, Qt.AlignmentFlag.AlignLeft)
+            back_row.addStretch(1)
+            layout.addLayout(back_row)
 
             viewer = QTextBrowser()
             viewer.setObjectName("changelogViewer")
@@ -1061,13 +1453,14 @@ class TaskAssistantWindow(QMainWindow):
             viewer.setMarkdown(changelog)
             layout.addWidget(viewer, 1)
             self.pages.addWidget(page)
+        self._update_status_badge()
         self._switch_page(self.changelog_page)
 
     def show_update_settings(self):
         dialog = QDialog(self)
         dialog.setWindowTitle("Update settings")
         dialog.setObjectName("updatePrompt")
-        dialog.setFixedWidth(440)
+        dialog.setFixedWidth(480)
         dialog.setStyleSheet("""
             QDialog#updatePrompt { background: #21172F; }
             QLabel { color: #F3ECFA; background: transparent; }
@@ -1108,6 +1501,14 @@ class TaskAssistantWindow(QMainWindow):
         releases_button = QPushButton("Releases ↗")
         releases_button.setObjectName("textAction")
         releases_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"{GITHUB_REPOSITORY_URL}/releases")))
+        permissions_button = None
+        if sys.platform == "darwin":
+            permissions_button = QPushButton("Permissions")
+            permissions_button.setObjectName("textAction")
+            permissions_button.setToolTip(
+                "Check macOS Screen Recording and Accessibility access"
+                + (" or repair a stale record" if getattr(sys, "frozen", False) else "")
+            )
         close_button = QPushButton("Close")
         manual_button = QPushButton("Turn off")
         enable_button = QPushButton("Turn on")
@@ -1118,12 +1519,16 @@ class TaskAssistantWindow(QMainWindow):
         enable_button.setObjectName("secondaryButton" if enabled else "enableUpdates")
         enable_button.setEnabled(not bool(enabled))
         actions.addWidget(releases_button)
+        if permissions_button is not None:
+            actions.addWidget(permissions_button)
         actions.addWidget(close_button)
         actions.addWidget(manual_button)
         actions.addWidget(enable_button)
         layout.addSpacing(4)
         layout.addLayout(actions)
         close_button.clicked.connect(dialog.reject)
+        if permissions_button is not None:
+            permissions_button.clicked.connect(lambda: dialog.done(2))
         enable_button.clicked.connect(dialog.accept)
         def disable_updates():
             self.settings.setValue("automatic_updates_enabled", False)
@@ -1136,11 +1541,216 @@ class TaskAssistantWindow(QMainWindow):
         if clicked == QDialog.DialogCode.Accepted:
             self.settings.setValue("automatic_updates_enabled", True)
             self.events.put("Automatic updates enabled; RTA will check on its next launch.")
+        elif clicked == 2:
+            self.show_macos_permission_dialog()
+
+    def show_macos_permission_dialog(self, stale=False, after_repair=False):
+        """Show the current permission state with a one-click stale-grant repair."""
+        if sys.platform != "darwin":
+            return
+        packaged = bool(getattr(sys, "frozen", False))
+        status = macos_permission_snapshot()
+        missing = []
+        if status.get("screen") is False:
+            missing.append(("screen", "Screen Recording"))
+        if status.get("accessibility") is False:
+            missing.append(("accessibility", "Accessibility"))
+        if status.get("input") == "denied":
+            missing.append(("input", "Input Monitoring"))
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("macOS permissions")
+        dialog.setObjectName("updatePrompt")
+        dialog.setFixedWidth(470)
+        dialog.setStyleSheet("""
+            QDialog#updatePrompt { background: #21172F; }
+            QLabel { color: #F3ECFA; background: transparent; }
+            QLabel#promptTitle { color: #F4ECFC; font-size: 16px; font-weight: 700; }
+            QLabel#promptDetail { color: #B6A6C9; font-size: 11px; }
+            QLabel#permissionStatus { color: #E8E0F0; font-size: 12px; }
+            QPushButton { color: #F2EAF8; border: 0; border-radius: 12px; padding: 8px 12px; font-weight: 700; background: rgba(67, 48, 82, 220); }
+            QPushButton:hover { background: #63417E; }
+            QPushButton#enableUpdates { background: #8B5CF6; }
+            QPushButton#enableUpdates:hover { background: #9B70FF; }
+            QPushButton#textAction { color: #C4B5FD; background: transparent; }
+        """)
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(8)
+
+        if stale:
+            title_text = "Repair macOS permissions"
+            lead = (
+                "macOS still has a permission record from an older RTA build. That is why a toggle "
+                "can look enabled while RTA is still denied."
+            )
+        elif after_repair:
+            title_text = "Enable macOS permissions"
+            lead = (
+                "RTA's old permission records were cleared. Open Settings, enable RTA, then quit and "
+                "reopen RTA. Future updates keep these permissions."
+            )
+        elif packaged:
+            title_text = "Set up macOS permissions"
+            lead = (
+                "RTA needs Screen Recording to read the screen and Accessibility to send clicks and "
+                "keys. Input Monitoring is only needed for the global shortcut. If a toggle is already "
+                "on but RTA is still denied, choose Repair to clear a stale record from an older build."
+            )
+        else:
+            title_text = "macOS permissions"
+            lead = (
+                "You are running RTA from source. macOS grants Screen Recording and Accessibility to "
+                "the terminal app that launched RTA (Terminal, iTerm, or your IDE), not to RTA itself. "
+                "Grant them to that app, then quit and reopen both the terminal and RTA. The packaged "
+                "app has its own permission entry and repair flow."
+            )
+
+        title = QLabel(title_text)
+        title.setObjectName("promptTitle")
+        layout.addWidget(title)
+        detail = QLabel(lead)
+        detail.setObjectName("promptDetail")
+        detail.setWordWrap(True)
+        detail.ensurePolished()
+        detail.setMinimumHeight(detail.heightForWidth(max(1, dialog.width() - 44)))
+        layout.addWidget(detail)
+
+        status_label = QLabel(
+            f"Screen Recording: <b>{macos_permission_status_text(status, 'screen')}</b><br>"
+            f"Accessibility: <b>{macos_permission_status_text(status, 'accessibility')}</b><br>"
+            f"Input Monitoring: <b>{macos_permission_status_text(status, 'input')}</b>"
+        )
+        status_label.setObjectName("permissionStatus")
+        status_label.setTextFormat(Qt.TextFormat.RichText)
+        layout.addWidget(status_label)
+
+        if missing:
+            if packaged:
+                tip_text = (
+                    "In System Settings, turn RTA on. If it is not listed, click + and choose "
+                    "Radiant Task Assistant from Applications. Quit and reopen RTA after changing access."
+                )
+            else:
+                tip_text = (
+                    "In System Settings, enable the terminal app that launched RTA (Terminal, iTerm, "
+                    "or your IDE). If it is not listed, click + and choose it. Quit and reopen both "
+                    "the terminal and RTA after changing access."
+                )
+            tip = QLabel(tip_text)
+            tip.setObjectName("promptDetail")
+            tip.setWordWrap(True)
+            tip.ensurePolished()
+            tip.setMinimumHeight(tip.heightForWidth(max(1, dialog.width() - 44)))
+            layout.addWidget(tip)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        actions.addStretch(1)
+        close_button = QPushButton("Close")
+        open_button = QPushButton("Open Settings")
+        repair_button = None
+        if packaged:
+            repair_button = QPushButton("Repair and Relaunch" if stale else "Already enabled? Repair")
+            if stale:
+                open_button.setObjectName("textAction")
+                repair_button.setObjectName("enableUpdates")
+            else:
+                open_button.setObjectName("enableUpdates")
+                repair_button.setObjectName("textAction")
+        else:
+            open_button.setObjectName("enableUpdates")
+        actions.addWidget(close_button)
+        if stale:
+            actions.addWidget(open_button)
+            if missing and repair_button is not None:
+                actions.addWidget(repair_button)
+        else:
+            if missing and repair_button is not None:
+                actions.addWidget(repair_button)
+            actions.addWidget(open_button)
+        layout.addSpacing(4)
+        layout.addLayout(actions)
+
+        def open_settings():
+            service = missing[0][0] if missing else "accessibility"
+            if not open_macos_privacy_settings(service, register_accessibility=packaged):
+                QMessageBox.information(
+                    dialog, "Open System Settings",
+                    "Open System Settings > Privacy & Security and select the permission pane manually.",
+                )
+
+        def repair():
+            services = [MACOS_TCC_BY_PERMISSION[service] for service, _name in missing]
+            if status.get("input") != "granted" and "ListenEvent" not in services:
+                # Input Monitoring often reports "unknown" for a stale old-app
+                # record, so clear it whenever it is not currently granted.
+                services.append("ListenEvent")
+            errors = reset_macos_permissions(services)
+            if errors:
+                commands = "\n".join(
+                    f"tccutil reset {service} {MACOS_BUNDLE_ID}" for service in services
+                )
+                QMessageBox.warning(
+                    dialog, "Permission repair failed",
+                    "RTA could not clear its old permission records:\n\n" + "\n".join(errors)
+                    + "\n\nYou can run these in Terminal instead:\n" + commands,
+                )
+                return
+            self.settings.setValue("macos_permissions_working", False)
+            self.settings.setValue("macos_permission_setup_shown", False)
+            self.settings.setValue("macos_permission_repair_pending", True)
+            self.settings.sync()
+            if relaunch_app_for_permission_repair():
+                self._relaunching_for_permission_repair = True
+                dialog.accept()
+                QApplication.quit()
+                return
+            QMessageBox.information(
+                dialog, "Permissions reset",
+                "RTA's old permission records were cleared. Quit RTA, reopen it, and enable "
+                "the permissions in System Settings.",
+            )
+            dialog.reject()
+
+        close_button.clicked.connect(dialog.reject)
+        open_button.clicked.connect(open_settings)
+        if repair_button is not None:
+            repair_button.clicked.connect(repair)
+        dialog.exec()
+
+    def maybe_prompt_macos_permissions(self):
+        """Prompt once for setup, or once per version when a working grant is lost."""
+        if sys.platform != "darwin" or not getattr(sys, "frozen", False):
+            return
+        status = macos_permission_snapshot()
+        working = bool(status["screen"]) and bool(status["accessibility"])
+        if working:
+            self.settings.setValue("macos_permissions_working", True)
+            self.settings.remove("macos_permission_repair_pending")
+            return
+        if self.settings.value("macos_permission_repair_pending", False, type=bool):
+            self.settings.remove("macos_permission_repair_pending")
+            self.settings.setValue("macos_permission_setup_shown", True)
+            self.show_macos_permission_dialog(after_repair=True)
+            return
+        was_working = self.settings.value("macos_permissions_working", False, type=bool)
+        if was_working:
+            prompt_key = f"macos_permission_repair_prompted_{APP_VERSION}"
+            if not self.settings.value(prompt_key, False, type=bool):
+                self.settings.setValue(prompt_key, True)
+                self.show_macos_permission_dialog(stale=True)
+            return
+        if not self.settings.value("macos_permission_setup_shown", False, type=bool):
+            self.settings.setValue("macos_permission_setup_shown", True)
+            self.show_macos_permission_dialog()
 
     def close_changelog(self):
-        """Return to the main app page."""
-        self.active_tab_name = getattr(self, "_tab_before_changelog", "Desk Assistant")
-        self._switch_page(self.main_page)
+        """Return to the tab that opened the release notes page."""
+        tab_name = getattr(self, "_tab_before_changelog", "Desk Assistant")
+        if tab_name not in self.tab_pages:
+            tab_name = "Desk Assistant"
+        self.open_tab(tab_name)
 
     def _add_tab_navigation(self, layout, active_tab):
         row = QHBoxLayout()
@@ -1191,8 +1801,6 @@ class TaskAssistantWindow(QMainWindow):
             layout.setSpacing(7)
             layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
             layout.setAlignment(Qt.AlignmentFlag.AlignTop)
-            if tab_name == "Autoclicker":
-                self.autoclick_status = self.status_badge
             if tab_name == "Autoclicker":
                 self._build_autoclicker_page(layout)
             else:
@@ -1626,7 +2234,7 @@ class TaskAssistantWindow(QMainWindow):
             return
         self.autoclicker_running = True
         self.autoclick_count = 0
-        self.autoclick_status.setText("●  Running")
+        self._update_status_badge()
         self.autoclick_start_button.setEnabled(False)
         self.autoclick_stop_button.setEnabled(True)
         mode = "clicking" if self.automatic else "monitor-only (no clicks sent)"
@@ -1638,7 +2246,7 @@ class TaskAssistantWindow(QMainWindow):
             return
         self.autoclicker_running = False
         self.autoclick_timer.stop()
-        self.autoclick_status.setText("●  Stopped")
+        self._update_status_badge()
         self.autoclick_start_button.setEnabled(True)
         self.autoclick_stop_button.setEnabled(False)
         self._autoclick_log_event(reason or f"Stopped after {self.autoclick_count} scheduled click(s).")
@@ -1681,9 +2289,6 @@ class TaskAssistantWindow(QMainWindow):
 
     def _add_shortcut_sound_controls(self, layout):
         """Add optional, user-selected MP3 feedback controls to a developer card."""
-        section = self._card(layout)
-        section.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
-        section.layout().setSpacing(6)
         header_widget = QWidget()
         header_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         header = QHBoxLayout(header_widget)
@@ -1703,8 +2308,12 @@ class TaskAssistantWindow(QMainWindow):
         description.addWidget(QLabel("Play a sound when scanning starts or stops.", objectName="mutedText"))
         header.addLayout(description, 1)
         header_widget.setFixedHeight(max(44, header_widget.sizeHint().height()))
-        section.layout().addWidget(header_widget, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(header_widget, 0, Qt.AlignmentFlag.AlignTop)
 
+        section = self._card(layout)
+        section.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        section.layout().setSpacing(6)
+        section.setVisible(self.shortcut_sound_enabled)
         options = QWidget()
         options.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         options_layout = QVBoxLayout(options)
@@ -1734,7 +2343,7 @@ class TaskAssistantWindow(QMainWindow):
             row.addWidget(preview_button)
             preview_list.append(preview_button)
             reset_button = QPushButton("Reset", objectName="secondaryButton")
-            reset_button.setFixedSize(76, 36)
+            reset_button.setFixedSize(76, 30)
             reset_button.clicked.connect(reset_callback)
             row.addWidget(reset_button)
             options_layout.addLayout(row)
@@ -1749,6 +2358,36 @@ class TaskAssistantWindow(QMainWindow):
             lambda: self._play_stop_sound(force=True), self._reset_stop_sound,
             self.stop_sound_path_labels, self.stop_sound_preview_buttons,
         )
+        volume_row = QHBoxLayout()
+        volume_row.setSpacing(16)
+        volume_title = QLabel("SFX volume", objectName="mutedText")
+        volume_title.setFixedWidth(76)
+        volume_row.addWidget(volume_title)
+        self.sound_volume_value = QLabel(self._sound_volume_label(self.shortcut_sound_volume), objectName="mutedText")
+        self.sound_volume_value.setFixedWidth(76)
+        self.sound_volume_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.sound_volume_slider = VolumeLevelSlider(Qt.Orientation.Horizontal)
+        self.sound_volume_slider.setRange(1, 6)
+        self.sound_volume_slider.setSingleStep(1)
+        self.sound_volume_slider.setPageStep(1)
+        self.sound_volume_slider.setTracking(True)
+        self.sound_volume_slider.setMinimumWidth(72)
+        self.sound_volume_slider.setMaximumWidth(520)
+        self.sound_volume_slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.sound_volume_slider.setObjectName("soundVolumeSlider")
+        self.sound_volume_slider.setAccessibleName("SFX volume")
+        self.sound_volume_slider.setValue(self.shortcut_sound_volume)
+        self.sound_volume_slider.valueChanged.connect(self._sound_volume_changed)
+        self.sound_volume_sliders.append(self.sound_volume_slider)
+        self.sound_volume_labels.append(self.sound_volume_value)
+        volume_well = QFrame(objectName="soundVolumeWell")
+        volume_well.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        volume_well_layout = QHBoxLayout(volume_well)
+        volume_well_layout.setContentsMargins(10, 2, 10, 2)
+        volume_well_layout.addWidget(self.sound_volume_slider)
+        volume_row.addWidget(volume_well, 1)
+        volume_row.addWidget(self.sound_volume_value)
+        options_layout.addLayout(volume_row)
 
         clip = self._height_clip(options, self.shortcut_sound_enabled)
         section.layout().addWidget(clip)
@@ -1757,15 +2396,27 @@ class TaskAssistantWindow(QMainWindow):
         enabled.toggled.connect(self._set_sound_options_visibility)
 
     def _set_sound_options_visibility(self, visible):
+        # Reveal the controls by height so they stay inside the SFX card and
+        # the header remains fixed as the options open and close.
         for container in self.sound_option_containers:
             section = self.sound_option_sections[container]
-            self._animate_content_fade(
-                section,
-                container,
-                bool(visible),
-                self._visibility_fade_animations,
+            if visible:
+                section.show()
+            self._animate_card_content_visibility(
+                section, container, bool(visible),
+                self._sound_option_animations,
                 lambda: self.shortcut_sound_enabled,
             )
+            if not visible:
+                animation = self._sound_option_animations.get(section)
+                if animation is None:
+                    section.hide()
+                else:
+                    animation.finished.connect(
+                        lambda section=section: section.hide()
+                        if not self.shortcut_sound_enabled else None
+                    )
+        QTimer.singleShot(0, self._refresh_active_page_layouts)
 
     def _animate_card_content_visibility(
         self, card, content, visible, animations, state_getter
@@ -1966,15 +2617,75 @@ class TaskAssistantWindow(QMainWindow):
         for button in self.stop_sound_preview_buttons:
             button.setEnabled(Path(self.stop_sound_path).is_file())
 
+    @staticmethod
+    def _sound_volume_label(level):
+        return SOUND_VOLUME_LABELS.get(int(level), "Medium")
+
+    def _sound_volume_changed(self, level):
+        self.shortcut_sound_volume = min(6, max(1, int(level)))
+        self.settings.setValue("shortcut_sound_volume", self.shortcut_sound_volume)
+        for slider in self.sound_volume_sliders:
+            if slider.value() != self.shortcut_sound_volume:
+                slider.blockSignals(True)
+                slider.setValue(self.shortcut_sound_volume)
+                slider.blockSignals(False)
+        for label in self.sound_volume_labels:
+            label.setText(self._sound_volume_label(self.shortcut_sound_volume))
+
+    def _stop_sound_playback(self):
+        playback = self._shortcut_sound_playback
+        self._shortcut_sound_playback = None
+        if playback is None:
+            return
+        for method_name in ("stop", "terminate", "kill"):
+            method = getattr(playback, method_name, None)
+            if not callable(method):
+                continue
+            try:
+                method()
+                break
+            except Exception:
+                continue
+
+    def _warn_windows_volume_unavailable(self):
+        if self._windows_volume_warning_shown:
+            return
+        self._windows_volume_warning_shown = True
+        self.events.put(
+            "Windows could not apply the saved SFX volume; playing at the system volume."
+        )
+
+    def _play_sound_file(self, path):
+        self._stop_sound_playback()
+        try:
+            if sys.platform == "darwin":
+                volume = MACOS_SOUND_VOLUME_LEVELS[self.shortcut_sound_volume]
+                self._shortcut_sound_playback = subprocess.Popen(
+                    ["/usr/bin/afplay", "-v", volume, str(path)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+            elif sys.platform == "win32":
+                volume = WINDOWS_SOUND_VOLUME_LEVELS[self.shortcut_sound_volume]
+                try:
+                    playback = _WindowsMciPlayback(path, volume)
+                    self._shortcut_sound_playback = playback
+                    if not playback.volume_applied:
+                        self._warn_windows_volume_unavailable()
+                except Exception:
+                    from playsound3 import playsound
+                    self._shortcut_sound_playback = playsound(path, block=False)
+                    self._warn_windows_volume_unavailable()
+            else:
+                from playsound3 import playsound
+                self._shortcut_sound_playback = playsound(path, block=False)
+        except Exception as exc:
+            self.events.put(f"Could not play sound: {exc}")
+
     def _play_stop_sound(self, force=False):
         if not force and not self.shortcut_sound_enabled:
             return
         if self.stop_sound_path and Path(self.stop_sound_path).is_file():
-            try:
-                from playsound3 import playsound
-                self._shortcut_sound_playback = playsound(self.stop_sound_path, block=False)
-            except Exception as exc:
-                self.events.put(f"Could not play stop sound: {exc}")
+            self._play_sound_file(self.stop_sound_path)
 
     def _shortcut_sound_enabled_changed(self, enabled, source):
         self.shortcut_sound_enabled = bool(enabled)
@@ -2015,11 +2726,7 @@ class TaskAssistantWindow(QMainWindow):
             else:
                 self.events.put("The selected MP3 is missing, and the bundled default sound was not found. Choose another MP3.")
                 return
-        try:
-            from playsound3 import playsound
-            self._shortcut_sound_playback = playsound(self.shortcut_sound_path, block=False)
-        except Exception as exc:
-            self.events.put(f"Could not play shortcut sound: {exc}")
+        self._play_sound_file(self.shortcut_sound_path)
 
     def _add_tab_developer_controls(self, layout, include_monitor_options=False):
         """Add shared developer settings to a secondary feature tab."""
@@ -2108,19 +2815,25 @@ class TaskAssistantWindow(QMainWindow):
         collapse.start()
 
     def _fade_header_subtitle(self, text):
-        effect = QGraphicsOpacityEffect(self.header_subtitle)
-        self.header_subtitle.setGraphicsEffect(effect)
+        subtitle = self.main_header_subtitle
+        if subtitle is None:
+            return
+        previous = getattr(self, "_subtitle_animation", None)
+        if previous is not None:
+            previous.stop()
+        effect = QGraphicsOpacityEffect(subtitle)
+        subtitle.setGraphicsEffect(effect)
         fade_out = QPropertyAnimation(effect, b"opacity", self)
         fade_out.setDuration(100)
         fade_out.setStartValue(1.0)
         fade_out.setEndValue(0.0)
         def update_text():
-            self.header_subtitle.setText(text)
+            subtitle.setText(text)
             fade_in = QPropertyAnimation(effect, b"opacity", self)
             fade_in.setDuration(180)
             fade_in.setStartValue(0.0)
             fade_in.setEndValue(1.0)
-            fade_in.finished.connect(lambda: self.header_subtitle.setGraphicsEffect(None))
+            fade_in.finished.connect(lambda: subtitle.setGraphicsEffect(None))
             self._subtitle_animation = fade_in
             fade_in.start()
         fade_out.finished.connect(update_text)
@@ -2188,6 +2901,13 @@ class TaskAssistantWindow(QMainWindow):
             QPushButton#soundChooseButton { background: rgba(67, 48, 82, 220); min-width: 0; padding: 9px 8px; }
             QPushButton#soundChooseButton:hover { background: #8B5CF6; }
             QPushButton#soundChooseButton:pressed { background: #7445CA; }
+            QFrame#soundVolumeWell { background: rgba(15, 10, 22, 145); border: 0; border-radius: 12px; }
+            QSlider#soundVolumeSlider { background: transparent; min-height: 22px; }
+            QSlider#soundVolumeSlider::groove:horizontal { height: 6px; background: #21172C; border: 1px solid rgba(173, 139, 205, 90); border-radius: 3px; }
+            QSlider#soundVolumeSlider::sub-page:horizontal { background: #6841A8; border-radius: 3px; }
+            QSlider#soundVolumeSlider::add-page:horizontal { background: #21172C; border-radius: 3px; }
+            QSlider#soundVolumeSlider::handle:horizontal { width: 14px; margin: -5px 0; border-radius: 7px; background: #F5ECFF; border: 1px solid #C4B5FD; }
+            QSlider#soundVolumeSlider::handle:horizontal:hover { background: #FFFFFF; border: 2px solid #C4B5FD; }
             QPushButton#secondaryButton { background: rgba(67, 48, 82, 220); }
             QPushButton#tabButton { background: rgba(67, 48, 82, 100); border: 1px solid rgba(173, 139, 205, 95); color: #D9CDE7; min-width: 108px; }
             QPushButton#tabButton:hover { background: rgba(111, 81, 137, 140); }
@@ -2277,6 +2997,22 @@ class TaskAssistantWindow(QMainWindow):
         self.guide_max_animation.setStartValue(start)
         self.guide_max_animation.setEndValue(end)
         self.guide_animation.start()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.ActivationChange, QEvent.Type.WindowStateChange):
+            # macOS can restore a window after Alt-Tab with stale child geometry;
+            # recompute nested cards once the native activation/layout settles.
+            QTimer.singleShot(0, self._refresh_active_page_layouts)
+            QTimer.singleShot(80, self._refresh_active_page_layouts)
+
+    def _refresh_active_page_layouts(self):
+        page = getattr(self, "pages", None)
+        page = page.currentWidget() if page is not None else None
+        if page is not None:
+            self._refresh_widget_layouts(page)
+        for section in getattr(self, "sound_option_sections", {}).values():
+            self._refresh_widget_layouts(section)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -2754,16 +3490,28 @@ class TaskAssistantWindow(QMainWindow):
                 self._play_shortcut_sound()
 
     def _set_status(self, text):
-        self.status_badge.setText(f"●  {text}")
+        self._scanner_status = text
+        self._update_status_badge()
         self.start_button.setEnabled(text not in {"Running", "Stopping"})
         self.stop_button.setEnabled(text == "Running")
+
+    def _update_status_badge(self):
+        text = (
+            "Running"
+            if getattr(self, "autoclicker_running", False)
+            else self._scanner_status
+        )
+        for badge in getattr(self, "status_badges", []):
+            badge.setText(f"●  {text}")
 
     def _drain_events(self):
         try:
             while True:
                 message = self.events.get_nowait()
                 stamp = time.strftime("[%H:%M:%S]")
-                self.log_box.append(f"<span style='color:#9F8EAF'>{stamp}</span>  {message}")
+                self.log_box.append(
+                    f"<span style='color:#9F8EAF'>{stamp}</span>  {html.escape(message)}"
+                )
                 self.current_label.setText(message)
                 self.current_label.setToolTip(message)
                 if message.startswith("Tesseract was not found") and not self.tesseract_install_prompted:
@@ -2824,6 +3572,7 @@ class TaskAssistantWindow(QMainWindow):
         os.execv(sys.executable, [sys.executable, *sys.argv])
 
     def closeEvent(self, event):
+        self._stop_sound_playback()
         self.stop_autoclicker()
         self.assistant.stop()
         self._remove_hotkey_monitors()
@@ -2868,6 +3617,16 @@ def main():
             return
         if update_info and update_info.get("error"):
             window.events.put(update_info["error"])
+            if update_info.get("manual_update"):
+                box = QMessageBox(window)
+                box.setWindowTitle("Manual update needed")
+                box.setIcon(QMessageBox.Icon.Warning)
+                box.setText(update_info["error"])
+                releases = box.addButton("Open Releases", QMessageBox.ButtonRole.ActionRole)
+                box.addButton(QMessageBox.StandardButton.Close)
+                box.exec()
+                if box.clickedButton() is releases:
+                    QDesktopServices.openUrl(QUrl(f"{GITHUB_REPOSITORY_URL}/releases"))
         elif update_info:
             QTimer.singleShot(250, lambda: window.show_update_notice(update_info))
         else:
@@ -2880,12 +3639,16 @@ def main():
             capture_screen()
         except Exception as exc:
             splash.close()
-            QMessageBox.critical(
-                None, "Screen capture unavailable",
-                (("Check that Windows is not showing a secure desktop and that screen capture is available.\n\n"
-                  if sys.platform == "win32" else
-                  macos_screen_permission_help() + "\n\n") + str(exc)),
-            )
+            if (sys.platform == "darwin" and getattr(sys, "frozen", False)
+                    and macos_screen_recording_granted() is False):
+                show_macos_screen_capture_failure(exc)
+            else:
+                QMessageBox.critical(
+                    None, "Screen capture unavailable",
+                    (("Check that Windows is not showing a secure desktop and that screen capture is available.\n\n"
+                      if sys.platform == "win32" else
+                      macos_screen_permission_help() + "\n\n") + str(exc)),
+                )
             app.exit(1)
             return
 
@@ -2897,6 +3660,11 @@ def main():
             splash.set_ready()
             window.show()
             splash.close()
+            if sys.platform == "darwin" and getattr(sys, "frozen", False):
+                window.maybe_prompt_macos_permissions()
+                if window._relaunching_for_permission_repair:
+                    app.exit(0)
+                    return
             if not getattr(sys, "frozen", False):
                 return
             if update_preference_missing:

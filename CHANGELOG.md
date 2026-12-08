@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.8 — Keep macOS permissions across updates
+
+- Check the downloaded app's macOS signing identity before an automatic update. If it changed, RTA asks you to install the release manually instead of silently losing Screen Recording, Accessibility, or Input Monitoring access.
+- Add **Updates > Permissions** on macOS with a one-click repair for stale permission records from older builds. Future updates keep the grants.
+- Show the same permissions entry in source runs with terminal-specific guidance, and remove the duplicate header from the Changelog view.
+- Send the macOS **E** key through the system HID event tap so Roblox reacts to it again, and report missing Accessibility permission instead of claiming the key was sent.
+- Fix status badges, Changelog navigation, activity-log text handling, and the Windows shortcut-sound volume slider.
+
 ## 0.6.7 — Fix dialogue detection and settings stability
 
 - Recognize call dialogues when scanning desk tasks.

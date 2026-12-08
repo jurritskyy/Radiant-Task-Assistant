@@ -31,6 +31,14 @@ brew install tesseract
 
 In **System Settings > Privacy & Security**, allow Screen Recording and Accessibility for the app that runs the assistant. For the packaged app, enable **Radiant Task Assistant**; when running from source, enable your terminal app (usually Terminal). Allow Input Monitoring too if you want to use the global activation shortcut. Quit and reopen the same app after changing permissions. If you granted access before moving the packaged app into Applications, remove the old permission entry and add the copy in Applications.
 
+### Permissions after updates
+
+Release builds use a persistent self-signed identity (`RTA Self-Signed App`), so macOS keeps Screen Recording, Accessibility, and Input Monitoring grants across normal updates. RTA also checks the downloaded app's designated requirement before installing and refuses an automatic update if the signing identity changed.
+
+If a permission toggle looks enabled but RTA still reports no access, macOS is matching a record from an older build. Open **Updates > Permissions** and choose **Repair and Relaunch**. That clears only RTA's stale records; enable the permissions once more, and later updates keep them.
+
+Run the copy in **Applications**. Older builds in `dist/` share the same bundle identifier, so launching them can create a second, stale permission entry.
+
 ## Launch
 
 After setup, open `Open Roblox Task Assistant.command` in Finder (the launcher keeps its original filename for compatibility). You can also launch it from an activated environment:
@@ -67,7 +75,7 @@ The scanner runs one Vision fast OCR pass on the play area below the top HUD str
 - **“Waiting: bring Roblox to the foreground”**: click Roblox and keep it active. The assistant will not send input while another app is in front.
 - **It sees the task but does not choose a reply**: make sure the full task dialogue and response buttons are visible, wait for the display to settle, and review the OCR details in Activity Log. It intentionally does not click if it cannot identify a safe positive option.
 - **Vision unavailable**: Tesseract is used automatically. Install Apple’s Swift command line tools to enable the Vision helper. Tesseract is still needed for the focused E-key check and fallback.
-- **Screen capture or click/key permissions fail**: for the packaged app, check Screen Recording and Accessibility for **Radiant Task Assistant**; for source runs, check the terminal app. Quit and reopen the same app. If the packaged app was moved after permission was granted, remove its old Screen Recording entry and add the Applications copy.
+- **Screen capture or click/key permissions fail**: for the packaged app, check Screen Recording and Accessibility for **Radiant Task Assistant**; for source runs, check the terminal app. Quit and reopen the same app. If a toggle is already on, open **Updates > Permissions** and choose **Repair and Relaunch** to clear a stale record from an older build. If the packaged app was moved after permission was granted, remove its old Screen Recording entry and add the Applications copy.
 
 ## Release notes
 

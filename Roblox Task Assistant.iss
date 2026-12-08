@@ -1,6 +1,6 @@
 #define MyAppName "Radiant Task Assistant"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.6.3"
+  #define MyAppVersion "0.6.8"
 #endif
 #define MyAppExeName "Roblox Task Assistant.exe"
 

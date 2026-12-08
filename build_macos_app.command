@@ -26,6 +26,7 @@ fi
   --add-data "assets/activation-default.mp3:assets" \
   --hidden-import AppKit \
   --hidden-import Quartz \
+  --hidden-import HIServices \
   --collect-data certifi \
   --collect-submodules playsound3 \
   roblox_task_assistant_qt.py

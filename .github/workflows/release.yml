@@ -56,6 +56,19 @@ jobs:
           codesign --verify --deep --strict "dist/Roblox Task Assistant.app"
           rm -f "$CERT_PATH"
           security delete-keychain "$KEYCHAIN_PATH"
+      - name: Verify the stable macOS signing identity
+        run: |
+          set -euo pipefail
+          REQUIREMENT="$(codesign -d -r- "dist/Roblox Task Assistant.app" 2>&1 | sed -n 's/^designated => //p')"
+          echo "Designated requirement: $REQUIREMENT"
+          # Public certificate hash. Change this only when intentionally rotating
+          # the signing identity; an automatic update cannot preserve TCC grants
+          # across that change.
+          EXPECTED='identifier "com.robloxtaskassistant.rta" and certificate root = H"5c9b1c08cb20de757987f0f5a6bf9d84f1d65651"'
+          if [ "$REQUIREMENT" != "$EXPECTED" ]; then
+            echo "::error::The app's designated requirement changed. macOS would treat this update as a new app and drop Screen Recording/Accessibility access. Restore the persistent signing certificate, or ship the identity change as a manual update."
+            exit 1
+          fi
       - name: Package Mac install image and update archive
         run: |
           mkdir -p dist/release dist/dmg-staging
@@ -94,7 +107,7 @@ jobs:
         run: |
           python -m compileall -q auto_updater.py roblox_task_assistant.py roblox_task_assistant_qt.py
           python -c "import playsound3; assert callable(playsound3.playsound)"
-          python -c "import auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == '0.6.7'"
+          python -c "import auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == '0.6.8'"
       - name: Build app folder
         run: |
           python assets\make_windows_icon.py
