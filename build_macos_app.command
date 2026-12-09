@@ -30,6 +30,11 @@ fi
   --collect-data certifi \
   --collect-submodules playsound3 \
   roblox_task_assistant_qt.py
+if [[ ! -d "dist/Roblox Task Assistant.app/Contents/Frameworks/HIServices" && ! -d "dist/Roblox Task Assistant.app/Contents/Resources/HIServices" ]]; then
+  print "ERROR: HIServices was not bundled, so macOS Accessibility checks would silently fail."
+  print "Install pyobjc-framework-ApplicationServices and rebuild."
+  exit 1
+fi
 .venv/bin/python assets/finalize_macos_app.py
 
 print "Built: Radiant Task Assistant (legacy-compatible app bundle path)"

@@ -43,7 +43,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Radiant Task Assistant"
-APP_VERSION = "0.6.8"
+APP_VERSION = "0.6.9"
 MACOS_BUNDLE_ID = "com.robloxtaskassistant.rta"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
@@ -1031,10 +1031,21 @@ def frontmost_roblox_process_id() -> Optional[int]:
 
 def macos_accessibility_granted():
     """Return the current app's Accessibility trust, or None when unavailable."""
-    if sys.platform != "darwin" or AXIsProcessTrusted is None:
+    if sys.platform != "darwin":
         return None
     try:
-        return bool(AXIsProcessTrusted())
+        if AXIsProcessTrusted is not None:
+            return bool(AXIsProcessTrusted())
+        # PyInstaller can drop the pyobjc HIServices module when
+        # ApplicationServices was not installed in the build environment.
+        # Call the framework directly so the Accessibility preflight still
+        # works instead of silently assuming RTA has permission.
+        import ctypes
+        services = ctypes.CDLL(
+            "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+        )
+        services.AXIsProcessTrusted.restype = ctypes.c_bool
+        return bool(services.AXIsProcessTrusted())
     except Exception:
         return None
 

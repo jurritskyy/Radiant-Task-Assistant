@@ -68,7 +68,7 @@ from PySide6.QtCore import QRectF
 
 from roblox_task_assistant import (
     APP_NAME, APP_VERSION, MACOS_BUNDLE_ID, TaskAssistant, capture_screen,
-    macos_screen_permission_help,
+    macos_accessibility_granted, macos_screen_permission_help,
 )
 from auto_updater import download_latest_update, schedule_install_and_restart
 
@@ -167,15 +167,6 @@ def macos_screen_recording_granted():
         return None
 
 
-def macos_accessibility_granted():
-    if sys.platform != "darwin" or AXIsProcessTrusted is None:
-        return None
-    try:
-        return bool(AXIsProcessTrusted())
-    except Exception:
-        return None
-
-
 def macos_input_monitoring_state():
     """Return granted/denied/unknown for Input Monitoring, or None off macOS."""
     if sys.platform != "darwin":
@@ -188,6 +179,20 @@ def macos_input_monitoring_state():
         return {0: "granted", 1: "denied", 2: "unknown"}.get(iokit.IOHIDCheckAccess(1), "unknown")
     except Exception:
         return None
+
+
+def request_macos_input_monitoring():
+    """Trigger the Input Monitoring prompt and return the resulting state."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        iokit = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+        iokit.IOHIDRequestAccess.argtypes = [ctypes.c_uint32]
+        iokit.IOHIDRequestAccess.restype = ctypes.c_bool
+        iokit.IOHIDRequestAccess(1)  # kIOHIDRequestTypeListenEvent
+    except Exception:
+        pass
+    return macos_input_monitoring_state()
 
 
 def macos_permission_snapshot():
@@ -1030,6 +1035,8 @@ class TaskAssistantWindow(QMainWindow):
         self._sound_option_animations = {}
         self.hotkey_monitors = []
         self.hotkey_recording = False
+        self._hotkey_permission_notice_shown = False
+        self._hotkey_permission_dialog_shown = False
         self.developer_checks = []
         self.developer_setting_containers = []
         self.secondary_developer_cards = {}
@@ -1555,7 +1562,7 @@ class TaskAssistantWindow(QMainWindow):
             missing.append(("screen", "Screen Recording"))
         if status.get("accessibility") is False:
             missing.append(("accessibility", "Accessibility"))
-        if status.get("input") == "denied":
+        if status.get("input") in ("denied", "unknown"):
             missing.append(("input", "Input Monitoring"))
 
         dialog = QDialog(self)
@@ -3385,8 +3392,33 @@ class TaskAssistantWindow(QMainWindow):
             self.hotkey_monitors = []
             self.hotkey_capture_failed.emit(str(exc))
 
+    def _ensure_hotkey_input_monitoring(self, show_dialog=False):
+        """Check Input Monitoring so the global shortcut does not fail silently."""
+        if sys.platform != "darwin" or not self.saved_hotkey or self.hotkey_recording:
+            return True
+        if macos_input_monitoring_state() == "granted":
+            return True
+        if request_macos_input_monitoring() == "granted":
+            self.events.put(
+                "Input Monitoring is granted; the activation shortcut now works while RTA is "
+                "in the background."
+            )
+            return True
+        if not self._hotkey_permission_notice_shown:
+            self._hotkey_permission_notice_shown = True
+            self.events.put(
+                "The activation shortcut needs Input Monitoring permission. Enable Roblox Task "
+                "Assistant in System Settings > Privacy & Security > Input Monitoring, then quit "
+                "and reopen RTA."
+            )
+        if show_dialog and not self._hotkey_permission_dialog_shown:
+            self._hotkey_permission_dialog_shown = True
+            QTimer.singleShot(0, self.show_macos_permission_dialog)
+        return False
+
     def _start_hotkey_listener(self):
         self._install_hotkey_monitors(recording=False)
+        self._ensure_hotkey_input_monitoring()
 
     def begin_hotkey_recording(self):
         if not self._hotkeys_supported():
@@ -3416,6 +3448,7 @@ class TaskAssistantWindow(QMainWindow):
         self._refresh_hotkey_display()
         self.events.put(f"Activation shortcut saved: {self._hotkey_label(value)}.")
         self._start_hotkey_listener()
+        self._ensure_hotkey_input_monitoring(show_dialog=True)
 
     def _cancel_hotkey_recording(self):
         self.hotkey_recording = False

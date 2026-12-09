@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.9 — Fix macOS Accessibility detection and the global shortcut
+
+- Bundle the macOS Accessibility permission check in release builds again. The packaged app could report that it sent E while macOS silently dropped the key.
+- Detect Accessibility directly from the system framework even if the binding is missing, and fail the macOS build if it would ship without the check.
+- Ask for Input Monitoring when a shortcut is saved, so the activation shortcut and its sound keep working while RTA is in the background.
+
 ## 0.6.8 — Keep macOS permissions across updates
 
 - Check the downloaded app's macOS signing identity before an automatic update. If it changed, RTA asks you to install the release manually instead of silently losing Screen Recording, Accessibility, or Input Monitoring access.
