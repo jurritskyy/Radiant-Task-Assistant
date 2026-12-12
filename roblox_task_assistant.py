@@ -43,7 +43,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Radiant Task Assistant"
-APP_VERSION = "0.6.10"
+APP_VERSION = "0.6.11"
 MACOS_BUNDLE_ID = "com.robloxtaskassistant.rta"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
@@ -656,6 +656,22 @@ def is_positive(text: str) -> bool:
     return False
 
 
+def is_positive_line(line: OCRLine) -> bool:
+    """Like is_positive, but reject a detached leading glyph as "I'll" noise."""
+    text = norm(line.text)
+    tokens = text.split()
+    if tokens and re.fullmatch(r"[il1]{2,4}", tokens[0]) and len(line.words) >= 2:
+        first, second = line.words[0], line.words[1]
+        gap = second.x - first.right
+        typical_h = max(10, (first.h + second.h) / 2)
+        if gap > max(40, typical_h * 2):
+            # A list or speech icon can sit far to the left of the task text
+            # and be read as "Li"/"Il". It is not the start of an "I'll..."
+            # reply, so do not invent that prefix for it.
+            return is_positive(" ".join(tokens[1:]))
+    return is_positive(text)
+
+
 def is_refusal(text: str) -> bool:
     t = norm(text)
     return bool(t) and (
@@ -695,7 +711,7 @@ def find_response(snapshot: OCRSnapshot, category: str) -> Optional[tuple[int, i
         t = norm(line.text)
         if len(t) > 100:
             continue
-        if category == "desk" and is_positive(t):
+        if category == "desk" and is_positive_line(line):
             matches.append((line.cy + line.confidence * 0.1, line))
         elif category == "walking" and is_walking_dismissal(t):
             # Keep the first decline in screen order. This favors the explicit
@@ -929,7 +945,7 @@ def locate_dialogue_roi(snapshot: OCRSnapshot, category: str):
         text = norm(line.text)
         has_sender = any(marker in text for marker in DIALOGUE_MARKERS)
         has_task = classify_task(text) == category
-        has_reply = is_positive(text) or is_walking_dismissal(text)
+        has_reply = is_positive_line(line) or is_walking_dismissal(text)
         has_copy = "ctrl+c" in text.replace(" ", "") or ("ctrl" in text and "c" in text.split())
         if has_sender or has_task or has_reply or has_copy:
             relevant.append(line)
@@ -937,14 +953,19 @@ def locate_dialogue_roi(snapshot: OCRSnapshot, category: str):
         return None
 
     pad_x = max(72, round(image_width * 0.065))
-    pad_y = max(52, round(image_height * 0.10))
+    pad_top = max(52, round(image_height * 0.10))
+    # Replies render below the task body. Keep extra room under the lowest
+    # recognized line so a crop that only caught the sender or task text still
+    # reaches the answer buttons instead of clipping them.
+    pad_bottom = max(pad_top, round(image_height * 0.17))
     x0 = max(0, min(line.x for line in relevant) - pad_x)
-    y0 = max(0, min(line.y for line in relevant) - pad_y)
+    y0 = max(0, min(line.y for line in relevant) - pad_top)
     x1 = min(image_width, max(line.x + line.w for line in relevant) + pad_x)
-    y1 = min(image_height, max(line.bottom for line in relevant) + pad_y)
+    y1 = min(image_height, max(line.bottom for line in relevant) + pad_bottom)
 
     # Keep enough room for the long task text and the full response stack even
-    # when OCR only found a sender line plus one button on this frame.
+    # when OCR only found a sender line plus one button on this frame. Prefer
+    # growing downward: the unanswered reply stack is normally below the text.
     min_width, min_height = round(image_width * 0.40), round(image_height * 0.40)
     if x1 - x0 < min_width:
         center = (x0 + x1) // 2
@@ -952,10 +973,10 @@ def locate_dialogue_roi(snapshot: OCRSnapshot, category: str):
         if x1 - x0 < min_width:
             x0 = max(0, x1 - min_width)
     if y1 - y0 < min_height:
-        center = (y0 + y1) // 2
-        y0, y1 = max(0, center - min_height // 2), min(image_height, center + min_height // 2)
-        if y1 - y0 < min_height:
-            y0 = max(0, y1 - min_height)
+        missing = min_height - (y1 - y0)
+        extra_below = min(image_height - y1, missing)
+        y1 += extra_below
+        y0 = max(0, y0 - (missing - extra_below))
     return (x0 / image_width, y0 / image_height, x1 / image_width, y1 / image_height)
 
 
@@ -968,7 +989,7 @@ def dialogue_visible(snapshot: OCRSnapshot, category: str) -> bool:
     # A recognisable task must also have a response option before it is treated
     # as an actionable dialogue. This prevents HUD text alone from triggering.
     if category in {"desk", "copy"}:
-        return category == "copy" or any(is_positive(line.text) for line in line_candidates(snapshot))
+        return category == "copy" or any(is_positive_line(line) for line in line_candidates(snapshot))
     # Recognized walking tasks need a visible response card before any dismissal
     # can be selected. Sender markers are preferred, but readable text counts.
     if category == "walking":
@@ -1223,9 +1244,20 @@ class TaskAssistant:
                 self.cache_e_prompt_roi(snapshot, prompt)
                 return snapshot, "desk", False, prompt
             category = classify_task(snapshot.text)
-            if category != "unknown" and dialogue_visible(snapshot, category):
-                self.cache_dialogue_roi(snapshot, category)
-                return snapshot, category, True, None
+            if category == "unknown" or not dialogue_visible(snapshot, category):
+                continue
+            # A remembered crop can catch the sender or task-step text while
+            # clipping the reply stack below it. Treat it as a dialogue only
+            # when an actionable answer is actually visible; otherwise let the
+            # caller run a fresh full-frame scan that can see the buttons.
+            if category == "desk" and not find_response(snapshot, "desk"):
+                continue
+            if category == "walking" and not find_response(snapshot, "walking"):
+                continue
+            if category == "copy" and not find_copy_response(snapshot):
+                continue
+            self.cache_dialogue_roi(snapshot, category)
+            return snapshot, category, True, None
         return None
 
     def scan_e_prompt(self, image: np.ndarray, timeout=E_PROMPT_OCR_TIMEOUT):

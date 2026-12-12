@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.11 — Fix AFK desk replies and a Tesseract false positive
+
+- Stop treating a partial AFK crop as a complete desk dialogue. If the remembered crop catches the sender or task text but not the reply buttons, RTA now falls back to a full-frame scan instead of retrying the crop indefinitely.
+- Reserve space below the task text when caching a dialogue, so the response options stay inside the crop even when they render a moment after the sender.
+- Reject detached leading icons that Tesseract reads as “I’ll…” so task prose cannot be mistaken for a reply.
+- Fixes desk tasks, including “On it.”, getting stuck on “no clear positive response” while AFK mode is enabled.
+
 ## 0.6.10 — Restart or repair macOS permissions from RTA
 
 - Add **Restart RTA** to the macOS permissions and Screen Recording dialogs. It stops background work and reopens the app, so a new Screen Recording grant takes effect without quitting by hand.
