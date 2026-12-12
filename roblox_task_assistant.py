@@ -43,7 +43,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Radiant Task Assistant"
-APP_VERSION = "0.6.9"
+APP_VERSION = "0.6.10"
 MACOS_BUNDLE_ID = "com.robloxtaskassistant.rta"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"

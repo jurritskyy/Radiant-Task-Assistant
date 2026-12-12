@@ -243,8 +243,8 @@ def reset_macos_permissions(services=None, bundle_id=MACOS_BUNDLE_ID):
     return errors
 
 
-def relaunch_app_for_permission_repair():
-    """Start a fresh copy so macOS re-evaluates the repaired TCC records."""
+def relaunch_app():
+    """Start a fresh copy so macOS re-evaluates the current TCC records."""
     if sys.platform != "darwin" or not getattr(sys, "frozen", False):
         return False
     try:
@@ -301,14 +301,24 @@ def show_macos_screen_capture_failure(exc, parent=None):
     actions = QHBoxLayout()
     actions.setSpacing(8)
     actions.addStretch(1)
-    quit_button = QPushButton("Quit")
+    close_button = QPushButton("Close")
     open_button = QPushButton("Open Settings")
     open_button.setObjectName("enableUpdates")
-    repair_button = QPushButton("Already enabled? Repair")
-    repair_button.setObjectName("textAction")
-    repair_button.setToolTip("Clear RTA's stale macOS Screen Recording record, then reopen RTA")
-    actions.addWidget(repair_button)
-    actions.addWidget(quit_button)
+    restart_button = None
+    repair_button = None
+    if getattr(sys, "frozen", False):
+        restart_button = QPushButton("Restart RTA")
+        restart_button.setObjectName("textAction")
+        restart_button.setToolTip("Quit and reopen RTA so macOS applies a new Screen Recording grant")
+        repair_button = QPushButton("Repair")
+        repair_button.setObjectName("textAction")
+        repair_button.setToolTip(
+            "Only use this if Screen Recording already looks enabled but RTA still cannot read the screen"
+        )
+        actions.addWidget(repair_button)
+    actions.addWidget(close_button)
+    if restart_button is not None:
+        actions.addWidget(restart_button)
     actions.addWidget(open_button)
     layout.addSpacing(4)
     layout.addLayout(actions)
@@ -320,7 +330,28 @@ def show_macos_screen_capture_failure(exc, parent=None):
                 "Open System Settings > Privacy & Security > Screen & System Audio Recording manually.",
             )
 
+    def restart():
+        if relaunch_app():
+            dialog.accept()
+            QApplication.quit()
+            return
+        QMessageBox.information(
+            dialog, "Restart RTA",
+            "Quit RTA and reopen it from Applications so macOS applies the permission change.",
+        )
+
     def repair():
+        reply = QMessageBox.warning(
+            dialog,
+            "Reset RTA's Screen Recording permission?",
+            "Repair removes RTA's macOS Screen Recording record. You will need to enable it again "
+            "after RTA reopens.\n\nOnly continue if the toggle already looks enabled but RTA still "
+            "cannot read the screen. If you just enabled it, choose Restart RTA instead.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
         errors = reset_macos_permissions(["ScreenCapture"])
         if errors:
             QMessageBox.warning(
@@ -334,7 +365,7 @@ def show_macos_screen_capture_failure(exc, parent=None):
         settings.setValue("macos_permission_setup_shown", False)
         settings.setValue("macos_permission_repair_pending", True)
         settings.sync()
-        if relaunch_app_for_permission_repair():
+        if relaunch_app():
             dialog.accept()
             QApplication.quit()
             return
@@ -345,9 +376,12 @@ def show_macos_screen_capture_failure(exc, parent=None):
         )
         dialog.reject()
 
-    quit_button.clicked.connect(dialog.reject)
+    close_button.clicked.connect(dialog.reject)
     open_button.clicked.connect(open_settings)
-    repair_button.clicked.connect(repair)
+    if restart_button is not None:
+        restart_button.clicked.connect(restart)
+    if repair_button is not None:
+        repair_button.clicked.connect(repair)
     dialog.exec()
 
 
@@ -1551,6 +1585,16 @@ class TaskAssistantWindow(QMainWindow):
         elif clicked == 2:
             self.show_macos_permission_dialog()
 
+    def _prepare_for_relaunch(self):
+        """Stop background work before a fresh process takes over."""
+        self._stop_sound_playback()
+        self.stop_autoclicker()
+        self.assistant.stop()
+        self._remove_hotkey_monitors()
+        thread = self.assistant.thread
+        if thread and thread.is_alive():
+            thread.join(timeout=0.8)
+
     def show_macos_permission_dialog(self, stale=False, after_repair=False):
         """Show the current permission state with a one-click stale-grant repair."""
         if sys.platform != "darwin":
@@ -1636,7 +1680,8 @@ class TaskAssistantWindow(QMainWindow):
             if packaged:
                 tip_text = (
                     "In System Settings, turn RTA on. If it is not listed, click + and choose "
-                    "Radiant Task Assistant from Applications. Quit and reopen RTA after changing access."
+                    "Radiant Task Assistant from Applications. Then choose Restart RTA (or quit and "
+                    "reopen RTA) after changing access."
                 )
             else:
                 tip_text = (
@@ -1657,14 +1702,25 @@ class TaskAssistantWindow(QMainWindow):
         close_button = QPushButton("Close")
         open_button = QPushButton("Open Settings")
         repair_button = None
+        restart_button = None
         if packaged:
-            repair_button = QPushButton("Repair and Relaunch" if stale else "Already enabled? Repair")
+            repair_button = QPushButton("Repair and Relaunch" if stale else "Repair")
             if stale:
                 open_button.setObjectName("textAction")
                 repair_button.setObjectName("enableUpdates")
             else:
                 open_button.setObjectName("enableUpdates")
                 repair_button.setObjectName("textAction")
+                restart_button = QPushButton("Restart RTA")
+                restart_button.setObjectName("textAction")
+                restart_button.setToolTip(
+                    "Quit and reopen RTA so macOS applies the permission changes"
+                )
+            repair_button.setToolTip(
+                "Clear RTA's stale macOS permission record and reopen RTA"
+                if stale else
+                "Only use this if a permission toggle already looks enabled but RTA still reports it as missing"
+            )
         else:
             open_button.setObjectName("enableUpdates")
         actions.addWidget(close_button)
@@ -1673,6 +1729,8 @@ class TaskAssistantWindow(QMainWindow):
             if missing and repair_button is not None:
                 actions.addWidget(repair_button)
         else:
+            if restart_button is not None:
+                actions.addWidget(restart_button)
             if missing and repair_button is not None:
                 actions.addWidget(repair_button)
             actions.addWidget(open_button)
@@ -1688,6 +1746,19 @@ class TaskAssistantWindow(QMainWindow):
                 )
 
         def repair():
+            if not stale:
+                reply = QMessageBox.warning(
+                    dialog,
+                    "Reset RTA's permissions?",
+                    "Repair removes RTA's macOS permission records. Screen Recording, Accessibility, "
+                    "and Input Monitoring will need to be enabled again.\n\nOnly continue if a "
+                    "permission toggle already looks enabled but RTA still reports it as missing. "
+                    "If you just enabled one, choose Restart RTA instead.",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel,
+                )
+                if reply != QMessageBox.StandardButton.Yes:
+                    return
             services = [MACOS_TCC_BY_PERMISSION[service] for service, _name in missing]
             if status.get("input") != "granted" and "ListenEvent" not in services:
                 # Input Monitoring often reports "unknown" for a stale old-app
@@ -1708,7 +1779,8 @@ class TaskAssistantWindow(QMainWindow):
             self.settings.setValue("macos_permission_setup_shown", False)
             self.settings.setValue("macos_permission_repair_pending", True)
             self.settings.sync()
-            if relaunch_app_for_permission_repair():
+            self._prepare_for_relaunch()
+            if relaunch_app():
                 self._relaunching_for_permission_repair = True
                 dialog.accept()
                 QApplication.quit()
@@ -1720,8 +1792,21 @@ class TaskAssistantWindow(QMainWindow):
             )
             dialog.reject()
 
+        def restart():
+            self._prepare_for_relaunch()
+            if relaunch_app():
+                dialog.accept()
+                QApplication.quit()
+                return
+            QMessageBox.information(
+                dialog, "Restart RTA",
+                "Quit RTA and reopen it from Applications so macOS applies the permission change.",
+            )
+
         close_button.clicked.connect(dialog.reject)
         open_button.clicked.connect(open_settings)
+        if restart_button is not None:
+            restart_button.clicked.connect(restart)
         if repair_button is not None:
             repair_button.clicked.connect(repair)
         dialog.exec()

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.10 — Restart or repair macOS permissions from RTA
+
+- Add **Restart RTA** to the macOS permissions and Screen Recording dialogs. It stops background work and reopens the app, so a new Screen Recording grant takes effect without quitting by hand.
+- Require a confirmation before **Repair** clears RTA's permission records, since those grants must be enabled again afterwards. The prompt points to **Restart RTA** when a permission was just enabled.
+- Keep the packaged-only Restart and Repair actions out of source runs, where the permission belongs to your terminal app.
+
 ## 0.6.9 — Fix macOS Accessibility detection and the global shortcut
 
 - Bundle the macOS Accessibility permission check in release builds again. The packaged app could report that it sent E while macOS silently dropped the key.
