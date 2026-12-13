@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = ROOT / "dist" / "Roblox Task Assistant.app"
+APP = ROOT / "dist" / "Radiant Task Assistant.app"
 SOURCE = ROOT / "roblox_task_assistant.py"
 PLIST = APP / "Contents" / "Info.plist"
 
@@ -23,6 +23,10 @@ info["CFBundleDisplayName"] = "Radiant Task Assistant"
 info["CFBundleName"] = "Radiant Task Assistant"
 info["CFBundleShortVersionString"] = version
 info["CFBundleVersion"] = version
+# Declared support floor for the Mac release (Apple silicon). The release
+# workflow runs assets/check_macos_bundle.py to fail the build if any bundled
+# arm64 binary requires a newer macOS than this.
+info["LSMinimumSystemVersion"] = "15.0"
 info["NSHighResolutionCapable"] = True
 info["NSScreenCaptureUsageDescription"] = (
     "RTA reads the visible Roblox task prompt to recognize and assist with supported tasks."

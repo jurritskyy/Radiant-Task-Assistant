@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.0.0 — First public release (2026-12-13)
+
+- Rename the **Key Recorder** tab and feature to **Macro Recorder** because it records and replays both keyboard and mouse input.
+- Add a Macro Recorder tab with record, stop, play, save, and load controls. Recording captures keyboard presses and releases (and mouse movement, clicks, drags, and scrolling when the mouse option is on) with native macOS event monitors or pynput on Windows.
+- Add Macro Recorder playback that sends real key presses and mouse input from the recording, with a countdown, playback speed, optional looping, and release of held keys and buttons on stop.
+- Add Macro Recorder save/load as JSON files (`*.rta-rec.json`) with validation of event kinds and limits.
+- Stop task scanning and the autoclicker while a macro records or plays, so their synthetic input cannot leak into the recording or playback.
+- Keep the activation shortcut working as the global record/stop control for the Macro Recorder tab, and make the shortcut itself part of the recording when it stops it.
+- Update the updater to check public GitHub releases anonymously first, using saved GitHub sign-in only if the anonymous check fails.
+- Add the MIT license for the public repository and update the READMEs for the public repo name and public release wording.
+- Fix a macOS memory leak where WindowServer memory grew unbounded (tens of GB, eventually crashing the system) while scanning. Each screen capture now drains its own autorelease pool and releases its CGImage, so full-frame capture surfaces no longer accumulate on the scanner thread until RTA quits.
+- Fix a second macOS memory leak in the Apple Vision OCR helper, which could grow to 18 GB of compressed memory during a long scan and stayed alive after scanning stopped. The helper now drains an autorelease pool for every OCR request instead of retaining each CGImage and Vision result, and exits for a clean restart if it ever exceeds 512 MB. RTA also restarts the helper automatically if it stops.
+- Cap the Activity Log at 300 entries, matching the Autoclicker and Macro Recorder logs, so long scanning sessions cannot grow it without bound.
+- Fix Macro Recorder edge cases found in review: stopping an empty recording no longer crashes, playback releases physically held keys and mouse buttons even if Automatic actions is toggled off mid-playback, fractional trackpad scrolling is accumulated instead of being rounded away, the Macro play shortcut now works without an activation shortcut saved, duplicate shortcut assignments are rejected, task scanning is joined before recording or playback starts so a finishing scan cannot leak synthetic input into it, and macro files with non-finite values are rejected instead of crashing or stalling playback.
+- Add “You do it, lazy bones.” as a recognized dismissal reply for walking print tasks, such as Connor's monthly merchant payout report email.
+- Retry a response click when the same dialogue is still visible after 1.4 seconds (up to three attempts), so a dropped click on a walking dismissal such as “Maybe later.” cannot leave that task untouched for the rest of the session.
+- Keep matching “You do it, lazy bones.” when Vision OCR drops the small italic glyphs in “lazy” and reads the button as “You do it, i y bones”, which happens on Nathan's Q3 print email.
+- Recheck a response found in an older frame before clicking it, so a slow fallback scan cannot click the game after the player already dismissed the dialogue.
+- Keep the main tabs perfectly still when switching pages: every tab now has the same width, so the labels no longer shift sideways as the active tab changes.
+- Roll the old tab up and bring the new tab down with a smooth collapse-and-expand transition, while keeping cards, text, and scrollbars at a fixed size so nothing squashes or reflows.
+- Open and close the Activation SFX card as one piece, keeping its rows at natural height while the card grows or shrinks, so the controls never compress and the bottom padding no longer snaps at the end.
+- Save and load macro recordings in **Documents/Radiant Task Assistant/Macros** by default, creating that folder on the first save so recordings have a predictable home.
+- Show update prompts, permission checks (including the startup Screen Recording prompt), macro confirmations, and error notices as in-window app dialogs over a blurred, dimmed backdrop instead of separate system-style windows. Clicking outside, Escape, and Enter work as expected, and the rest of the window cannot be used until the dialog closes.
+- Add a separate **Macro play shortcut** in Developer tools that toggles macro playback start and stop from anywhere, and use the app's styled confirmation window when clearing a recording or replacing it with a loaded one.
+- Move the **SFX volume** slider into its own inset strip inside the activation-sound card, so it reads as a separate playback control instead of a third sound file.
+- Bundle the Apple Vision OCR helper inside the packaged macOS app, so first runs no longer need the Swift command line tools installed. Source runs still compile the helper when `swiftc` is available, and Tesseract remains the fallback.
+- Require macOS 15 or later on Apple silicon for the Mac release, and pin the Python dependencies to the exact tested versions so release builds are reproducible.
+- Rename the app bundle and executable from “Roblox Task Assistant” to “Radiant Task Assistant” so the installed app matches the public name. The bundle identifier is unchanged, so signed release builds keep the same permission identity and your settings carry over; installs from 0.6.x need one manual update to 1.0.0 because older updater scripts look for the previous bundle name.
+- Wait for task scanning to finish stopping before Macro Recorder recording or playback starts; if it has not stopped within a few seconds, RTA now asks you to try again instead of starting anyway.
+
 ## 0.6.11 — Fix AFK desk replies and a Tesseract false positive
 
 - Stop treating a partial AFK crop as a complete desk dialogue. If the remembered crop catches the sender or task text but not the reply buttons, RTA now falls back to a full-frame scan instead of retrying the crop indefinitely.

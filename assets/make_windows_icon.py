@@ -2,7 +2,7 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 root = Path(__file__).resolve().parent
-output = root / "RobloxTaskAssistant.ico"
+output = root / "RadiantTaskAssistant.ico"
 logo = Image.open(root / "RTA.png").convert("RGBA")
 white = Image.new("RGBA", logo.size, (255, 255, 255, 255))
 alpha = ImageChops.difference(logo, white).convert("L").point(lambda p: 0 if p < 24 else 255)

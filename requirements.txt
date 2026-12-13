@@ -1,13 +1,13 @@
-opencv-python
-numpy
-pyautogui
-pytesseract
-Pillow
-PySide6-Essentials>=6.8
-pyobjc-framework-Cocoa; sys_platform == "darwin"
-pyobjc-framework-Quartz; sys_platform == "darwin"
-pyobjc-framework-ApplicationServices; sys_platform == "darwin"
-pynput>=1.7; sys_platform == "win32"
-PyInstaller>=6.22
-certifi>=2024.8.30
-playsound3>=3.0
+opencv-python==5.1.0.95
+numpy==2.5.5
+pyautogui==0.9.54
+pytesseract==0.3.13
+Pillow==13.0.0
+PySide6-Essentials==6.11.3
+pyobjc-framework-Cocoa==13.1; sys_platform == "darwin"
+pyobjc-framework-Quartz==13.1; sys_platform == "darwin"
+pyobjc-framework-ApplicationServices==13.1; sys_platform == "darwin"
+pynput==1.8.1; sys_platform == "win32"
+PyInstaller==6.22.3
+certifi==2026.11.20
+playsound3==3.3.2

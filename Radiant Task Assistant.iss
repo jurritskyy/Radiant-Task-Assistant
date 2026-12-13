@@ -1,14 +1,14 @@
 #define MyAppName "Radiant Task Assistant"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.6.11"
+  #define MyAppVersion "1.0.0"
 #endif
-#define MyAppExeName "Roblox Task Assistant.exe"
+#define MyAppExeName "Radiant Task Assistant.exe"
 
 [Setup]
 AppId={{8E6AF05C-254A-4E15-928C-574B4E7A8F11}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-DefaultDirName={localappdata}\Programs\Roblox Task Assistant
+DefaultDirName={localappdata}\Programs\Radiant Task Assistant
 DefaultGroupName={#MyAppName}
 OutputDir=dist
 OutputBaseFilename=Radiant Task Assistant Setup
@@ -18,7 +18,7 @@ WizardStyle=modern
 PrivilegesRequired=lowest
 
 [Files]
-Source: "dist\Roblox Task Assistant\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist\Radiant Task Assistant\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

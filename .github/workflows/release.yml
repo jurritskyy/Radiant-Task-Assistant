@@ -52,14 +52,14 @@ jobs:
           security list-keychains -d user -s "$KEYCHAIN_PATH"
           # Keep the embedded Python framework loadable with this self-signed app identity.
           # Hardened runtime's library validation rejects its differing Team ID.
-          codesign --force --deep --timestamp=none --sign "$MACOS_SIGNING_IDENTITY" "dist/Roblox Task Assistant.app"
-          codesign --verify --deep --strict "dist/Roblox Task Assistant.app"
+          codesign --force --deep --timestamp=none --sign "$MACOS_SIGNING_IDENTITY" "dist/Radiant Task Assistant.app"
+          codesign --verify --deep --strict "dist/Radiant Task Assistant.app"
           rm -f "$CERT_PATH"
           security delete-keychain "$KEYCHAIN_PATH"
       - name: Verify the stable macOS signing identity
         run: |
           set -euo pipefail
-          REQUIREMENT="$(codesign -d -r- "dist/Roblox Task Assistant.app" 2>&1 | sed -n 's/^designated => //p')"
+          REQUIREMENT="$(codesign -d -r- "dist/Radiant Task Assistant.app" 2>&1 | sed -n 's/^designated => //p')"
           echo "Designated requirement: $REQUIREMENT"
           # Public certificate hash. Change this only when intentionally rotating
           # the signing identity; an automatic update cannot preserve TCC grants
@@ -69,21 +69,24 @@ jobs:
             echo "::error::The app's designated requirement changed. macOS would treat this update as a new app and drop Screen Recording/Accessibility access. Restore the persistent signing certificate, or ship the identity change as a manual update."
             exit 1
           fi
+      - name: Verify macOS support floor
+        run: |
+          .venv/bin/python assets/check_macos_bundle.py --min-macos 15.0 "dist/Radiant Task Assistant.app"
       - name: Package Mac install image and update archive
         run: |
           mkdir -p dist/release dist/dmg-staging
           brew install create-dmg
           .venv/bin/python assets/make_dmg_background.py
-          ditto -c -k --sequesterRsrc --keepParent "dist/Roblox Task Assistant.app" "dist/release/RTA-macos.zip"
-          ditto "dist/Roblox Task Assistant.app" "dist/dmg-staging/Roblox Task Assistant.app"
+          ditto -c -k --sequesterRsrc --keepParent "dist/Radiant Task Assistant.app" "dist/release/RTA-macos.zip"
+          ditto "dist/Radiant Task Assistant.app" "dist/dmg-staging/Radiant Task Assistant.app"
           create-dmg \
             --volname "Radiant Task Assistant" \
             --background "assets/dmg-background.png" \
             --window-pos 180 120 \
             --window-size 760 440 \
             --icon-size 120 \
-            --icon "Roblox Task Assistant.app" 180 250 \
-            --hide-extension "Roblox Task Assistant.app" \
+            --icon "Radiant Task Assistant.app" 180 250 \
+            --hide-extension "Radiant Task Assistant.app" \
             --app-drop-link 580 250 \
             "dist/release/RTA-macos.dmg" "dist/dmg-staging"
       - name: Upload Mac builds directly to the release
@@ -107,22 +110,23 @@ jobs:
         run: |
           python -m compileall -q auto_updater.py roblox_task_assistant.py roblox_task_assistant_qt.py
           python -c "import playsound3; assert callable(playsound3.playsound)"
-          python -c "import auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == '0.6.11'"
+          python -c "import os, auto_updater, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == os.environ['RELEASE_TAG'].lstrip('v'), roblox_task_assistant.APP_VERSION"
+          python -c "import os; tag=os.environ['RELEASE_TAG'].lstrip('v'); heads=[line for line in open('CHANGELOG.md', encoding='utf-8') if line.startswith('## ')]; assert any(h[3:].startswith(tag) and (len(h[3:]) <= len(tag) + 1 or h[3 + len(tag)] in ' —-') for h in heads), tag"
       - name: Build app folder
         run: |
           python assets\make_windows_icon.py
-          python -m PyInstaller --clean --noconfirm --windowed --onedir --name "Roblox Task Assistant" --icon "assets\RobloxTaskAssistant.ico" --add-data "CHANGELOG.md;." --add-data "assets\RTA-transparent.png;assets" --add-data "assets\activation-default.mp3;assets" --collect-data certifi --collect-submodules pynput --collect-submodules playsound3 roblox_task_assistant_qt.py
+          python -m PyInstaller --clean --noconfirm --windowed --onedir --name "Radiant Task Assistant" --icon "assets\RadiantTaskAssistant.ico" --add-data "CHANGELOG.md;." --add-data "assets\RTA-transparent.png;assets" --add-data "assets\activation-default.mp3;assets" --collect-data certifi --collect-submodules pynput --collect-submodules playsound3 roblox_task_assistant_qt.py
       - name: Build Windows installer
         shell: pwsh
         run: |
           choco install innosetup --yes --no-progress
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           $version = $env:RELEASE_TAG.TrimStart('v')
-          & $iscc "/DMyAppVersion=$version" "Roblox Task Assistant.iss"
+          & $iscc "/DMyAppVersion=$version" "Radiant Task Assistant.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package Windows update archive
         shell: pwsh
-        run: Compress-Archive -Path "dist\Roblox Task Assistant" -DestinationPath "dist\RTA-windows.zip" -Force
+        run: Compress-Archive -Path "dist\Radiant Task Assistant" -DestinationPath "dist\RTA-windows.zip" -Force
       - name: Upload Windows builds directly to the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -141,8 +145,38 @@ jobs:
     runs-on: ubuntu-latest
     needs: [prepare-release, macos, windows]
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+      - name: Fill in release notes from the Changelog
+        run: |
+          python3 - <<'PY'
+          import os
+          import pathlib
+
+          tag = os.environ["RELEASE_TAG"].lstrip("v")
+          lines = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+          prefix = f"## {tag}"
+          start = next(
+              (
+                  i
+                  for i, line in enumerate(lines)
+                  if line.startswith(prefix)
+                  and (len(line) <= len(prefix) + 1 or line[len(prefix)] in " —-")
+              ),
+              None,
+          )
+          assert start is not None, f"CHANGELOG.md has no section for {tag}"
+          end = next(
+              (j for j in range(start + 1, len(lines)) if lines[j].startswith("## ")),
+              len(lines),
+          )
+          body = "\n".join(lines[start + 1 : end]).strip() + "\n"
+          pathlib.Path("release-notes.md").write_text(body, encoding="utf-8")
+          print(f"Wrote release notes for {tag} ({len(body)} chars).")
+          PY
       - name: Publish completed release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit "$RELEASE_TAG" --draft=false
+        run: gh release edit "$RELEASE_TAG" --notes-file release-notes.md --draft=false

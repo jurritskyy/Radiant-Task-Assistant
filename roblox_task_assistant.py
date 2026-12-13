@@ -43,7 +43,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Radiant Task Assistant"
-APP_VERSION = "0.6.11"
+APP_VERSION = "1.0.0"
 MACOS_BUNDLE_ID = "com.robloxtaskassistant.rta"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
@@ -98,6 +98,8 @@ AFK_FULL_SCAN_INTERVAL = 0.9
 TASK_STEP_ROI = (0.30, 0.10, 0.70, 0.23)
 STABLE_FRAMES = 2
 ACTION_COOLDOWN = 1.0
+RESPONSE_RETRY_DELAY = 1.4
+RESPONSE_MAX_ATTEMPTS = 3
 TASK_FOLLOWUP_DELAY = 0.20
 E_HOLD_MIN_SECONDS = 3.0
 E_HOLD_MAX_SECONDS = 5.0
@@ -143,7 +145,7 @@ POSITIVE_STARTS = (
 )
 REFUSAL_MARKERS = (
     "maybe later", "nah", "no thanks", "not now", "on break", "keep the copy",
-    "delete the report", "job for the new hires", "not sure", "rather not",
+    "delete the report", "job for the new hires", "you do it lazy bones", "not sure", "rather not",
     "cant do", "can't do", "cannot do", "dont want", "don't want",
     "i wont", "i won't", "later",
 )
@@ -153,6 +155,7 @@ WALKING_DISMISSAL_CHOICES = (
     "im on break",
     "im a little busy at the moment",
     "isnt that a job for the new hires",
+    "you do it lazy bones",
     "ill keep the copy",
     "its probably fine",
     "ill just email the pdf",
@@ -336,20 +339,38 @@ def capture_screen() -> np.ndarray:
                 "macOS reports that Radiant Task Assistant does not currently have Screen Recording access."
             )
 
-        cg_image = Quartz.CGDisplayCreateImage(Quartz.CGMainDisplayID())
-        if cg_image is None:
-            raise RuntimeError("CoreGraphics could not capture the main display.")
+        # The scanner thread has no NSAutoreleasePool draining it, so without
+        # one every capture's autoreleased objects (and their full-frame
+        # WindowServer IOSurfaces) accumulate until the app quits -- that
+        # grew WindowServer to tens of GB. Drain a pool per capture instead.
+        # Dropping the Python references below is what releases the CGImage
+        # (PyObjC owns it and CFReleases on dealloc); do not also call
+        # CGImageRelease manually, which double-frees and crashes.
         from AppKit import NSBitmapImageRep
+        from Foundation import NSAutoreleasePool
 
-        bitmap = NSBitmapImageRep.alloc().initWithCGImage_(cg_image)
-        width, height = bitmap.pixelsWide(), bitmap.pixelsHigh()
-        row_bytes = bitmap.bytesPerRow()
-        if width <= 0 or height <= 0 or bitmap.bitsPerPixel() != 32:
-            raise RuntimeError("CoreGraphics returned an unsupported screen image format.")
-        pixels = np.frombuffer(bitmap.bitmapData(), dtype=np.uint8)
-        pixels = pixels[:height * row_bytes].reshape(height, row_bytes)
-        rgba = pixels[:, :width * 4].reshape(height, width, 4)
-        return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
+        cg_image = bitmap = pixels = rgba = None
+        pool = NSAutoreleasePool.alloc().init()
+        try:
+            cg_image = Quartz.CGDisplayCreateImage(Quartz.CGMainDisplayID())
+            if cg_image is None:
+                raise RuntimeError("CoreGraphics could not capture the main display.")
+            bitmap = NSBitmapImageRep.alloc().initWithCGImage_(cg_image)
+            width, height = bitmap.pixelsWide(), bitmap.pixelsHigh()
+            row_bytes = bitmap.bytesPerRow()
+            if width <= 0 or height <= 0 or bitmap.bitsPerPixel() != 32:
+                raise RuntimeError("CoreGraphics returned an unsupported screen image format.")
+            pixels = np.frombuffer(bitmap.bitmapData(), dtype=np.uint8)
+            pixels = pixels[:height * row_bytes].reshape(height, row_bytes)
+            rgba = pixels[:, :width * 4].reshape(height, width, 4)
+            # cvtColor returns an owning copy, so it stays valid after the
+            # bitmap, CGImage, and pool are released in the finally block.
+            return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
+        finally:
+            rgba = pixels = bitmap = cg_image = None
+            # Deallocating the pool drains it. Do not call pool.drain() too:
+            # PyObjC also releases the pool on dealloc, so that double-releases.
+            del pool
 
     shot = pyautogui.screenshot()
     return cv2.cvtColor(np.array(shot), cv2.COLOR_RGB2BGR)
@@ -407,35 +428,111 @@ class VisionOCR:
         self.ready = False
         self.error = ""
         self.lock = threading.Lock()
+        self.helper_binary = ""
+        self.last_spawn = 0.0
         threading.Thread(target=self._prepare, name="vision-ocr-setup", daemon=True).start()
 
     def _prepare(self):
         if sys.platform != "darwin":
             self.error = "Apple Vision OCR is only available on macOS; using Tesseract."
             return
-        source = os.path.join(os.path.dirname(__file__), "vision_ocr.swift")
+        # In a PyInstaller bundle the data files live under _MEIPASS (the
+        # Frameworks folder) and mirrored in Resources, neither of which is
+        # reliably the directory of this module file. Search all of them so
+        # the prebuilt helper is found wherever the bundle places it.
+        search_dirs = []
+        for candidate in (
+            getattr(sys, "_MEIPASS", ""),
+            os.path.dirname(os.path.abspath(__file__)),
+        ):
+            if candidate and candidate not in search_dirs:
+                search_dirs.append(candidate)
+        if getattr(sys, "frozen", False):
+            contents_dir = os.path.dirname(
+                os.path.dirname(os.path.abspath(sys.executable))
+            )
+            for subdir in ("Resources", "Frameworks"):
+                candidate = os.path.join(contents_dir, subdir)
+                if candidate not in search_dirs:
+                    search_dirs.append(candidate)
+        bundled = next(
+            (
+                path
+                for path in (
+                    os.path.join(directory, "vision-helper")
+                    for directory in search_dirs
+                )
+                if os.path.isfile(path) and os.access(path, os.X_OK)
+            ),
+            "",
+        )
+        source = next(
+            (
+                path
+                for path in (
+                    os.path.join(directory, "vision_ocr.swift")
+                    for directory in search_dirs
+                )
+                if os.path.isfile(path)
+            ),
+            os.path.join(search_dirs[0], "vision_ocr.swift") if search_dirs else "vision_ocr.swift",
+        )
         binary = os.path.join(tempfile.gettempdir(), f"roblox_task_assistant_vision_{os.getuid()}")
         try:
-            if not os.path.isfile(source) or not shutil.which("swiftc"):
-                raise RuntimeError("Swift/Vision helper unavailable")
-            if not os.path.isfile(binary) or os.path.getmtime(source) > os.path.getmtime(binary):
-                build = binary + ".building"
-                subprocess.run(
-                    ["swiftc", "-O", "-framework", "AppKit", "-framework", "Vision", source, "-o", build],
-                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60,
-                )
-                os.replace(build, binary)
-            self.process = subprocess.Popen(
-                [binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL, bufsize=0,
-            )
-            self.ready = True
+            if os.path.isfile(bundled) and os.access(bundled, os.X_OK):
+                # Packaged builds ship a prebuilt helper inside the signed app
+                # bundle, so first run does not need the Swift command line
+                # tools. Source runs fall through to compiling from source.
+                binary = bundled
+            else:
+                if not os.path.isfile(source) or not shutil.which("swiftc"):
+                    raise RuntimeError("Swift/Vision helper unavailable")
+                if not os.path.isfile(binary) or os.path.getmtime(source) > os.path.getmtime(binary):
+                    build = binary + ".building"
+                    subprocess.run(
+                        ["swiftc", "-O", "-target", "arm64-apple-macosx15.0", "-framework", "AppKit", "-framework", "Vision", source, "-o", build],
+                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60,
+                    )
+                    os.replace(build, binary)
+            with self.lock:
+                self.helper_binary = binary
+                self._spawn_helper()
         except Exception as exc:
             self.error = str(exc)
             self.ready = False
 
+    def _spawn_helper(self):
+        """Start the Vision helper. The caller must hold self.lock."""
+        self.last_spawn = time.monotonic()
+        self.process = subprocess.Popen(
+            [self.helper_binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, bufsize=0,
+        )
+        self.ready = True
+        self.error = ""
+
+    def _restart_helper_if_needed(self):
+        """Relaunch a helper that exited. The caller must hold self.lock."""
+        process = self.process
+        if process is not None and process.poll() is None:
+            return True
+        if time.monotonic() - self.last_spawn < 5.0:
+            self.ready = False
+            return False
+        if not self.helper_binary or not os.path.isfile(self.helper_binary):
+            self.ready = False
+            return False
+        try:
+            self._spawn_helper()
+            return True
+        except Exception as exc:
+            self.error = str(exc)
+            self.ready = False
+            self.last_spawn = time.monotonic()
+            return False
+
     def read(self, image: np.ndarray, roi=None) -> OCRSnapshot:
-        if not self.ready or self.process is None:
+        if not self.ready and not self.helper_binary:
             raise RuntimeError(self.error or "Vision OCR is not ready")
         height, width = image.shape[:2]
         # Default to the same HUD-free area used by Vision before AFK crops
@@ -452,16 +549,20 @@ class VisionOCR:
             raise RuntimeError("Could not encode screenshot for Vision OCR")
         payload = encoded.tobytes()
         with self.lock:
+            if not self._restart_helper_if_needed():
+                raise RuntimeError(self.error or "Vision OCR helper stopped")
             process = self.process
-            if process is None or process.poll() is not None:
-                self.ready = False
-                raise RuntimeError("Vision OCR helper stopped")
             try:
                 process.stdin.write(struct.pack(">I", len(payload)))
                 process.stdin.write(payload)
                 process.stdin.flush()
                 ready, _, _ = select.select([process.stdout], [], [], 1.5)
                 if not ready:
+                    # A hung helper would otherwise stay alive and time out on
+                    # every scan; kill it so the next scan restarts a fresh one.
+                    process.kill()
+                    process.wait(timeout=1.0)
+                    self.ready = False
                     raise RuntimeError("Vision OCR timed out")
                 result = json.loads(process.stdout.readline().decode("utf-8"))
             except Exception as exc:
@@ -688,6 +789,12 @@ def is_walking_dismissal(text: str) -> bool:
     candidate = norm(text).replace("'", "")
     if not candidate or len(candidate.split()) > 10:
         return False
+    # Vision sometimes drops the small italic glyphs in "You do it, lazy
+    # bones." and returns "you do it i y bones". The phrase's anchors are
+    # distinctive enough to accept without loosening the general fuzzy match.
+    compact = candidate.replace(" ", "")
+    if "youdoit" in compact and compact.endswith("bones") and len(compact) <= 24:
+        return True
     for choice in WALKING_DISMISSAL_CHOICES:
         normalized_choice = choice.replace("'", "")
         if candidate == normalized_choice:
@@ -1118,6 +1225,9 @@ class TaskAssistant:
         self.thread: Optional[threading.Thread] = None
         self.last_action = 0.0
         self.last_signature = ""
+        self.last_response_click = 0.0
+        self.response_attempts = 0
+        self.response_stuck_signature = ""
         self.stable_text = ""
         self.stable_category = ""
         self.stable_count = 0
@@ -1141,6 +1251,7 @@ class TaskAssistant:
         self.last_frontmost_check = 0.0
         self.roblox_frontmost = False
         self.last_task_scan = 0.0
+        self.last_capture_time = 0.0
         self.vision_ocr = VisionOCR()
         self.vision_ready_reported = False
 
@@ -1291,7 +1402,7 @@ class TaskAssistant:
             self.cache_e_prompt_roi(snapshot, prompt)
         return snapshot, prompt
 
-    def click(self, point, snapshot: OCRSnapshot, label: str) -> bool:
+    def click(self, point, snapshot: OCRSnapshot, label: str, category: str = "") -> bool:
         if not self.get_automatic():
             self.log_throttled("monitor_only_click", "Task response detected in monitor-only mode; no click was sent.")
             return False
@@ -1300,6 +1411,19 @@ class TaskAssistant:
             return False
         if not self.check_frontmost():
             self.log_throttled("focus", "Waiting: Roblox must be the foreground app before I can click or press keys.")
+            return False
+        # Focused fallback scans can take seconds. If the player dismissed the
+        # dialogue meanwhile, the stored frame still shows its buttons and the
+        # click would land on the game behind them. Recheck slow detections.
+        if (
+            category
+            and time.monotonic() - self.last_capture_time > 0.6
+            and not self.response_still_visible(point, label, category)
+        ):
+            self.log_throttled(
+                "stale_response",
+                "The response changed before the click was sent; skipping it instead of clicking after it disappeared.",
+            )
             return False
         x, y, _ = point
         sw, sh = pyautogui.size()
@@ -1315,6 +1439,34 @@ class TaskAssistant:
         pyautogui.click(screen_x, screen_y, _pause=False)
         self.last_action = time.time()
         return True
+
+    def response_still_visible(self, point, label: str, category: str) -> bool:
+        """Recheck a response found in an older frame before clicking it.
+
+        Falls back to trusting the earlier detection if Vision is unavailable,
+        so platforms using Tesseract keep their existing behaviour.
+        """
+        if not self.vision_ocr.ready:
+            return True
+        try:
+            image = capture_screen()
+            fresh = self.vision_ocr.read(image)
+        except Exception:
+            return True
+        if category == "copy":
+            fresh_point = find_copy_response(fresh)
+        else:
+            fresh_point = find_response(fresh, category)
+        if not fresh_point:
+            return False
+        if difflib.SequenceMatcher(None, norm(fresh_point[2]), norm(label)).ratio() < 0.75:
+            return False
+        height, width = image.shape[:2]
+        tolerance = max(48, int(min(width, height) * 0.03))
+        return (
+            abs(fresh_point[0] - point[0]) <= tolerance
+            and abs(fresh_point[1] - point[1]) <= tolerance
+        )
 
     def stable(self, category: str, text: str) -> bool:
         compact = norm(text)
@@ -1332,19 +1484,49 @@ class TaskAssistant:
     def signature(self, category: str, snapshot: OCRSnapshot) -> str:
         return category + ":" + norm(snapshot.text)[:220]
 
+    def signature_similar(self, one: str, two: str) -> bool:
+        a, _, old = one.partition(":")
+        b, _, new = two.partition(":")
+        return a == b and difflib.SequenceMatcher(None, old, new).ratio() >= 0.72
+
     def already_handled(self, signature: str) -> bool:
         if not self.last_signature:
             return False
-        a, _, old = self.last_signature.partition(":")
-        b, _, new = signature.partition(":")
-        return a == b and difflib.SequenceMatcher(None, old, new).ratio() >= 0.72
+        return self.signature_similar(signature, self.last_signature)
+
+    def note_response_click(self, signature: str):
+        # Counts retries for the same still-visible dialogue. A click can be
+        # dropped while the game is fading in or hitching; treating the first
+        # click as success left the dialogue on screen until it changed.
+        if not self.last_signature or not self.signature_similar(signature, self.last_signature):
+            self.response_attempts = 0
+        self.response_attempts += 1
+        self.last_signature = signature
+        self.last_response_click = time.monotonic()
 
     def handle_dialogue(self, snapshot: OCRSnapshot, category: str):
         if self.afk_mode:
             self.cache_dialogue_roi(snapshot, category)
         signature = self.signature(category, snapshot)
         if self.already_handled(signature):
-            return
+            if self.response_attempts >= RESPONSE_MAX_ATTEMPTS:
+                if self.response_stuck_signature != signature:
+                    self.response_stuck_signature = signature
+                    self.emit(
+                        "The same dialogue stayed visible after 3 clicks; leaving it "
+                        "until the task changes."
+                    )
+                return
+            if time.monotonic() - self.last_response_click < RESPONSE_RETRY_DELAY:
+                return
+            self.log_throttled(
+                "response_retry",
+                f"The same dialogue is still visible after a click; retrying "
+                f"({min(self.response_attempts + 1, RESPONSE_MAX_ATTEMPTS)}/{RESPONSE_MAX_ATTEMPTS}).",
+            )
+        else:
+            self.response_attempts = 0
+            self.response_stuck_signature = ""
         if category == "walking":
             if not self.get_automatic():
                 self.log_throttled(
@@ -1370,8 +1552,8 @@ class TaskAssistant:
                     if point:
                         snapshot = response_snapshot
                         break
-            if point and self.click(point, snapshot, point[2]):
-                self.last_signature = signature
+            if point and self.click(point, snapshot, point[2], "walking"):
+                self.note_response_click(signature)
                 self.emit("Walking task dismissed with a clear decline; no E action sent.")
             else:
                 self.log_throttled(
@@ -1412,11 +1594,11 @@ class TaskAssistant:
                         snapshot = response_snapshot
                         self.emit("Found the Ctrl+C choice in the focused response scan.")
                         break
-            if point and self.click(point, snapshot, "Ctrl+C"):
+            if point and self.click(point, snapshot, "Ctrl+C", "copy"):
                 self.pending_monitor_interaction = False
                 self.copy_task_completed = True
                 self.emit("Ctrl+C selected. Copy task complete; skipping E interaction.")
-                self.last_signature = signature
+                self.note_response_click(signature)
             else:
                 self.log_throttled("copy", "Copy task recognised, but Ctrl+C was not located clearly. Retrying.")
             return
@@ -1447,14 +1629,14 @@ class TaskAssistant:
                         self.emit("Found a clear positive reply in the focused response scan.")
                 except RuntimeError:
                     pass
-            if point and self.click(point, snapshot, point[2]):
+            if point and self.click(point, snapshot, point[2], "desk"):
                 self.pending_monitor_interaction = True
                 self.emit("Desk task accepted. Sending its expected E action…")
                 # This is a new post-task interaction, even if OCR did not
                 # catch a blank frame between the response and its prompt.
                 self.e_prompt_latched = False
                 self.last_e_prompt = ""
-                self.last_signature = signature
+                self.note_response_click(signature)
                 # The E action is guaranteed after an accepted desk reply.
                 # Make one fast check for its label, then send E either way.
                 self.last_task_scan = 0.0
@@ -1731,6 +1913,7 @@ class TaskAssistant:
                     self.wait_for_next_scan(cycle_started)
                     continue
                 image = capture_screen()
+                self.last_capture_time = time.monotonic()
                 if self.vision_ocr.ready and not self.vision_ready_reported:
                     self.emit("Apple Vision fast OCR ready; using full-frame detection.")
                     self.vision_ready_reported = True
@@ -2445,6 +2628,12 @@ class App:
                 self.log_box.configure(state="normal")
                 self.log_box.insert("end", time.strftime("[%H:%M:%S] "), "time")
                 self.log_box.insert("end", message + "\n", "message")
+                # Trim oldest entries so a long session cannot grow the
+                # legacy log box without bound.
+                self._log_lines = getattr(self, "_log_lines", 0) + 1
+                if self._log_lines > 400:
+                    self.log_box.delete("1.0", "101.0")
+                    self._log_lines -= 100
                 self.log_box.see("end")
                 self.log_box.configure(state="disabled")
         except queue.Empty:

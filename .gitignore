@@ -1,11 +1,12 @@
 .venv/
 build/
 dist/
-Roblox\ Task\ Assistant.spec
+Radiant\ Task\ Assistant.spec
 __pycache__/
 *.pyc
 .DS_Store
 .env
 assets/dmg-background.png
 
-assets/RobloxTaskAssistant.ico
+assets/RadiantTaskAssistant.ico
+vision-helper

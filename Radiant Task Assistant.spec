@@ -28,7 +28,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name='Roblox Task Assistant',
+    name='Radiant Task Assistant',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -39,7 +39,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['assets/RobloxTaskAssistant.icns'],
+    icon=['assets/RadiantTaskAssistant.icns'],
 )
 coll = COLLECT(
     exe,
@@ -48,11 +48,11 @@ coll = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=[],
-    name='Roblox Task Assistant',
+    name='Radiant Task Assistant',
 )
 app = BUNDLE(
     coll,
-    name='Roblox Task Assistant.app',
-    icon='assets/RobloxTaskAssistant.icns',
+    name='Radiant Task Assistant.app',
+    icon='assets/RadiantTaskAssistant.icns',
     bundle_identifier='com.robloxtaskassistant.rta',
 )

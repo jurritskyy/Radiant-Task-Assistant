@@ -5,7 +5,7 @@ from PIL import Image, ImageChops
 
 
 ROOT = Path(__file__).resolve().parent
-ICONSET = ROOT / "RobloxTaskAssistant.iconset"
+ICONSET = ROOT / "RadiantTaskAssistant.iconset"
 ICONSET.mkdir(parents=True, exist_ok=True)
 
 size = 1024
@@ -28,6 +28,6 @@ for pixel_size, filename in sizes:
     base.resize((pixel_size, pixel_size), Image.Resampling.LANCZOS).save(ICONSET / filename)
 
 subprocess.run(
-    ["/usr/bin/iconutil", "-c", "icns", str(ICONSET), "-o", str(ROOT / "RobloxTaskAssistant.icns")],
+    ["/usr/bin/iconutil", "-c", "icns", str(ICONSET), "-o", str(ROOT / "RadiantTaskAssistant.icns")],
     check=True,
 )

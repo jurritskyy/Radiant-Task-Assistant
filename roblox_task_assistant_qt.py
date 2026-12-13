@@ -7,6 +7,7 @@ import random
 import html
 import ctypes
 import json
+import math
 import queue
 import re
 import shutil
@@ -21,19 +22,58 @@ from pathlib import Path
 import pyautogui
 try:
     from AppKit import (
-        NSEvent, NSEventMaskKeyDown, NSEventModifierFlagCommand,
-        NSEventModifierFlagControl, NSEventModifierFlagOption, NSEventModifierFlagShift,
-        NSApplication, NSInformationalRequest,
+        NSEvent, NSApplication, NSInformationalRequest,
+        NSEventMaskKeyDown, NSEventMaskKeyUp, NSEventMaskFlagsChanged,
+        NSEventMaskMouseMoved, NSEventMaskLeftMouseDown, NSEventMaskLeftMouseUp,
+        NSEventMaskRightMouseDown, NSEventMaskRightMouseUp,
+        NSEventMaskOtherMouseDown, NSEventMaskOtherMouseUp, NSEventMaskScrollWheel,
+        NSEventMaskLeftMouseDragged, NSEventMaskRightMouseDragged,
+        NSEventMaskOtherMouseDragged,
+        NSEventTypeKeyDown, NSEventTypeKeyUp, NSEventTypeFlagsChanged,
+        NSEventTypeMouseMoved, NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp,
+        NSEventTypeRightMouseDown, NSEventTypeRightMouseUp,
+        NSEventTypeOtherMouseDown, NSEventTypeOtherMouseUp, NSEventTypeScrollWheel,
+        NSEventTypeLeftMouseDragged, NSEventTypeRightMouseDragged,
+        NSEventTypeOtherMouseDragged,
+        NSEventModifierFlagCommand, NSEventModifierFlagControl,
+        NSEventModifierFlagOption, NSEventModifierFlagShift,
     )
 except ImportError:
     NSEvent = None
+    NSApplication = None
+    NSInformationalRequest = 0
     NSEventMaskKeyDown = 0
+    NSEventMaskKeyUp = 0
+    NSEventMaskFlagsChanged = 0
+    NSEventMaskMouseMoved = 0
+    NSEventMaskLeftMouseDown = 0
+    NSEventMaskLeftMouseUp = 0
+    NSEventMaskRightMouseDown = 0
+    NSEventMaskRightMouseUp = 0
+    NSEventMaskOtherMouseDown = 0
+    NSEventMaskOtherMouseUp = 0
+    NSEventMaskScrollWheel = 0
+    NSEventMaskLeftMouseDragged = 0
+    NSEventMaskRightMouseDragged = 0
+    NSEventMaskOtherMouseDragged = 0
+    NSEventTypeKeyDown = 0
+    NSEventTypeKeyUp = 0
+    NSEventTypeFlagsChanged = 0
+    NSEventTypeMouseMoved = 0
+    NSEventTypeLeftMouseDown = 0
+    NSEventTypeLeftMouseUp = 0
+    NSEventTypeRightMouseDown = 0
+    NSEventTypeRightMouseUp = 0
+    NSEventTypeOtherMouseDown = 0
+    NSEventTypeOtherMouseUp = 0
+    NSEventTypeScrollWheel = 0
+    NSEventTypeLeftMouseDragged = 0
+    NSEventTypeRightMouseDragged = 0
+    NSEventTypeOtherMouseDragged = 0
     NSEventModifierFlagCommand = 0
     NSEventModifierFlagControl = 0
     NSEventModifierFlagOption = 0
     NSEventModifierFlagShift = 0
-    NSApplication = None
-    NSInformationalRequest = 0
 try:
     import Quartz
 except ImportError:
@@ -48,19 +88,26 @@ except ImportError:
     kAXTrustedCheckOptionPrompt = ""
 if sys.platform == "win32":
     try:
-        from pynput import keyboard as pynput_keyboard
+        from pynput import keyboard as pynput_keyboard, mouse as pynput_mouse
     except ImportError:
         pynput_keyboard = None
+        pynput_mouse = None
 else:
     pynput_keyboard = None
+    pynput_mouse = None
 from PySide6.QtCore import (
     Qt, QEvent, QTimer, QPropertyAnimation, QParallelAnimationGroup, QEasingCurve, Property,
-    QSettings, Signal, QObject, QUrl,
+    QSettings, QStandardPaths, Signal, QObject, QPoint, QUrl,
 )
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import (
+    QColor, QDesktopServices, QFont, QImage, QLinearGradient, QPainter, QPainterPath,
+    QPen, QPixmap,
+)
 from PySide6.QtWidgets import (
-    QApplication, QAbstractSpinBox, QBoxLayout, QCheckBox, QDialog, QFileDialog, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QLayout,
-    QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QScrollArea,
+    QApplication, QAbstractSpinBox, QBoxLayout, QCheckBox, QDialog, QFileDialog, QFrame,
+    QGraphicsBlurEffect, QGraphicsDropShadowEffect, QGraphicsOpacityEffect,
+    QGraphicsPixmapItem, QGraphicsScene, QLayout,
+    QHBoxLayout, QLabel, QMainWindow, QPushButton, QScrollArea,
     QStackedLayout, QStackedWidget, QTextBrowser, QTextEdit, QVBoxLayout, QWidget, QSizePolicy,
     QSpinBox, QComboBox, QRadioButton, QButtonGroup, QSlider, QStyle, QStyleOptionSlider,
 )
@@ -72,7 +119,7 @@ from roblox_task_assistant import (
 )
 from auto_updater import download_latest_update, schedule_install_and_restart
 
-GITHUB_REPOSITORY = "jurritskyy/Roblox-Task-Assistant"
+GITHUB_REPOSITORY = "jurritskyy/Radiant-Task-Assistant"
 GITHUB_REPOSITORY_URL = f"https://github.com/{GITHUB_REPOSITORY}"
 
 SOUND_VOLUME_LABELS = {
@@ -84,6 +131,72 @@ MACOS_SOUND_VOLUME_LEVELS = {
 WINDOWS_SOUND_VOLUME_LEVELS = {
     1: 150, 2: 250, 3: 350, 4: 500, 5: 650, 6: 800,
 }
+
+MACRO_FILE_FORMAT = "rta-macro"
+MACRO_FILE_VERSION = 1
+MACRO_MAX_EVENTS = 50_000
+MACRO_MAX_DURATION = 20 * 60
+MACRO_MOUSE_SAMPLE_INTERVAL = 0.033
+MACRO_MOUSE_MIN_DISTANCE = 3.0
+MACRO_PLAYBACK_COUNTDOWN = 3
+MACRO_MODIFIER_KEYS = {"shift", "ctrl", "alt", "meta"}
+MACRO_EVENT_KINDS = {
+    "key_down", "key_up", "mouse_move", "mouse_down", "mouse_up", "scroll",
+}
+
+# Physical ANSI key codes mapped to pyautogui-compatible names. Holding Shift
+# still produces the same physical macro key, which is what games expect.
+MACOS_KEYCODE_KEYS = {
+    0: "a", 1: "s", 2: "d", 3: "f", 4: "h", 5: "g", 6: "z", 7: "x", 8: "c",
+    9: "v", 10: "`", 11: "b", 12: "q", 13: "w", 14: "e", 15: "r", 16: "y",
+    17: "t", 18: "1", 19: "2", 20: "3", 21: "4", 22: "6", 23: "5", 24: "=",
+    25: "9", 26: "7", 27: "-", 28: "8", 29: "0", 30: "]", 31: "o", 32: "u",
+    33: "[", 34: "i", 35: "p", 36: "enter", 37: "l", 38: "j", 39: "'",
+    40: "k", 41: ";", 42: "\\", 43: ",", 44: "/", 45: "n", 46: "m", 47: ".",
+    48: "tab", 49: "space", 50: "`", 51: "backspace", 53: "esc",
+    54: "meta", 55: "meta", 56: "shift", 57: "capslock", 58: "alt",
+    59: "ctrl", 60: "shift", 61: "alt", 62: "ctrl", 64: "f17",
+    65: "num.", 67: "num*", 69: "num+", 75: "num/", 76: "enter", 78: "num-",
+    79: "f18", 80: "f19", 81: "num=", 82: "num0", 83: "num1", 84: "num2",
+    85: "num3", 86: "num4", 87: "num5", 88: "num6", 89: "num7", 90: "num8",
+    91: "num9", 92: "f20", 96: "f5", 97: "f6", 98: "f7", 99: "f3",
+    100: "f8", 101: "f9", 103: "f11", 105: "f13", 106: "f16", 107: "f14",
+    109: "f10", 111: "f12", 113: "f15", 115: "home", 116: "pageup",
+    117: "delete", 118: "f4", 119: "end", 120: "f2", 121: "pagedown",
+    122: "f1", 123: "left", 124: "right", 125: "down", 126: "up",
+}
+
+MACOS_MODIFIER_KEYCODES = {
+    54: ("meta", "command"),
+    55: ("meta", "command"),
+    56: ("shift", "shift"),
+    58: ("alt", "option"),
+    59: ("ctrl", "control"),
+    60: ("shift", "shift"),
+    61: ("alt", "option"),
+    62: ("ctrl", "control"),
+}
+
+MACRO_KEY_LABELS = {
+    "meta": "⌘" if sys.platform == "darwin" else "Win",
+    "ctrl": "Ctrl", "alt": "Alt", "shift": "Shift",
+    "space": "Space", "enter": "Enter", "tab": "Tab", "esc": "Esc",
+    "backspace": "Backspace", "delete": "Delete", "insert": "Insert",
+    "home": "Home", "end": "End", "pageup": "Page Up", "pagedown": "Page Down",
+    "up": "↑", "down": "↓", "left": "←", "right": "→",
+    "capslock": "Caps Lock", "numlock": "Num Lock",
+}
+
+
+def macro_time_label(seconds):
+    """Compact duration text for macro status labels."""
+    seconds = float(seconds or 0)
+    if not math.isfinite(seconds):
+        seconds = 0.0
+    seconds = max(0.0, seconds)
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    return f"{int(seconds // 60)}:{int(round(seconds % 60)):02d}"
 
 
 def open_tesseract_installer():
@@ -141,7 +254,7 @@ def open_tesseract_installer():
 
 
 def latest_repository_version():
-    """Download the latest platform package if a newer private release exists."""
+    """Download the latest platform package if a newer public release exists."""
     return download_latest_update(APP_VERSION)
 
 
@@ -259,10 +372,14 @@ def relaunch_app():
 
 
 def show_macos_screen_capture_failure(exc, parent=None):
-    """Explain a missing Screen Recording grant and offer a stale-record repair."""
+    """Explain a missing Screen Recording grant and offer a stale-record repair.
+
+    Shown as an in-window dialog over the main window, like every other
+    app popup, so the first-run permission flow matches the rest of RTA.
+    """
     status = macos_permission_snapshot()
     settings = QSettings("RobloxTaskAssistant", "RobloxTaskAssistant")
-    dialog = QDialog(parent)
+    dialog = InWindowDialog(parent)
     dialog.setWindowTitle("Screen Recording permission needed")
     dialog.setObjectName("updatePrompt")
     dialog.setFixedWidth(470)
@@ -325,7 +442,7 @@ def show_macos_screen_capture_failure(exc, parent=None):
 
     def open_settings():
         if not open_macos_privacy_settings("screen"):
-            QMessageBox.information(
+            show_app_alert(
                 dialog, "Open System Settings",
                 "Open System Settings > Privacy & Security > Screen & System Audio Recording manually.",
             )
@@ -335,26 +452,24 @@ def show_macos_screen_capture_failure(exc, parent=None):
             dialog.accept()
             QApplication.quit()
             return
-        QMessageBox.information(
+        show_app_alert(
             dialog, "Restart RTA",
             "Quit RTA and reopen it from Applications so macOS applies the permission change.",
         )
 
     def repair():
-        reply = QMessageBox.warning(
+        if not ask_app_confirmation(
             dialog,
             "Reset RTA's Screen Recording permission?",
             "Repair removes RTA's macOS Screen Recording record. You will need to enable it again "
             "after RTA reopens.\n\nOnly continue if the toggle already looks enabled but RTA still "
             "cannot read the screen. If you just enabled it, choose Restart RTA instead.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
-        )
-        if reply != QMessageBox.StandardButton.Yes:
+            "Repair",
+        ):
             return
         errors = reset_macos_permissions(["ScreenCapture"])
         if errors:
-            QMessageBox.warning(
+            show_app_alert(
                 dialog, "Permission repair failed",
                 "RTA could not clear its old Screen Recording record:\n\n" + "\n".join(errors)
                 + "\n\nYou can run this in Terminal instead:\n"
@@ -369,7 +484,7 @@ def show_macos_screen_capture_failure(exc, parent=None):
             dialog.accept()
             QApplication.quit()
             return
-        QMessageBox.information(
+        show_app_alert(
             dialog, "Permissions reset",
             "RTA's old Screen Recording record was cleared. Quit RTA, reopen it, and enable "
             "Screen Recording in System Settings.",
@@ -932,6 +1047,341 @@ class StarBackdrop(QWidget):
         painter.end()
 
 
+def _blurred_window_snapshot(window):
+    """Return a half-resolution blurred copy of the window for modal backdrops."""
+    snapshot = window.grab()
+    if snapshot.isNull():
+        return QPixmap()
+    scale = max(1.0, window.devicePixelRatioF())
+    small = snapshot.scaled(
+        max(1, int(snapshot.width() / scale / 2)),
+        max(1, int(snapshot.height() / scale / 2)),
+        Qt.AspectRatioMode.IgnoreAspectRatio,
+        Qt.TransformationMode.SmoothTransformation,
+    )
+    # scaled() keeps the source pixmap's devicePixelRatio, so on a Retina
+    # display the pixmap item's logical size is half the render target and
+    # the blur only lands in the top-left quarter. The device pixels are
+    # already the intended half-resolution size, so drop the DPR to 1.
+    small.setDevicePixelRatio(1.0)
+    scene = QGraphicsScene()
+    item = QGraphicsPixmapItem(small)
+    blur = QGraphicsBlurEffect()
+    blur.setBlurRadius(18)
+    blur.setBlurHints(QGraphicsBlurEffect.BlurHint.PerformanceHint)
+    item.setGraphicsEffect(blur)
+    scene.addItem(item)
+    image = QImage(small.size(), QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    scene.render(painter, QRectF(image.rect()), QRectF(small.rect()))
+    painter.end()
+    return QPixmap.fromImage(image)
+
+
+class ModalBackdrop(QWidget):
+    """Dimmed, blurred snapshot of the window behind an in-window dialog."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.setObjectName("modalBackdrop")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self._snapshot = QPixmap()
+        self._fade = 0.0
+        self._fade_animation = None
+        self._dismiss = None
+
+    def refresh(self):
+        self._snapshot = _blurred_window_snapshot(self.parentWidget())
+        self._fade = 0.0
+        self.update()
+
+    def _get_fade(self):
+        return self._fade
+
+    def _set_fade(self, value):
+        self._fade = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    backdropFade = Property(float, _get_fade, _set_fade)
+
+    def start_fade(self):
+        if self._fade_animation is not None:
+            self._fade_animation.stop()
+        animation = QPropertyAnimation(self, b"backdropFade", self)
+        animation.setDuration(150)
+        animation.setStartValue(0.0)
+        animation.setEndValue(1.0)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._fade_animation = animation
+        animation.start()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.setOpacity(self._fade)
+        if not self._snapshot.isNull():
+            painter.drawPixmap(self.rect(), self._snapshot)
+        painter.fillRect(self.rect(), QColor(12, 8, 20, 150))
+        painter.end()
+
+    def mousePressEvent(self, event):
+        # Clicking the blurred area is the same as choosing the dialog's
+        # cancel/close action.
+        if self._dismiss is not None:
+            self._dismiss()
+        event.accept()
+
+
+class InWindowDialog(QDialog):
+    """App-styled modal card that sits over the main window.
+
+    The card is a child widget (not a separate window), so it stays aligned
+    with the program buttons while a blurred snapshot dims the rest of the UI.
+    """
+
+    CARD_STYLE = (
+        "QDialog#updatePrompt { background: #21172F;"
+        " border: 1px solid rgba(190, 155, 225, 120); border-radius: 18px; }"
+        "QPushButton#confirmButton { background: #8B5CF6; }"
+        "QPushButton#confirmButton:hover { background: #9B70FF; }"
+    )
+
+    def __init__(self, parent=None, *, width=None):
+        window = parent.window() if parent is not None else None
+        super().__init__(window)
+        self.setWindowFlags(Qt.WindowType.Widget)
+        self.setObjectName("updatePrompt")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setModal(True)
+        self._window = window
+        self._backdrop = None
+        self._dialog_animation = None
+        self._disabled_widgets = []
+        self._dismiss_on_backdrop = True
+        if width is not None:
+            self.setFixedWidth(width)
+
+    def _content_size(self):
+        width = self.width()
+        if width <= 0:
+            width = 460
+        self.setFixedWidth(width)
+        layout = self.layout()
+        if layout is None:
+            return 120
+        layout.activate()
+        height = layout.heightForWidth(width)
+        if height <= 0:
+            height = layout.sizeHint().height()
+        return max(1, height)
+
+    def _prepare_geometry(self):
+        if self._window is None:
+            return
+        if "border-radius: 18px" not in self.styleSheet():
+            self.setStyleSheet(self.styleSheet() + self.CARD_STYLE)
+        width = self.width() or 460
+        width = min(width, max(300, self._window.width() - 48))
+        self.setFixedWidth(width)
+        height = self._content_size()
+        height = min(height, max(160, self._window.height() - 48))
+        self.setFixedSize(width, height)
+        x = max(12, (self._window.width() - width) // 2)
+        y = max(12, (self._window.height() - height) // 2)
+        self.move(x, y)
+
+    def _enter_modal(self):
+        if self._window is None:
+            return
+        self._prepare_geometry()
+        if self._backdrop is None:
+            self._backdrop = ModalBackdrop(self._window)
+            self._backdrop.setGeometry(self._window.rect())
+            self._backdrop._dismiss = self.reject if self._dismiss_on_backdrop else None
+            self._backdrop.hide()
+        self._backdrop.refresh()
+        self._backdrop.setGeometry(self._window.rect())
+        self._backdrop.show()
+        self._backdrop.raise_()
+        self._backdrop.start_fade()
+
+        central = getattr(self._window, "centralWidget", lambda: None)()
+        if central is not None and central.isEnabled():
+            central.setEnabled(False)
+            self._disabled_widgets.append(central)
+        for other in self._window.findChildren(InWindowDialog):
+            if other is self or not other.isVisible() or not other.isEnabled():
+                continue
+            other.setEnabled(False)
+            self._disabled_widgets.append(other)
+        self.raise_()
+
+    def _leave_modal(self):
+        if self._dialog_animation is not None:
+            self._dialog_animation.stop()
+            self._dialog_animation = None
+        self.setGraphicsEffect(None)
+        if self._backdrop is not None:
+            self._backdrop.hide()
+            self._backdrop.deleteLater()
+            self._backdrop = None
+        for widget in reversed(self._disabled_widgets):
+            try:
+                widget.setEnabled(True)
+            except RuntimeError:
+                pass
+        self._disabled_widgets = []
+
+    def _primary_button(self):
+        buttons = [
+            button for button in self.findChildren(QPushButton)
+            if button.isVisible() and button.isEnabled()
+        ]
+        for button in buttons:
+            if button.objectName() in {"enableUpdates", "installUpdate", "confirmButton"}:
+                return button
+        return buttons[-1] if buttons else None
+
+    def _focus_primary(self):
+        button = self._primary_button()
+        if button is not None:
+            button.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _animate_in(self):
+        if self._dialog_animation is not None:
+            return
+        target = self.pos()
+        self.move(target + QPoint(0, 8))
+        effect = QGraphicsOpacityEffect(self)
+        effect.setOpacity(0.0)
+        self.setGraphicsEffect(effect)
+        group = QParallelAnimationGroup(self)
+        fade = QPropertyAnimation(effect, b"opacity", self)
+        fade.setDuration(150)
+        fade.setStartValue(0.0)
+        fade.setEndValue(1.0)
+        fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        slide = QPropertyAnimation(self, b"pos", self)
+        slide.setDuration(190)
+        slide.setStartValue(target + QPoint(0, 8))
+        slide.setEndValue(target)
+        slide.setEasingCurve(QEasingCurve.Type.OutCubic)
+        group.addAnimation(fade)
+        group.addAnimation(slide)
+
+        def finish():
+            if self._dialog_animation is not group:
+                return
+            self.setGraphicsEffect(None)
+            self._dialog_animation = None
+
+        group.finished.connect(finish)
+        self._dialog_animation = group
+        group.start()
+
+    def exec(self):
+        if self._window is None:
+            return super().exec()
+        self._enter_modal()
+        try:
+            return super().exec()
+        finally:
+            self._leave_modal()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._window is None:
+            return
+        self._prepare_geometry()
+        if self._backdrop is not None:
+            self._backdrop.raise_()
+        self.raise_()
+        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._animate_in()
+        QTimer.singleShot(0, self._focus_primary)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            focused = QApplication.focusWidget()
+            target = focused if isinstance(focused, QPushButton) else self._primary_button()
+            if isinstance(target, QPushButton) and target.isEnabled():
+                target.click()
+                event.accept()
+                return
+        if event.key() == Qt.Key.Key_Escape:
+            self.reject()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, _event):
+        # WA_TranslucentBackground keeps the corners transparent; paint the
+        # rounded card ourselves because a styled background is suppressed on
+        # embedded translucent dialogs.
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        bounds = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        card = QPainterPath()
+        card.addRoundedRect(bounds, 18, 18)
+        painter.fillPath(card, QColor("#21172F"))
+        painter.setPen(QPen(QColor(190, 155, 225, 120), 1))
+        painter.drawPath(card)
+        painter.end()
+
+
+def show_app_alert(parent, title, message, *, confirm_text="OK"):
+    """Show an app-styled alert inside the main window."""
+    dialog = InWindowDialog(parent)
+    dialog.setFixedWidth(440)
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(22, 18, 22, 18)
+    layout.setSpacing(8)
+    title_label = QLabel(title, objectName="promptTitle")
+    layout.addWidget(title_label)
+    detail = QLabel(message, objectName="promptDetail")
+    detail.setWordWrap(True)
+    layout.addWidget(detail)
+    buttons = QHBoxLayout()
+    buttons.addStretch(1)
+    ok = QPushButton(confirm_text, objectName="enableUpdates")
+    buttons.addWidget(ok)
+    layout.addSpacing(4)
+    layout.addLayout(buttons)
+    ok.clicked.connect(dialog.accept)
+    dialog.exec()
+
+
+def ask_app_confirmation(parent, title, message, confirm_text="Continue", cancel_text="Cancel"):
+    """Ask for confirmation in an app-styled in-window dialog."""
+    dialog = InWindowDialog(parent)
+    dialog.setFixedWidth(440)
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(22, 18, 22, 18)
+    layout.setSpacing(8)
+    layout.addWidget(QLabel(title, objectName="promptTitle"))
+    detail = QLabel(message, objectName="promptDetail")
+    detail.setWordWrap(True)
+    layout.addWidget(detail)
+    buttons = QHBoxLayout()
+    buttons.setSpacing(8)
+    buttons.addStretch(1)
+    cancel = QPushButton(cancel_text)
+    cancel.clicked.connect(dialog.reject)
+    confirm = QPushButton(confirm_text, objectName="confirmButton")
+    confirm.clicked.connect(dialog.accept)
+    buttons.addWidget(cancel)
+    buttons.addWidget(confirm)
+    layout.addSpacing(4)
+    layout.addLayout(buttons)
+    return dialog.exec() == QDialog.DialogCode.Accepted
+
+
 class BootSplash(QWidget):
     """Brief animated startup screen using the app's purple visual theme."""
     def __init__(self):
@@ -1012,6 +1462,9 @@ class TaskAssistantWindow(QMainWindow):
     hotkey_recorded = Signal(str)
     hotkey_cancelled = Signal()
     hotkey_capture_failed = Signal(str)
+    macro_hotkey_pressed = Signal()
+    macro_play_hotkey_pressed = Signal()
+    macro_error = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -1029,10 +1482,24 @@ class TaskAssistantWindow(QMainWindow):
         self.afk_mode = bool(saved_afk_state)
         self.assistant.set_afk_mode(self.afk_mode)
         self.saved_hotkey = str(self.settings.value("activation_hotkey", "") or "")
+        self.macro_play_hotkey = str(self.settings.value("macro_play_hotkey", "") or "")
         saved_developer_state = self.settings.value("developer_tools_enabled", False)
         if isinstance(saved_developer_state, str):
             saved_developer_state = saved_developer_state.strip().lower() in {"1", "true", "yes", "on"}
         self.developer_enabled = bool(saved_developer_state)
+        saved_macro_mouse = self.settings.value("macro_record_mouse", True)
+        if isinstance(saved_macro_mouse, str):
+            saved_macro_mouse = saved_macro_mouse.strip().lower() in {"1", "true", "yes", "on"}
+        self.macro_capture_mouse = bool(saved_macro_mouse)
+        saved_macro_loop = self.settings.value("macro_loop_playback", False)
+        if isinstance(saved_macro_loop, str):
+            saved_macro_loop = saved_macro_loop.strip().lower() in {"1", "true", "yes", "on"}
+        self.macro_loop_playback = bool(saved_macro_loop)
+        try:
+            saved_macro_speed = float(self.settings.value("macro_playback_speed", 1.0))
+        except (TypeError, ValueError):
+            saved_macro_speed = 1.0
+        self.macro_playback_speed = saved_macro_speed if saved_macro_speed in {0.5, 1.0, 1.5, 2.0} else 1.0
         app_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
         self.default_shortcut_sound_path = str(app_root / "assets" / "activation-default.mp3")
         saved_shortcut_sound = str(self.settings.value("shortcut_sound_path", "") or "")
@@ -1071,6 +1538,34 @@ class TaskAssistantWindow(QMainWindow):
         self.hotkey_recording = False
         self._hotkey_permission_notice_shown = False
         self._hotkey_permission_dialog_shown = False
+        self.macro_recording = False
+        self.macro_playing = False
+        self.macro_events = []
+        self.macro_duration = 0.0
+        self.macro_record_started = 0.0
+        self.macro_record_pressed = set()
+        self.macro_record_buttons = set()
+        self.macro_record_last_mouse = None
+        self._macro_capture_mouse = self.macro_capture_mouse
+        self._macro_ignore_until = 0.0
+        self._macro_limit_reason = ""
+        self._macro_permission_notice_shown = False
+        self.macro_recorder_monitors = []
+        self.macro_playback_pressed = set()
+        self.macro_playback_buttons = set()
+        # Inputs actually sent via pyautogui (subset of the logical sets
+        # above). Tracked separately so a mid-playback Automatic toggle
+        # cannot strand a physically held key/button.
+        self.macro_playback_physical_pressed = set()
+        self.macro_playback_physical_buttons = set()
+        self._macro_scroll_remainder = 0.0
+        self.macro_playback_timer = None
+        self._macro_playback_started = 0.0
+        self._macro_playback_index = 0
+        self._macro_playback_cycle = 1
+        self._macro_countdown_remaining = 0
+        self._macro_countdown_timer = None
+        self._macro_loaded_path = ""
         self.developer_checks = []
         self.developer_setting_containers = []
         self.secondary_developer_cards = {}
@@ -1082,10 +1577,14 @@ class TaskAssistantWindow(QMainWindow):
         self.shortcut_rows = []
         self._guide_scroll_pin = None
         self._autoclicker_guide_scroll_pin = None
+        self._macro_guide_scroll_pin = None
         self.auto_checks = []
         self.monitor_containers = []
         self.hotkey_values = []
         self.record_hotkey_buttons = []
+        self.macro_play_hotkey_values = []
+        self.macro_play_record_buttons = []
+        self.macro_play_hotkey_recording = False
         self.active_tab_name = "Desk Assistant"
         self._relaunching_for_permission_repair = False
         self._scanner_status = "Stopped"
@@ -1098,8 +1597,16 @@ class TaskAssistantWindow(QMainWindow):
         self.hotkey_recorded.connect(self._save_recorded_hotkey)
         self.hotkey_cancelled.connect(self._cancel_hotkey_recording)
         self.hotkey_capture_failed.connect(self._hotkey_recording_failed)
+        self.macro_hotkey_pressed.connect(
+            self._macro_hotkey_stop, Qt.ConnectionType.QueuedConnection
+        )
+        self.macro_play_hotkey_pressed.connect(
+            self._macro_play_hotkey_toggle, Qt.ConnectionType.QueuedConnection
+        )
+        self.macro_error.connect(self._macro_log_event, Qt.ConnectionType.QueuedConnection)
         self.guide_expanded = False
         self.autoclicker_guide_expanded = False
+        self.macro_guide_expanded = False
         self._build_ui()
         self._refresh_hotkey_display()
         self._start_hotkey_listener()
@@ -1111,7 +1618,7 @@ class TaskAssistantWindow(QMainWindow):
         if not update or update.get("error") or not update.get("archive"):
             return
         self.settings.setValue("pending_update_archive", update["archive"])
-        dialog = QDialog(self)
+        dialog = InWindowDialog(self)
         dialog.setWindowTitle("Update downloaded")
         dialog.setObjectName("updatePrompt")
         dialog.setFixedWidth(440)
@@ -1380,6 +1887,9 @@ class TaskAssistantWindow(QMainWindow):
         self.log_card.layout().addLayout(log_heading)
         self.log_box = QTextEdit()
         self.log_box.setObjectName("activityLog")
+        # Cap retained entries like the Autoclicker/Macro logs; the scanner
+        # emits for the whole session, so an uncapped log grows without bound.
+        self.log_box.document().setMaximumBlockCount(300)
         self.log_box.setReadOnly(True)
         self.log_box.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.log_box.setMinimumHeight(72)
@@ -1498,7 +2008,7 @@ class TaskAssistantWindow(QMainWindow):
         self._switch_page(self.changelog_page)
 
     def show_update_settings(self):
-        dialog = QDialog(self)
+        dialog = InWindowDialog(self)
         dialog.setWindowTitle("Update settings")
         dialog.setObjectName("updatePrompt")
         dialog.setFixedWidth(480)
@@ -1588,6 +2098,8 @@ class TaskAssistantWindow(QMainWindow):
     def _prepare_for_relaunch(self):
         """Stop background work before a fresh process takes over."""
         self._stop_sound_playback()
+        self.stop_macro_recording()
+        self.stop_macro_playback()
         self.stop_autoclicker()
         self.assistant.stop()
         self._remove_hotkey_monitors()
@@ -1609,7 +2121,7 @@ class TaskAssistantWindow(QMainWindow):
         if status.get("input") in ("denied", "unknown"):
             missing.append(("input", "Input Monitoring"))
 
-        dialog = QDialog(self)
+        dialog = InWindowDialog(self)
         dialog.setWindowTitle("macOS permissions")
         dialog.setObjectName("updatePrompt")
         dialog.setFixedWidth(470)
@@ -1645,8 +2157,9 @@ class TaskAssistantWindow(QMainWindow):
             title_text = "Set up macOS permissions"
             lead = (
                 "RTA needs Screen Recording to read the screen and Accessibility to send clicks and "
-                "keys. Input Monitoring is only needed for the global shortcut. If a toggle is already "
-                "on but RTA is still denied, choose Repair to clear a stale record from an older build."
+                "keys. Input Monitoring is needed for the global shortcut and Macro Recorder keyboard "
+                "capture. If a toggle is already on but RTA is still denied, choose Repair to clear a "
+                "stale record from an older build."
             )
         else:
             title_text = "macOS permissions"
@@ -1740,24 +2253,23 @@ class TaskAssistantWindow(QMainWindow):
         def open_settings():
             service = missing[0][0] if missing else "accessibility"
             if not open_macos_privacy_settings(service, register_accessibility=packaged):
-                QMessageBox.information(
+                show_app_alert(
                     dialog, "Open System Settings",
                     "Open System Settings > Privacy & Security and select the permission pane manually.",
                 )
 
         def repair():
             if not stale:
-                reply = QMessageBox.warning(
+                confirmed = ask_app_confirmation(
                     dialog,
                     "Reset RTA's permissions?",
                     "Repair removes RTA's macOS permission records. Screen Recording, Accessibility, "
                     "and Input Monitoring will need to be enabled again.\n\nOnly continue if a "
                     "permission toggle already looks enabled but RTA still reports it as missing. "
                     "If you just enabled one, choose Restart RTA instead.",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-                    QMessageBox.StandardButton.Cancel,
+                    "Repair",
                 )
-                if reply != QMessageBox.StandardButton.Yes:
+                if not confirmed:
                     return
             services = [MACOS_TCC_BY_PERMISSION[service] for service, _name in missing]
             if status.get("input") != "granted" and "ListenEvent" not in services:
@@ -1769,7 +2281,7 @@ class TaskAssistantWindow(QMainWindow):
                 commands = "\n".join(
                     f"tccutil reset {service} {MACOS_BUNDLE_ID}" for service in services
                 )
-                QMessageBox.warning(
+                show_app_alert(
                     dialog, "Permission repair failed",
                     "RTA could not clear its old permission records:\n\n" + "\n".join(errors)
                     + "\n\nYou can run these in Terminal instead:\n" + commands,
@@ -1785,7 +2297,7 @@ class TaskAssistantWindow(QMainWindow):
                 dialog.accept()
                 QApplication.quit()
                 return
-            QMessageBox.information(
+            show_app_alert(
                 dialog, "Permissions reset",
                 "RTA's old permission records were cleared. Quit RTA, reopen it, and enable "
                 "the permissions in System Settings.",
@@ -1798,7 +2310,7 @@ class TaskAssistantWindow(QMainWindow):
                 dialog.accept()
                 QApplication.quit()
                 return
-            QMessageBox.information(
+            show_app_alert(
                 dialog, "Restart RTA",
                 "Quit RTA and reopen it from Applications so macOS applies the permission change.",
             )
@@ -1849,7 +2361,7 @@ class TaskAssistantWindow(QMainWindow):
         row.setContentsMargins(0, 7, 0, 8)
         row.setSpacing(7)
         self.tab_buttons = {}
-        for tab_name in ("Desk Assistant", "Autoclicker", "Key Recorder"):
+        for tab_name in ("Desk Assistant", "Autoclicker", "Macro Recorder"):
             object_name = "activeTab" if tab_name == active_tab else "tabButton"
             button = QPushButton(tab_name, objectName=object_name)
             button.setAccessibleName(f"Open {tab_name} tab")
@@ -1895,23 +2407,13 @@ class TaskAssistantWindow(QMainWindow):
             layout.setAlignment(Qt.AlignmentFlag.AlignTop)
             if tab_name == "Autoclicker":
                 self._build_autoclicker_page(layout)
-            else:
-                controls = QHBoxLayout()
-                start_button = QPushButton("Start key recorder", objectName="primaryButton")
-                start_button.setFixedHeight(44)
-                start_button.setEnabled(False)
-                start_button.setToolTip("This feature is a placeholder and is not implemented yet.")
-                stop_button = QPushButton("Stop key recorder", objectName="secondaryButton")
-                stop_button.setFixedHeight(44)
-                stop_button.setEnabled(False)
-                stop_button.setToolTip("This feature is a placeholder and is not implemented yet.")
-                controls.addWidget(start_button)
-                controls.addWidget(stop_button)
-                controls.addStretch(1)
-                layout.addLayout(controls)
+            elif tab_name == "Macro Recorder":
+                self._build_macro_recorder_page(layout)
             self._add_tab_developer_controls(layout, include_monitor_options=True)
             if tab_name == "Autoclicker":
                 self._reorder_autoclicker_sections(layout)
+            elif tab_name == "Macro Recorder":
+                self._reorder_macro_recorder_sections(layout)
             layout.addStretch(1)
             footer_row = QHBoxLayout()
             footer_label = QLabel("© 2026 Radiant Task Assistant", objectName="footer")
@@ -1930,7 +2432,11 @@ class TaskAssistantWindow(QMainWindow):
             self.footer_rows.append(footer_row)
             layout.addLayout(footer_row)
         self._switch_page(page)
-        subtitle = {"Desk Assistant": "Southwest Florida task handling", "Autoclicker": "Configurable mouse clicking", "Key Recorder": "Key Recorder · feature not implemented"}.get(tab_name, tab_name)
+        subtitle = {
+            "Desk Assistant": "Southwest Florida task handling",
+            "Autoclicker": "Configurable mouse clicking",
+            "Macro Recorder": "Record and replay keyboard and mouse input",
+        }.get(tab_name, tab_name)
         self._fade_header_subtitle(subtitle)
         scroll = self.main_scroll if tab_name == "Desk Assistant" else self.tab_scrolls.get(tab_name)
         if scroll is not None:
@@ -2222,6 +2728,1398 @@ class TaskAssistantWindow(QMainWindow):
             self.autoclicker_guide_animation.addAnimation(animation)
         self.autoclicker_guide_animation.finished.connect(self._autoclicker_guide_animation_finished)
 
+    def _build_macro_recorder_page(self, layout):
+        run_row = QHBoxLayout()
+        self.macro_start_record_button = QPushButton("Start recording", objectName="primaryButton")
+        self.macro_start_record_button.setFixedHeight(44)
+        self.macro_start_record_button.clicked.connect(self.start_macro_recording)
+        self.macro_stop_record_button = QPushButton("Stop recording", objectName="secondaryButton")
+        self.macro_stop_record_button.setFixedHeight(44)
+        self.macro_stop_record_button.clicked.connect(self._stop_macro_recording_from_button)
+        self.macro_play_button = QPushButton("Play recording", objectName="primaryButton")
+        self.macro_play_button.setFixedHeight(44)
+        self.macro_play_button.clicked.connect(self.play_macro_recording)
+        self.macro_stop_playback_button = QPushButton("Stop playback", objectName="secondaryButton")
+        self.macro_stop_playback_button.setFixedHeight(44)
+        self.macro_stop_playback_button.clicked.connect(self.stop_macro_playback)
+        for button in (
+            self.macro_start_record_button, self.macro_stop_record_button,
+            self.macro_play_button, self.macro_stop_playback_button,
+        ):
+            run_row.addWidget(button)
+        run_row.addStretch(1)
+        layout.addLayout(run_row)
+
+        status_card = self._card(layout, "RECORDING")
+        self.macro_status_label = QLabel("No recording yet.", objectName="strongText")
+        self.macro_status_label.setWordWrap(True)
+        status_card.layout().addWidget(self.macro_status_label)
+        self.macro_status_detail = QLabel(
+            "Record keyboard and mouse input, then play it back like a macro.",
+            objectName="mutedText",
+        )
+        self.macro_status_detail.setWordWrap(True)
+        status_card.layout().addWidget(self.macro_status_detail)
+
+        file_row = QHBoxLayout()
+        self.macro_save_button = QPushButton("Save recording…", objectName="secondaryButton")
+        self.macro_save_button.setFixedHeight(36)
+        self.macro_save_button.setToolTip(
+            "Recordings save to Documents/Radiant Task Assistant/Macros by default."
+        )
+        self.macro_save_button.clicked.connect(self.save_macro_recording)
+        self.macro_load_button = QPushButton("Load recording…", objectName="secondaryButton")
+        self.macro_load_button.setFixedHeight(36)
+        self.macro_load_button.clicked.connect(self.load_macro_recording)
+        self.macro_clear_button = QPushButton("Clear", objectName="secondaryButton")
+        self.macro_clear_button.setFixedHeight(36)
+        self.macro_clear_button.clicked.connect(self.clear_macro_recording)
+        file_row.addWidget(self.macro_save_button)
+        file_row.addWidget(self.macro_load_button)
+        file_row.addWidget(self.macro_clear_button)
+        file_row.addStretch(1)
+        status_card.layout().addLayout(file_row)
+
+        options_card = self._card(layout, "RECORDING OPTIONS")
+        mouse_row = QHBoxLayout()
+        self.macro_mouse_check = PillCheckBox()
+        self.macro_mouse_check.setAccessibleName("Record mouse input")
+        self.macro_mouse_check.setChecked(self.macro_capture_mouse)
+        self.macro_mouse_check.toggled.connect(self._macro_mouse_toggled)
+        mouse_row.addWidget(self.macro_mouse_check)
+        mouse_text = QVBoxLayout()
+        mouse_text.setSpacing(2)
+        mouse_text.addWidget(QLabel("Record mouse input", objectName="strongText"))
+        mouse_text.addWidget(QLabel(
+            "Capture mouse movement, clicks, drags, and scrolling with keyboard input.",
+            objectName="mutedText",
+        ))
+        mouse_row.addLayout(mouse_text, 1)
+        options_card.layout().addLayout(mouse_row)
+
+        loop_row = QHBoxLayout()
+        self.macro_loop_check = PillCheckBox()
+        self.macro_loop_check.setAccessibleName("Loop macro playback")
+        self.macro_loop_check.setChecked(self.macro_loop_playback)
+        self.macro_loop_check.toggled.connect(self._macro_loop_toggled)
+        loop_row.addWidget(self.macro_loop_check)
+        loop_text = QVBoxLayout()
+        loop_text.setSpacing(2)
+        loop_text.addWidget(QLabel("Loop playback", objectName="strongText"))
+        loop_text.addWidget(QLabel(
+            "Replay the recording continuously until you stop it.",
+            objectName="mutedText",
+        ))
+        loop_row.addLayout(loop_text, 1)
+        options_card.layout().addLayout(loop_row)
+
+        speed_row = QHBoxLayout()
+        speed_text = QVBoxLayout()
+        speed_text.setSpacing(2)
+        speed_text.addWidget(QLabel("Playback speed", objectName="strongText"))
+        speed_text.addWidget(QLabel(
+            "Slow down or speed up the recorded timing.", objectName="mutedText"
+        ))
+        speed_row.addLayout(speed_text, 1)
+        self.macro_speed_combo = ModernComboBox()
+        self.macro_speed_combo.setObjectName("mouseButtonCombo")
+        for label, value in (("0.5×", 0.5), ("1×", 1.0), ("1.5×", 1.5), ("2×", 2.0)):
+            self.macro_speed_combo.addItem(label, value)
+        index = self.macro_speed_combo.findData(self.macro_playback_speed)
+        self.macro_speed_combo.setCurrentIndex(max(0, index))
+        self.macro_speed_combo.setMinimumWidth(120)
+        self.macro_speed_combo.setFixedHeight(36)
+        self.macro_speed_combo.currentIndexChanged.connect(self._macro_speed_changed)
+        speed_row.addWidget(self.macro_speed_combo)
+        options_card.layout().addLayout(speed_row)
+
+        log_card = self._card(layout, "ACTIVITY LOG")
+        self.macro_log_card = log_card
+        layout.removeWidget(log_card)
+        self.macro_log_clip = self._height_clip(log_card, self.developer_enabled)
+        layout.addWidget(self.macro_log_clip)
+        self.macro_log = QTextEdit()
+        self.macro_log.setObjectName("activityLog")
+        self.macro_log.setReadOnly(True)
+        self.macro_log.document().setMaximumBlockCount(300)
+        self.macro_log.setMinimumHeight(72)
+        self.macro_log.setMaximumHeight(150)
+        log_card.layout().addWidget(self.macro_log)
+
+        self.macro_guide_card = self._card(layout)
+        self.macro_guide_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        guide_header = QHBoxLayout()
+        guide_header.addWidget(QLabel("HOW THE MACRO RECORDER WORKS", objectName="sectionTitle"), 1)
+        self.macro_guide_button = QPushButton("Expand  ⌄", objectName="textButton")
+        self.macro_guide_button.clicked.connect(self.toggle_macro_guide)
+        guide_header.addWidget(self.macro_guide_button)
+        self.macro_guide_card.layout().addLayout(guide_header)
+
+        self.macro_guide_scroll = QScrollArea()
+        self.macro_guide_scroll.setObjectName("guideScroll")
+        self.macro_guide_scroll.setWidgetResizable(True)
+        self.macro_guide_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.macro_guide_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.macro_guide_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.macro_guide_scroll.setMinimumHeight(0)
+        self.macro_guide_scroll.setMaximumHeight(0)
+        self.macro_guide_scroll.hide()
+        guide_body = QWidget(objectName="guideBody")
+        guide_body.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        guide_layout = QVBoxLayout(guide_body)
+        guide_layout.setContentsMargins(4, 4, 8, 4)
+        guide_layout.setSpacing(10)
+        guide_items = (
+            ("Quick start", "Click Start recording, perform the actions you want to replay, then press Stop recording or your activation shortcut. Click Play recording to replay the macro. The playback countdown gives you time to switch back to the game."),
+            ("What gets recorded", "Keyboard presses and releases are recorded with their timing. With Record mouse input on, mouse movement, clicks, drags, and vertical wheel scrolling are recorded too. Turn it off for keyboard-only macros."),
+            ("Recording controls", "The activation shortcut starts or stops macro recording while the Macro Recorder tab is selected. The Stop recording button also works when the app has focus. Starting a macro stops task scanning and the autoclicker first so their synthetic input cannot leak into the recording."),
+            ("Playback", "Playback moves the real pointer, presses real mouse buttons, and sends real key presses. A three-second countdown starts before input is sent so you can focus the game. The optional Macro play shortcut (Developer tools, below) toggles playback start and stop from anywhere, just like the activation shortcut toggles recording. Stop playback, either shortcut, or closing RTA stops the run and releases any keys or mouse buttons the macro was holding."),
+            ("Loop and speed", "Loop playback repeats the macro until you stop it. Playback speed changes the recorded timing without changing the recorded events. Saved macros keep their event timings and can be replayed at a different speed."),
+            ("Save and load", "Save recording writes a JSON macro file that you can load again later or share with another RTA install. Loading replaces the current recording after confirmation. Screen coordinates are stored as recorded, so replaying on a very different display layout may need a new recording."),
+            ("Permissions", "On macOS, recording keyboard input needs Input Monitoring; recording or replaying mouse input and replaying keys need Accessibility. Use the macOS permissions dialog if a toggle looks enabled but RTA is still denied. On Windows, if Roblox runs elevated, run RTA at the same level or its input may be ignored."),
+            ("Limits and safety", "One recording can hold up to 50,000 events or 20 minutes, whichever comes first. RTA stops recording at that limit and keeps what was captured. Secure desktops, UAC prompts, lock screens, and some exclusive fullscreen or anti-cheat surfaces cannot be captured or controlled."),
+        )
+        for heading, detail in guide_items:
+            item = QWidget(objectName="guideItem")
+            item.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            item_layout = QVBoxLayout(item)
+            item_layout.setContentsMargins(0, 0, 0, 0)
+            item_layout.setSpacing(2)
+            item_layout.addWidget(QLabel(heading, objectName="guideHeading"))
+            description = QLabel(detail, objectName="guideDetail")
+            description.setWordWrap(True)
+            item_layout.addWidget(description)
+            guide_layout.addWidget(item)
+        guide_layout.addStretch(1)
+        self.macro_guide_scroll.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.macro_guide_scroll.setWidget(guide_body)
+        self.macro_guide_card.layout().addWidget(self.macro_guide_scroll)
+        self.macro_guide_animation = QParallelAnimationGroup(self)
+        self.macro_guide_min_animation = QPropertyAnimation(self.macro_guide_scroll, b"minimumHeight")
+        self.macro_guide_max_animation = QPropertyAnimation(self.macro_guide_scroll, b"maximumHeight")
+        for animation in (self.macro_guide_min_animation, self.macro_guide_max_animation):
+            animation.setDuration(270)
+            animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+            self.macro_guide_animation.addAnimation(animation)
+        self.macro_guide_animation.finished.connect(self._macro_guide_animation_finished)
+        self._update_macro_controls()
+        self._update_macro_status()
+
+    def _reorder_macro_recorder_sections(self, layout):
+        """Keep the run buttons first, then options, logs, and the guide."""
+        developer_card = self.secondary_developer_cards.get("Macro Recorder")
+        sections = (developer_card, self.macro_guide_card, self.macro_log_clip)
+        for section in sections:
+            if section is not None:
+                layout.removeWidget(section)
+        if developer_card is not None:
+            layout.insertWidget(3, developer_card)
+        layout.insertWidget(4, self.macro_guide_card)
+        layout.insertWidget(5, self.macro_log_clip)
+
+    def _macro_guide_height(self):
+        return max(72, min(320, self.height() - 560))
+
+    def _macro_guide_animation_finished(self):
+        if not self.macro_guide_expanded:
+            self.macro_guide_scroll.hide()
+            self.macro_guide_scroll.setMinimumHeight(0)
+            self.macro_guide_scroll.setMaximumHeight(0)
+        self._release_scroll_position(self._macro_guide_scroll_pin)
+        self._macro_guide_scroll_pin = None
+
+    def toggle_macro_guide(self):
+        self.macro_guide_expanded = not self.macro_guide_expanded
+        self._release_scroll_position(self._macro_guide_scroll_pin)
+        self._macro_guide_scroll_pin = self._pin_scroll_position(self.macro_guide_card)
+        self.macro_guide_animation.stop()
+        self.macro_guide_scroll.show()
+        if self.macro_guide_expanded:
+            self.macro_guide_button.setText("Collapse  ⌃")
+            self.macro_guide_scroll.setMinimumHeight(0)
+            self.macro_guide_scroll.setMaximumHeight(0)
+            start, end = 0, self._macro_guide_height()
+        else:
+            self.macro_guide_button.setText("Expand  ⌄")
+            start, end = self.macro_guide_scroll.height(), 0
+        self.macro_guide_min_animation.setStartValue(0)
+        self.macro_guide_min_animation.setEndValue(0)
+        self.macro_guide_max_animation.setStartValue(start)
+        self.macro_guide_max_animation.setEndValue(end)
+        self.macro_guide_animation.start()
+
+    def _macro_mouse_toggled(self, checked):
+        self.macro_capture_mouse = bool(checked)
+        self.settings.setValue("macro_record_mouse", self.macro_capture_mouse)
+
+    def _macro_loop_toggled(self, checked):
+        self.macro_loop_playback = bool(checked)
+        self.settings.setValue("macro_loop_playback", self.macro_loop_playback)
+
+    def _macro_speed_changed(self, _index):
+        value = self.macro_speed_combo.currentData()
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            value = 1.0
+        if value not in {0.5, 1.0, 1.5, 2.0}:
+            value = 1.0
+        self.macro_playback_speed = value
+        self.settings.setValue("macro_playback_speed", value)
+
+    def _update_macro_controls(self):
+        if not hasattr(self, "macro_start_record_button"):
+            return
+        recording = self.macro_recording
+        playing = self.macro_playing
+        has_recording = bool(self.macro_events)
+        self.macro_start_record_button.setEnabled(not recording and not playing)
+        self.macro_stop_record_button.setEnabled(recording)
+        self.macro_play_button.setEnabled(has_recording and not recording and not playing)
+        self.macro_stop_playback_button.setEnabled(playing)
+        self.macro_save_button.setEnabled(has_recording and not recording and not playing)
+        self.macro_load_button.setEnabled(not recording and not playing)
+        self.macro_clear_button.setEnabled(has_recording and not recording and not playing)
+        self.macro_mouse_check.setEnabled(not recording)
+        self.macro_loop_check.setEnabled(not playing)
+        self.macro_speed_combo.setEnabled(not playing)
+
+    def _update_macro_status(self):
+        if not hasattr(self, "macro_status_label"):
+            return
+        now = time.perf_counter()
+        if self.macro_recording:
+            elapsed = max(0.0, now - self.macro_record_started)
+            if len(self.macro_events) >= MACRO_MAX_EVENTS and not self._macro_limit_reason:
+                self._macro_limit_reason = (
+                    f"Recording stopped at the {MACRO_MAX_EVENTS:,}-event limit."
+                )
+            elif elapsed >= MACRO_MAX_DURATION and not self._macro_limit_reason:
+                self._macro_limit_reason = (
+                    f"Recording stopped at the {macro_time_label(MACRO_MAX_DURATION)} limit."
+                )
+            if self._macro_limit_reason:
+                self.stop_macro_recording(reason=self._macro_limit_reason)
+                return
+            self.macro_status_label.setText(f"● Recording · {macro_time_label(elapsed)}")
+            mode = "keyboard + mouse" if self._macro_capture_mouse else "keyboard only"
+            self.macro_status_detail.setText(
+                f"{len(self.macro_events):,} event(s) captured ({mode}). "
+                "Press the activation shortcut or Stop recording to finish."
+            )
+        elif self.macro_playing:
+            if self._macro_countdown_remaining > 0:
+                self.macro_status_label.setText("Playback starting…")
+                self.macro_status_detail.setText(
+                    f"Starting in {self._macro_countdown_remaining} second(s). "
+                    "Switch to the game now."
+                )
+            else:
+                elapsed = max(0.0, now - self._macro_playback_started)
+                self.macro_status_label.setText(
+                    f"▶ Playing · {macro_time_label(elapsed)} / "
+                    f"{macro_time_label(self.macro_duration)}"
+                )
+                loop_text = f" Loop {self._macro_playback_cycle}." if self.macro_loop_playback else ""
+                mode = "sending input" if self.automatic else "monitor-only, no input sent"
+                self.macro_status_detail.setText(f"{mode}.{loop_text}")
+        elif self.macro_events:
+            source = Path(self._macro_loaded_path).name if self._macro_loaded_path else "unsaved recording"
+            self.macro_status_label.setText("Ready to play")
+            self.macro_status_detail.setText(
+                f"{len(self.macro_events):,} event(s) · "
+                f"{macro_time_label(self.macro_duration)} · {source}"
+            )
+        else:
+            self.macro_status_label.setText("No recording yet.")
+            self.macro_status_detail.setText(
+                "Record keyboard and mouse input, then play it back like a macro."
+            )
+        self._update_macro_controls()
+        self._update_status_badge()
+
+    @staticmethod
+    def _macro_supported():
+        if sys.platform == "darwin":
+            return NSEvent is not None
+        if sys.platform == "win32":
+            return pynput_keyboard is not None
+        return False
+
+    def _macro_log_event(self, message):
+        if not hasattr(self, "macro_log"):
+            return
+        stamp = time.strftime("%H:%M:%S")
+        self.macro_log.append(
+            f"<span style='color:#B6A6C9'>[{stamp}]</span>  {html.escape(str(message))}"
+        )
+        scrollbar = self.macro_log.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
+
+    def _macro_ensure_permissions(self, for_playback=False):
+        if sys.platform != "darwin":
+            return True
+        missing = []
+        if not for_playback:
+            state = macos_input_monitoring_state()
+            if state != "granted":
+                state = request_macos_input_monitoring()
+            if state != "granted":
+                missing.append("Input Monitoring")
+        if (for_playback or self.macro_capture_mouse) and macos_accessibility_granted() is False:
+            missing.append("Accessibility")
+        if not missing:
+            self._macro_permission_notice_shown = False
+            return True
+        message = (
+            "macOS permission needed for the macro recorder: "
+            + ", ".join(missing)
+            + ". Open the permissions dialog, enable RTA, then restart it."
+        )
+        self._macro_log_event(message)
+        self.events.put(message)
+        if not self._macro_permission_notice_shown:
+            self._macro_permission_notice_shown = True
+            QTimer.singleShot(0, self.show_macos_permission_dialog)
+        return False
+
+    def _macro_stop_other_tools(self):
+        if getattr(self, "autoclicker_running", False):
+            self.stop_autoclicker("Stopped for the macro recorder.")
+        thread = self.assistant.thread
+        if thread and thread.is_alive() and not self.assistant.stop_event.is_set():
+            self.stop()
+            self._macro_log_event("Stopped task scanning for the macro recorder.")
+        # Scanner stop is asynchronous; join briefly so a scan cycle already
+        # in flight cannot inject synthetic input into the recording/playback.
+        # If the scanner is still winding down after the join (for example it
+        # is mid E-hold), refuse to start rather than racing its synthetic
+        # input; the caller tells the user to try again in a moment.
+        thread = self.assistant.thread
+        if thread and thread.is_alive():
+            thread.join(timeout=3.0)
+            if thread.is_alive():
+                self._macro_log_event(
+                    "Task scanning is still stopping; wait a moment and try again."
+                )
+                return False
+        return True
+
+    def start_macro_recording(self, from_hotkey=False):
+        if self.macro_recording or self.macro_playing:
+            return False
+        if not self._macro_supported():
+            self._macro_log_event("Macro recording is unavailable on this platform.")
+            return False
+        if not self._macro_ensure_permissions(for_playback=False):
+            return False
+        if not self._macro_stop_other_tools():
+            return False
+        self._macro_capture_mouse = self.macro_capture_mouse
+        self.macro_events = []
+        self.macro_duration = 0.0
+        self._macro_loaded_path = ""
+        self.macro_record_started = time.perf_counter()
+        self._macro_ignore_until = self.macro_record_started + (0.35 if from_hotkey else 0.20)
+        self.macro_record_pressed.clear()
+        self.macro_record_buttons.clear()
+        self.macro_record_last_mouse = None
+        self._macro_limit_reason = ""
+        self.macro_recording = True
+        self._remove_hotkey_monitors()
+        if not self._install_macro_recorder():
+            self.macro_recording = False
+            self._start_hotkey_listener()
+            self._update_macro_controls()
+            self._update_status_badge()
+            return False
+        mode = "keyboard and mouse" if self._macro_capture_mouse else "keyboard only"
+        self._macro_log_event(
+            f"Recording started ({mode}). Press the activation shortcut or Stop recording to finish."
+        )
+        self._update_macro_controls()
+        self._update_macro_status()
+        self._update_status_badge()
+        return True
+
+    def _stop_macro_recording_from_button(self, _checked=False):
+        self.stop_macro_recording(trim_stop_click=True)
+
+    def _trim_macro_stop_click(self):
+        """Drop the click pair produced by clicking Stop recording."""
+        cutoff = time.perf_counter() - 1.0
+        events = self.macro_events
+        if not events:
+            return
+        last = events[-1]
+        if last.get("kind") == "mouse_down":
+            # The mouse-up was not captured yet (a listener may lag behind the
+            # button's clicked signal), so drop the lone press.
+            button = last.get("button")
+            if (
+                button in self.macro_record_buttons
+                and self.macro_record_started + float(last.get("t", 0.0)) >= cutoff
+            ):
+                events.pop()
+                self.macro_record_buttons.discard(button)
+            return
+        if len(events) < 2:
+            return
+        up, down = events[-1], events[-2]
+        if up.get("kind") != "mouse_up" or down.get("kind") != "mouse_down":
+            return
+        button = up.get("button")
+        if not button or button != down.get("button"):
+            return
+        if self.macro_record_started + float(down.get("t", 0.0)) < cutoff:
+            return
+        events.pop()
+        events.pop()
+        self.macro_record_buttons.discard(button)
+
+    def stop_macro_recording(self, reason=None, via_hotkey=False, trim_stop_click=False):
+        if not self.macro_recording:
+            return
+        if trim_stop_click:
+            self._trim_macro_stop_click()
+        self.macro_recording = False
+        now = time.perf_counter()
+        self.macro_duration = max(0.0, now - self.macro_record_started)
+        self._remove_macro_recorder()
+        self.macro_record_pressed.clear()
+        self.macro_record_buttons.clear()
+        self.macro_record_last_mouse = None
+        if self.macro_events:
+            self.macro_duration = max(
+                self.macro_duration, float(self.macro_events[-1].get("t", 0.0))
+            )
+        else:
+            self.macro_duration = 0.0
+        self._macro_limit_reason = ""
+        self._start_hotkey_listener()
+        if reason:
+            self._macro_log_event(reason)
+        elif self.macro_events:
+            self._macro_log_event(
+                f"Recording stopped: {len(self.macro_events):,} event(s) over "
+                f"{macro_time_label(self.macro_duration)}."
+            )
+        else:
+            self._macro_log_event("Recording stopped: no input was captured.")
+        if via_hotkey:
+            self._shortcut_feedback(
+                "Macro recording stopped from the activation shortcut."
+            )
+        self._update_macro_controls()
+        self._update_macro_status()
+        self._update_status_badge()
+
+    def _macro_hotkey_stop(self):
+        if self.macro_recording:
+            self.stop_macro_recording(via_hotkey=True)
+
+    def _macro_play_hotkey_toggle(self):
+        if self.macro_playing:
+            self.stop_macro_playback()
+            self._shortcut_feedback(
+                "Macro playback stopped from the Macro play shortcut."
+            )
+        elif not self.macro_recording and self.macro_events:
+            self.play_macro_recording()
+            if self.macro_playing:
+                self._shortcut_feedback(
+                    "Macro playback started from the Macro play shortcut."
+                )
+        elif not self.macro_recording:
+            self._macro_log_event(
+                "Macro play shortcut pressed, but there is no recording to play."
+            )
+
+    def _install_macro_recorder(self):
+        self._remove_macro_recorder()
+        if sys.platform == "darwin":
+            return self._install_macos_macro_recorder()
+        if sys.platform == "win32":
+            return self._install_windows_macro_recorder()
+        return False
+
+    def _remove_macro_recorder(self):
+        for monitor in self.macro_recorder_monitors:
+            if NSEvent is not None and not hasattr(monitor, "stop"):
+                try:
+                    NSEvent.removeMonitor_(monitor)
+                except Exception as exc:
+                    self._macro_log_event(f"Could not remove an input monitor: {exc}")
+            elif hasattr(monitor, "stop"):
+                try:
+                    monitor.stop()
+                except Exception as exc:
+                    self._macro_log_event(f"Could not stop an input listener: {exc}")
+        self.macro_recorder_monitors = []
+
+    def _install_macos_macro_recorder(self):
+        if NSEvent is None:
+            self._macro_log_event("macOS event monitors are unavailable.")
+            return False
+        mask = (
+            NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged
+        )
+        if self._macro_capture_mouse:
+            mask |= (
+                NSEventMaskMouseMoved
+                | NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp
+                | NSEventMaskRightMouseDown | NSEventMaskRightMouseUp
+                | NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp
+                | NSEventMaskScrollWheel
+                | NSEventMaskLeftMouseDragged
+                | NSEventMaskRightMouseDragged
+                | NSEventMaskOtherMouseDragged
+            )
+
+        def handle(event):
+            if not self.macro_recording:
+                return
+            try:
+                self._handle_macos_macro_event(event)
+            except Exception as exc:
+                self.macro_error.emit(f"Input capture error: {exc}")
+
+        global_monitor = None
+        local_monitor = None
+        try:
+            global_monitor = NSEvent.addGlobalMonitorForEventsMatchingMask_handler_(mask, handle)
+            local_monitor = NSEvent.addLocalMonitorForEventsMatchingMask_handler_(
+                mask, lambda event: (handle(event), event)[1]
+            )
+        except Exception as exc:
+            for monitor in (global_monitor, local_monitor):
+                if monitor is not None:
+                    try:
+                        NSEvent.removeMonitor_(monitor)
+                    except Exception:
+                        pass
+            self._macro_log_event(f"Could not start input recording: {exc}")
+            return False
+        if global_monitor is None or local_monitor is None:
+            for monitor in (global_monitor, local_monitor):
+                if monitor is not None:
+                    try:
+                        NSEvent.removeMonitor_(monitor)
+                    except Exception:
+                        pass
+            self._macro_log_event("macOS did not create the input monitors.")
+            return False
+        self.macro_recorder_monitors.extend((global_monitor, local_monitor))
+        return True
+
+    def _handle_macos_macro_event(self, event):
+        event_type = event.type()
+        if event_type == NSEventTypeKeyDown:
+            if event.isARepeat():
+                return
+            key = self._macos_macro_key(event)
+            if not key:
+                return
+            if self._macro_event_is_shortcut(event):
+                self._discard_macro_shortcut_modifiers()
+                self.macro_hotkey_pressed.emit()
+                return
+            self._record_macro_key("down", key)
+            return
+        if event_type == NSEventTypeKeyUp:
+            key = self._macos_macro_key(event)
+            if key:
+                self._record_macro_key("up", key)
+            return
+        if event_type == NSEventTypeFlagsChanged:
+            mapping = MACOS_MODIFIER_KEYCODES.get(int(event.keyCode()))
+            if not mapping:
+                return
+            key, flag_name = mapping
+            flag_mask = {
+                "command": NSEventModifierFlagCommand,
+                "control": NSEventModifierFlagControl,
+                "option": NSEventModifierFlagOption,
+                "shift": NSEventModifierFlagShift,
+            }.get(flag_name, 0)
+            action = "down" if flag_mask and int(event.modifierFlags()) & flag_mask else "up"
+            self._record_macro_key(action, key)
+            return
+        if not self._macro_capture_mouse:
+            return
+        if event_type in (
+            NSEventTypeMouseMoved, NSEventTypeLeftMouseDragged,
+            NSEventTypeRightMouseDragged, NSEventTypeOtherMouseDragged,
+        ):
+            x, y = self._macos_mouse_location(event)
+            self._record_macro_mouse_move(x, y)
+            return
+        if event_type in (
+            NSEventTypeLeftMouseDown, NSEventTypeRightMouseDown, NSEventTypeOtherMouseDown,
+        ):
+            button = self._macos_mouse_button(event, event_type)
+            if button:
+                x, y = self._macos_mouse_location(event)
+                self._record_macro_mouse_button("down", button, x, y)
+            return
+        if event_type in (
+            NSEventTypeLeftMouseUp, NSEventTypeRightMouseUp, NSEventTypeOtherMouseUp,
+        ):
+            button = self._macos_mouse_button(event, event_type)
+            if button:
+                x, y = self._macos_mouse_location(event)
+                self._record_macro_mouse_button("up", button, x, y)
+            return
+        if event_type == NSEventTypeScrollWheel:
+            x, y = self._macos_mouse_location(event)
+            try:
+                dx = float(event.scrollingDeltaX())
+                dy = float(event.scrollingDeltaY())
+            except Exception:
+                dx = dy = 0.0
+            self._record_macro_scroll(dx, dy, x, y)
+
+    def _macro_event_is_shortcut(self, event):
+        if not (self.saved_hotkey or self.macro_play_hotkey):
+            return False
+        key = self._event_key_name(event)
+        if not key:
+            return False
+        spec = self._hotkey_spec([*self._event_modifiers(event), key])
+        return bool(spec and (spec == self.saved_hotkey or spec == self.macro_play_hotkey))
+
+    def _discard_macro_shortcut_modifiers(self):
+        """Drop the modifier downs that belong to the stop shortcut, not the macro."""
+        while self.macro_events:
+            last = self.macro_events[-1]
+            if last.get("kind") != "key_down":
+                break
+            key = last.get("key")
+            if key not in MACRO_MODIFIER_KEYS or key not in self.macro_record_pressed:
+                break
+            self.macro_events.pop()
+            self.macro_record_pressed.discard(key)
+
+    def _macos_macro_key(self, event):
+        key = MACOS_KEYCODE_KEYS.get(int(event.keyCode()))
+        if key:
+            return key
+        fallback = self._event_key_name(event)
+        if fallback and (len(fallback) == 1 or fallback.startswith("f")):
+            return fallback
+        return None
+
+    @staticmethod
+    def _macos_mouse_button(event, event_type):
+        if event_type in (NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp):
+            return "left"
+        if event_type in (NSEventTypeRightMouseDown, NSEventTypeRightMouseUp):
+            return "right"
+        if event_type in (NSEventTypeOtherMouseDown, NSEventTypeOtherMouseUp):
+            return {2: "middle"}.get(int(event.buttonNumber()))
+        return None
+
+    @staticmethod
+    def _macos_mouse_location(event):
+        if Quartz is None:
+            return 0.0, 0.0
+        try:
+            cg_event = event.CGEvent()
+            if cg_event is not None:
+                point = Quartz.CGEventGetLocation(cg_event)
+                return float(point.x), float(point.y)
+        except Exception:
+            pass
+        try:
+            point = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+            return float(point.x), float(point.y)
+        except Exception:
+            return 0.0, 0.0
+
+    def _install_windows_macro_recorder(self):
+        if pynput_keyboard is None:
+            self._macro_log_event("Install the pynput package to record input on Windows.")
+            return False
+        keyboard = pynput_keyboard
+        pressed_modifiers = set()
+
+        def modifier_for(key):
+            name = str(getattr(key, "name", "") or "").lower()
+            if not name:
+                name = str(key).replace("Key.", "").lower()
+            if name.startswith("ctrl"):
+                return "ctrl"
+            if name.startswith("alt"):
+                return "alt"
+            if name.startswith("shift"):
+                return "shift"
+            if name in {"cmd", "cmd_l", "cmd_r", "win", "win_l", "win_r"}:
+                return "meta"
+            return None
+
+        def on_press(key):
+            if not self.macro_recording:
+                return
+            try:
+                modifier = modifier_for(key)
+                if modifier:
+                    if modifier not in pressed_modifiers:
+                        pressed_modifiers.add(modifier)
+                        self._record_macro_key("down", modifier)
+                    return
+                name = self._pynput_macro_key(key)
+                if not name:
+                    return
+                hotkey_name = self._pynput_key_name(key)
+                if hotkey_name and (self.saved_hotkey or self.macro_play_hotkey):
+                    ordered = [
+                        "cmd" if value == "meta" else value
+                        for value in ("ctrl", "alt", "shift", "meta")
+                        if value in pressed_modifiers
+                    ]
+                    spec = self._hotkey_spec([*ordered, hotkey_name])
+                    if spec and spec in {self.saved_hotkey, self.macro_play_hotkey}:
+                        self._discard_macro_shortcut_modifiers()
+                        self.macro_hotkey_pressed.emit()
+                        return
+                self._record_macro_key("down", name)
+            except Exception as exc:
+                self.macro_error.emit(f"Input capture error: {exc}")
+
+        def on_release(key):
+            if not self.macro_recording:
+                return
+            try:
+                modifier = modifier_for(key)
+                if modifier:
+                    pressed_modifiers.discard(modifier)
+                    self._record_macro_key("up", modifier)
+                    return
+                name = self._pynput_macro_key(key)
+                if name:
+                    self._record_macro_key("up", name)
+            except Exception as exc:
+                self.macro_error.emit(f"Input capture error: {exc}")
+
+        try:
+            keyboard_listener = keyboard.Listener(on_press=on_press, on_release=on_release)
+            keyboard_listener.daemon = True
+            keyboard_listener.start()
+            self.macro_recorder_monitors.append(keyboard_listener)
+        except Exception as exc:
+            self._macro_log_event(f"Could not start keyboard recording: {exc}")
+            return False
+
+        if not self._macro_capture_mouse:
+            return True
+        if pynput_mouse is None:
+            self.macro_error.emit(
+                "Mouse capture is unavailable; recording keyboard input only."
+            )
+            return True
+
+        def on_move(x, y):
+            if self.macro_recording:
+                self._record_macro_mouse_move(x, y)
+
+        def on_click(x, y, button, pressed):
+            if not self.macro_recording:
+                return
+            name = str(getattr(button, "name", "") or "").lower()
+            if name not in {"left", "right", "middle"}:
+                return
+            self._record_macro_mouse_button(
+                "down" if pressed else "up", name, float(x), float(y)
+            )
+
+        def on_scroll(x, y, dx, dy):
+            if self.macro_recording:
+                self._record_macro_scroll(float(dx), float(dy), float(x), float(y))
+
+        try:
+            mouse_listener = pynput_mouse.Listener(
+                on_move=on_move, on_click=on_click, on_scroll=on_scroll
+            )
+            mouse_listener.daemon = True
+            mouse_listener.start()
+            self.macro_recorder_monitors.append(mouse_listener)
+        except Exception as exc:
+            self.macro_error.emit(
+                f"Mouse capture could not start; continuing with keyboard only: {exc}"
+            )
+        return True
+
+    @staticmethod
+    def _pynput_macro_key(key):
+        keycode = getattr(key, "vk", None)
+        if keycode is not None:
+            if 48 <= keycode <= 57:
+                return chr(keycode)
+            if 65 <= keycode <= 90:
+                return chr(keycode).lower()
+            if 96 <= keycode <= 105:
+                return f"num{keycode - 96}"
+            if 112 <= keycode <= 135:
+                return f"f{keycode - 111}"
+            special = {
+                8: "backspace", 9: "tab", 13: "enter", 19: "pause", 20: "capslock",
+                27: "esc", 32: "space", 33: "pageup", 34: "pagedown", 35: "end",
+                36: "home", 37: "left", 38: "up", 39: "right", 40: "down",
+                44: "printscreen", 45: "insert", 46: "delete",
+                91: "meta", 92: "meta", 106: "num*", 107: "num+", 109: "num-",
+                110: "num.", 111: "num/", 144: "numlock", 145: "scrolllock",
+                186: ";", 187: "=", 188: ",", 189: "-", 190: ".", 191: "/",
+                192: "`", 219: "[", 220: "\\", 221: "]", 222: "'",
+            }
+            if keycode in special:
+                return special[keycode]
+        name = str(getattr(key, "name", "") or "").lower()
+        aliases = {
+            "alt_gr": None, "caps_lock": "capslock", "page_up": "pageup",
+            "page_down": "pagedown", "print_screen": "printscreen",
+            "scroll_lock": "scrolllock", "cmd": "meta", "cmd_l": "meta",
+            "cmd_r": "meta", "ctrl": "ctrl", "ctrl_l": "ctrl", "ctrl_r": "ctrl",
+            "shift": "shift", "shift_l": "shift", "shift_r": "shift",
+            "alt": "alt", "alt_l": "alt", "alt_r": "alt",
+        }
+        if name in aliases:
+            return aliases[name]
+        character = getattr(key, "char", None)
+        if character and character.isprintable() and not character.isspace():
+            return character.lower()
+        return None
+
+    def _record_macro_key(self, action, key):
+        if not self.macro_recording or not key:
+            return
+        now = time.perf_counter()
+        if now < self._macro_ignore_until:
+            return
+        if action == "down":
+            if key in self.macro_record_pressed:
+                return
+            self.macro_record_pressed.add(key)
+        else:
+            if key not in self.macro_record_pressed:
+                return
+            self.macro_record_pressed.discard(key)
+        self._append_macro_event(now, {"kind": f"key_{action}", "key": key})
+
+    def _record_macro_mouse_move(self, x, y):
+        if not self.macro_recording or not self._macro_capture_mouse:
+            return
+        now = time.perf_counter()
+        if now < self._macro_ignore_until:
+            return
+        last = self.macro_record_last_mouse
+        if last is not None:
+            last_time, last_x, last_y = last
+            if (
+                now - last_time < MACRO_MOUSE_SAMPLE_INTERVAL
+                and abs(float(x) - last_x) + abs(float(y) - last_y) < MACRO_MOUSE_MIN_DISTANCE
+            ):
+                return
+        self.macro_record_last_mouse = (now, float(x), float(y))
+        self._append_macro_event(
+            now, {"kind": "mouse_move", "x": round(float(x), 1), "y": round(float(y), 1)}
+        )
+
+    def _record_macro_mouse_button(self, action, button, x, y):
+        if not self.macro_recording or not self._macro_capture_mouse:
+            return
+        now = time.perf_counter()
+        if now < self._macro_ignore_until:
+            return
+        if action == "down":
+            if button in self.macro_record_buttons:
+                return
+            self.macro_record_buttons.add(button)
+        else:
+            if button not in self.macro_record_buttons:
+                return
+            self.macro_record_buttons.discard(button)
+        self.macro_record_last_mouse = (now, float(x), float(y))
+        self._append_macro_event(now, {
+            "kind": f"mouse_{action}", "button": button,
+            "x": round(float(x), 1), "y": round(float(y), 1),
+        })
+
+    def _record_macro_scroll(self, dx, dy, x, y):
+        if not self.macro_recording or not self._macro_capture_mouse:
+            return
+        now = time.perf_counter()
+        if now < self._macro_ignore_until:
+            return
+        self._append_macro_event(now, {
+            "kind": "scroll", "dx": round(float(dx), 3), "dy": round(float(dy), 3),
+            "x": round(float(x), 1), "y": round(float(y), 1),
+        })
+
+    def _append_macro_event(self, now, payload):
+        if not self.macro_recording:
+            return
+        if len(self.macro_events) >= MACRO_MAX_EVENTS:
+            self._macro_limit_reason = (
+                f"Recording stopped at the {MACRO_MAX_EVENTS:,}-event limit."
+            )
+            return
+        elapsed = max(0.0, now - self.macro_record_started)
+        if elapsed >= MACRO_MAX_DURATION:
+            self._macro_limit_reason = (
+                f"Recording stopped at the {macro_time_label(MACRO_MAX_DURATION)} limit."
+            )
+            return
+        self.macro_events.append({"t": round(elapsed, 3), **payload})
+
+    def play_macro_recording(self, _checked=False):
+        if self.macro_recording or self.macro_playing:
+            return
+        if not self.macro_events:
+            self._macro_log_event("There is no recording to play yet.")
+            return
+        if not self._macro_ensure_permissions(for_playback=True):
+            return
+        if not self._macro_stop_other_tools():
+            return
+        self.macro_playing = True
+        self.macro_duration = max(
+            self.macro_duration, float(self.macro_events[-1].get("t", 0.0))
+        )
+        self._macro_playback_index = 0
+        self._macro_playback_cycle = 1
+        self._macro_countdown_remaining = MACRO_PLAYBACK_COUNTDOWN
+        if self._macro_countdown_timer is None:
+            self._macro_countdown_timer = QTimer(self)
+            self._macro_countdown_timer.setSingleShot(True)
+            self._macro_countdown_timer.timeout.connect(self._macro_countdown_tick)
+        if self._macro_countdown_remaining > 0:
+            self._macro_log_event(
+                f"Playback starts in {self._macro_countdown_remaining} seconds. "
+                "Switch to the game now."
+            )
+            self._macro_countdown_timer.start(1000)
+        else:
+            self._begin_macro_playback()
+        self._update_macro_controls()
+        self._update_macro_status()
+        self._update_status_badge()
+
+    def _macro_countdown_tick(self):
+        if not self.macro_playing:
+            return
+        self._macro_countdown_remaining -= 1
+        if self._macro_countdown_remaining > 0:
+            self._macro_log_event(
+                f"Playback starts in {self._macro_countdown_remaining}…"
+            )
+            self._macro_countdown_timer.start(1000)
+            self._update_macro_status()
+            return
+        self._begin_macro_playback()
+
+    def _begin_macro_playback(self):
+        if not self.macro_playing:
+            return
+        self._macro_countdown_remaining = 0
+        self._macro_playback_started = time.perf_counter()
+        self._macro_playback_index = 0
+        self._macro_playback_cycle = 1
+        self.macro_playback_pressed.clear()
+        self.macro_playback_buttons.clear()
+        self.macro_playback_physical_pressed.clear()
+        self.macro_playback_physical_buttons.clear()
+        self._macro_scroll_remainder = 0.0
+        if self.macro_playback_timer is None:
+            self.macro_playback_timer = QTimer(self)
+            self.macro_playback_timer.setSingleShot(True)
+            self.macro_playback_timer.timeout.connect(self._macro_playback_step)
+        mode = "sending input" if self.automatic else "monitor-only, no input sent"
+        loop = " Looping until stopped." if self.macro_loop_playback else ""
+        self._macro_log_event(
+            f"Playing {len(self.macro_events):,} event(s) at "
+            f"{self.macro_playback_speed:g}× ({mode}).{loop}"
+        )
+        self._macro_playback_step()
+
+    def _macro_playback_step(self):
+        if not self.macro_playing or self._macro_countdown_remaining > 0:
+            return
+        try:
+            speed = max(0.01, float(self.macro_playback_speed or 1.0))
+            events = self.macro_events
+            elapsed = (time.perf_counter() - self._macro_playback_started) * speed
+            while self._macro_playback_index < len(events):
+                event = events[self._macro_playback_index]
+                if float(event.get("t", 0.0)) > elapsed + 0.0005:
+                    break
+                self._apply_macro_event(event)
+                self._macro_playback_index += 1
+            if self._macro_playback_index >= len(events):
+                if self.macro_loop_playback and events:
+                    self._release_macro_playback_inputs()
+                    total = max(
+                        0.05, self.macro_duration, float(events[-1].get("t", 0.0))
+                    )
+                    self._macro_playback_started += total / speed
+                    self._macro_playback_index = 0
+                    self._macro_playback_cycle += 1
+                    if self._macro_playback_cycle <= 3 or self._macro_playback_cycle % 10 == 0:
+                        self._macro_log_event(
+                            f"Loop {self._macro_playback_cycle}: replaying the recording."
+                        )
+                    self.macro_playback_timer.start(0)
+                    return
+                self.stop_macro_playback(completed=True)
+                return
+            next_t = float(events[self._macro_playback_index].get("t", 0.0))
+            target = self._macro_playback_started + (next_t / speed)
+            delay_ms = max(0, int(round((target - time.perf_counter()) * 1000)))
+            self.macro_playback_timer.start(min(delay_ms, 2_147_483_647))
+        except Exception as exc:
+            self._macro_playback_failed(exc)
+
+    def _apply_macro_event(self, event):
+        if not self.macro_playing:
+            return
+        kind = event.get("kind")
+        if kind in {"key_down", "key_up"}:
+            key = self._macro_pyautogui_key(str(event.get("key", "")))
+            if not key:
+                return
+            if kind == "key_down":
+                if key in self.macro_playback_pressed:
+                    return
+                if self.automatic:
+                    pyautogui.keyDown(key, _pause=False)
+                    self.macro_playback_physical_pressed.add(key)
+                self.macro_playback_pressed.add(key)
+            else:
+                if key not in self.macro_playback_pressed:
+                    return
+                self.macro_playback_pressed.discard(key)
+                # Release even if Automatic was toggled off mid-hold: this
+                # key was physically pressed by playback and must come up.
+                if key in self.macro_playback_physical_pressed:
+                    pyautogui.keyUp(key, _pause=False)
+                    self.macro_playback_physical_pressed.discard(key)
+            return
+        if kind == "mouse_move":
+            if not self.automatic:
+                return
+            x, y = float(event.get("x", 0.0)), float(event.get("y", 0.0))
+            held = next(iter(self.macro_playback_physical_buttons), None)
+            if held:
+                pyautogui.dragTo(
+                    x, y, duration=0, button=held, mouseDownUp=False, _pause=False
+                )
+            else:
+                pyautogui.moveTo(x, y, duration=0, _pause=False)
+            return
+        if kind in {"mouse_down", "mouse_up"}:
+            button = str(event.get("button", ""))
+            if button not in {"left", "right", "middle"}:
+                return
+            x, y = float(event.get("x", 0.0)), float(event.get("y", 0.0))
+            if kind == "mouse_down":
+                if button in self.macro_playback_buttons:
+                    return
+                if self.automatic:
+                    pyautogui.moveTo(x, y, duration=0, _pause=False)
+                    pyautogui.mouseDown(x, y, button=button, duration=0, _pause=False)
+                    self.macro_playback_physical_buttons.add(button)
+                self.macro_playback_buttons.add(button)
+            else:
+                if button not in self.macro_playback_buttons:
+                    return
+                self.macro_playback_buttons.discard(button)
+                if button in self.macro_playback_physical_buttons:
+                    pyautogui.moveTo(x, y, duration=0, _pause=False)
+                    pyautogui.mouseUp(x, y, button=button, duration=0, _pause=False)
+                    self.macro_playback_physical_buttons.discard(button)
+            return
+        if kind == "scroll":
+            if not self.automatic:
+                return
+            try:
+                dy = float(event.get("dy", 0.0))
+            except (TypeError, ValueError):
+                dy = 0.0
+            if not math.isfinite(dy):
+                return
+            # Trackpads report fractional deltas; accumulate them so small
+            # scrolls are not rounded away event-by-event.
+            total = self._macro_scroll_remainder + dy
+            sent = max(-10, min(10, int(round(total))))
+            self._macro_scroll_remainder = total - sent
+            if not sent:
+                return
+            x, y = int(round(float(event.get("x", 0.0)))), int(round(float(event.get("y", 0.0))))
+            pyautogui.scroll(sent, x=x, y=y, _pause=False)
+
+    @staticmethod
+    def _macro_pyautogui_key(key):
+        if not key:
+            return None
+        if key == "meta":
+            key = "command" if sys.platform == "darwin" else "win"
+        aliases = {
+            "num.": "decimal", "num*": "multiply", "num+": "add",
+            "num-": "subtract", "num/": "divide", "num=": "=",
+        }
+        key = aliases.get(key, key)
+        if key in pyautogui.KEYBOARD_KEYS:
+            return key
+        return None
+
+    def _release_macro_playback_inputs(self):
+        # Release only inputs playback physically pressed. In monitor-only
+        # playback this set is empty, so the user's own held keys are safe;
+        # after a mid-playback Automatic toggle-off it still frees ours.
+        keys = list(self.macro_playback_physical_pressed)
+        buttons = list(self.macro_playback_physical_buttons)
+        self.macro_playback_pressed.clear()
+        self.macro_playback_buttons.clear()
+        self.macro_playback_physical_pressed.clear()
+        self.macro_playback_physical_buttons.clear()
+        self._macro_scroll_remainder = 0.0
+        if not keys and not buttons:
+            return
+        prior_pause = pyautogui.PAUSE
+        try:
+            pyautogui.PAUSE = 0
+            for key in keys:
+                try:
+                    pyautogui.keyUp(key, _pause=False)
+                except Exception:
+                    pass
+            for button in buttons:
+                try:
+                    pyautogui.mouseUp(button=button, _pause=False)
+                except Exception:
+                    pass
+        finally:
+            pyautogui.PAUSE = prior_pause
+
+    def stop_macro_playback(self, completed=False, reason=None):
+        if not self.macro_playing:
+            return
+        self.macro_playing = False
+        if self._macro_countdown_timer is not None:
+            self._macro_countdown_timer.stop()
+        if self.macro_playback_timer is not None:
+            self.macro_playback_timer.stop()
+        self._macro_countdown_remaining = 0
+        self._release_macro_playback_inputs()
+        if completed:
+            self._macro_log_event(
+                f"Playback finished after {len(self.macro_events):,} event(s)."
+            )
+        elif reason:
+            self._macro_log_event(reason)
+        else:
+            self._macro_log_event("Playback stopped.")
+        self._update_macro_controls()
+        self._update_macro_status()
+        self._update_status_badge()
+
+    def _macro_playback_failed(self, exc):
+        message = f"Playback stopped because input failed: {exc}"
+        self._macro_log_event(message)
+        self.stop_macro_playback(reason=message)
+
+    def _macro_file_payload(self):
+        try:
+            screen = [int(pyautogui.size().width), int(pyautogui.size().height)]
+        except Exception:
+            screen = []
+        return {
+            "format": MACRO_FILE_FORMAT,
+            "version": MACRO_FILE_VERSION,
+            "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "platform": sys.platform,
+            "app_version": APP_VERSION,
+            "screen": screen,
+            "duration": round(float(self.macro_duration), 3),
+            "events": self.macro_events,
+        }
+
+    def _write_macro_file(self, path):
+        try:
+            payload = self._macro_file_payload()
+            Path(path).write_text(
+                json.dumps(payload, indent=1, ensure_ascii=False), encoding="utf-8"
+            )
+        except Exception as exc:
+            return str(exc)
+        self._macro_loaded_path = str(path)
+        self._macro_log_event(
+            f"Saved {len(self.macro_events):,} event(s) to {Path(path).name}."
+        )
+        return None
+
+    def _read_macro_file(self, path):
+        try:
+            payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        except Exception as exc:
+            return None, 0.0, f"Could not read the macro file: {exc}"
+        if not isinstance(payload, dict):
+            return None, 0.0, "The selected file is not an RTA macro recording."
+        if payload.get("format") not in (None, MACRO_FILE_FORMAT):
+            return None, 0.0, "The selected file is not an RTA macro recording."
+        raw_events = payload.get("events")
+        if not isinstance(raw_events, list) or not raw_events:
+            return None, 0.0, "The macro file does not contain any recorded events."
+        if len(raw_events) > MACRO_MAX_EVENTS:
+            return None, 0.0, (
+                f"The macro file has more than {MACRO_MAX_EVENTS:,} events and is too large to load."
+            )
+        cleaned = []
+        try:
+            for raw in raw_events:
+                if not isinstance(raw, dict):
+                    raise ValueError("an event is not an object")
+                kind = str(raw.get("kind", ""))
+                if kind not in MACRO_EVENT_KINDS:
+                    raise ValueError(f"unsupported event kind {kind!r}")
+                t = float(raw.get("t", -1))
+                if not math.isfinite(t) or t < 0 or t > MACRO_MAX_DURATION + 60:
+                    raise ValueError("an event time is outside the supported range")
+                event = {"t": round(t, 3), "kind": kind}
+
+                def finite_number(value):
+                    # JSON can carry NaN/Infinity; those crash round()/timers.
+                    number = float(value)
+                    if not math.isfinite(number):
+                        raise ValueError("an event value is not finite")
+                    return number
+
+                if kind in {"key_down", "key_up"}:
+                    key = str(raw.get("key", ""))
+                    if not key or len(key) > 64:
+                        raise ValueError("an event has an invalid key")
+                    event["key"] = key
+                elif kind in {"mouse_down", "mouse_up"}:
+                    button = str(raw.get("button", ""))
+                    if button not in {"left", "right", "middle"}:
+                        raise ValueError("an event has an invalid mouse button")
+                    event["button"] = button
+                    event["x"] = round(finite_number(raw.get("x", 0.0)), 1)
+                    event["y"] = round(finite_number(raw.get("y", 0.0)), 1)
+                elif kind == "mouse_move":
+                    event["x"] = round(finite_number(raw.get("x", 0.0)), 1)
+                    event["y"] = round(finite_number(raw.get("y", 0.0)), 1)
+                elif kind == "scroll":
+                    event["dx"] = round(finite_number(raw.get("dx", 0.0)), 3)
+                    event["dy"] = round(finite_number(raw.get("dy", 0.0)), 3)
+                    event["x"] = round(finite_number(raw.get("x", 0.0)), 1)
+                    event["y"] = round(finite_number(raw.get("y", 0.0)), 1)
+                cleaned.append(event)
+        except (TypeError, ValueError, OverflowError) as exc:
+            return None, 0.0, f"The macro file is not valid: {exc}"
+        cleaned.sort(key=lambda item: item["t"])
+        try:
+            duration = float(payload.get("duration") or 0.0)
+        except (TypeError, ValueError):
+            duration = 0.0
+        if not math.isfinite(duration):
+            duration = 0.0
+        # Clamp so a bogus header cannot stall loop scheduling for days.
+        duration = min(
+            max(duration, cleaned[-1]["t"], 0.0), MACRO_MAX_DURATION + 60
+        )
+        return cleaned, duration, None
+
+    @staticmethod
+    def _macro_recordings_folder(create=False):
+        """Return the default folder for saved macros, creating it when asked."""
+        documents = QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.DocumentsLocation
+        )
+        base = Path(documents) if documents else Path.home()
+        if not base.is_dir():
+            base = Path.home()
+        folder = base / "Radiant Task Assistant" / "Macros"
+        if create:
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                return folder
+            except OSError:
+                return base
+        return folder if folder.is_dir() else base
+
+    def save_macro_recording(self, _checked=False):
+        if not self.macro_events or self.macro_recording or self.macro_playing:
+            return
+        folder = self._macro_recordings_folder(create=True)
+        default = folder / f"RTA macro {time.strftime('%Y-%m-%d %H%M')}.rta-rec.json"
+        path, _selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "Save macro recording",
+            str(default),
+            "RTA macro (*.rta-rec.json);;JSON (*.json)",
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".json"):
+            path += ".rta-rec.json"
+        error = self._write_macro_file(path)
+        if error:
+            show_app_alert(self, "Save macro recording", error)
+            return
+        self._update_macro_status()
+
+    def load_macro_recording(self, _checked=False):
+        if self.macro_recording or self.macro_playing:
+            return
+        path, _selected_filter = QFileDialog.getOpenFileName(
+            self,
+            "Load macro recording",
+            str(self._macro_recordings_folder()),
+            "RTA macro (*.rta-rec.json *.json);;All files (*)",
+        )
+        if not path:
+            return
+        if self.macro_events:
+            if not self._macro_confirm(
+                "Load macro recording",
+                "Replace the current recording with the selected file?",
+                "Replace",
+            ):
+                return
+        events, duration, error = self._read_macro_file(path)
+        if error:
+            show_app_alert(self, "Load macro recording", error)
+            return
+        self.macro_events = events
+        self.macro_duration = duration
+        self._macro_loaded_path = str(path)
+        self._macro_log_event(
+            f"Loaded {len(events):,} event(s) over {macro_time_label(duration)} "
+            f"from {Path(path).name}."
+        )
+        self._update_macro_controls()
+        self._update_macro_status()
+
+    def _macro_confirm(self, title, message, confirm_text):
+        """Ask for confirmation in an in-window app dialog."""
+        return ask_app_confirmation(self, title, message, confirm_text)
+
+    def clear_macro_recording(self, _checked=False):
+        if self.macro_recording or self.macro_playing or not self.macro_events:
+            return
+        if not self._macro_confirm(
+            "Clear macro recording",
+            "Remove the current macro recording from RTA?",
+            "Remove",
+        ):
+            return
+        self.macro_events = []
+        self.macro_duration = 0.0
+        self._macro_loaded_path = ""
+        self._macro_log_event("Cleared the macro recording.")
+        self._update_macro_controls()
+        self._update_macro_status()
+
     def _add_tab_monitor_options(self, layout):
         """Add the monitor-only switch, revealed with Developer tools."""
         container = QWidget()
@@ -2324,6 +4222,10 @@ class TaskAssistantWindow(QMainWindow):
     def start_autoclicker(self):
         if self.autoclicker_running:
             return
+        if self.macro_recording:
+            self.stop_macro_recording("Stopped for the autoclicker.")
+        if self.macro_playing:
+            self.stop_macro_playback(reason="Playback stopped for the autoclicker.")
         self.autoclicker_running = True
         self.autoclick_count = 0
         self._update_status_badge()
@@ -2409,12 +4311,12 @@ class TaskAssistantWindow(QMainWindow):
         options = QWidget()
         options.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         options_layout = QVBoxLayout(options)
-        options_layout.setContentsMargins(54, 0, 0, 0)
+        options_layout.setContentsMargins(0, 0, 0, 0)
         options_layout.setSpacing(6)
 
         def add_sound_row(title, path, choose_callback, preview_callback, reset_callback, label_list, preview_list):
             row = QHBoxLayout()
-            row.setContentsMargins(0, 0, 0, 0)
+            row.setContentsMargins(54, 0, 0, 0)
             row.setSpacing(8)
             display_name = "Default" if path == self.default_shortcut_sound_path else Path(path).name if path else "None"
             sound_label = QLabel(f"{title} · {display_name}", objectName="strongText")
@@ -2428,13 +4330,13 @@ class TaskAssistantWindow(QMainWindow):
             choose_button.setFixedSize(112, 36)
             choose_button.clicked.connect(choose_callback)
             row.addWidget(choose_button)
-            preview_button = QPushButton("Preview", objectName="secondaryButton")
-            preview_button.setFixedSize(88, 36)
+            preview_button = QPushButton("Preview", objectName="soundCompactButton")
+            preview_button.setFixedSize(76, 30)
             preview_button.setEnabled(bool(path and Path(path).is_file()))
             preview_button.clicked.connect(preview_callback)
             row.addWidget(preview_button)
             preview_list.append(preview_button)
-            reset_button = QPushButton("Reset", objectName="secondaryButton")
+            reset_button = QPushButton("Reset", objectName="soundCompactButton")
             reset_button.setFixedSize(76, 30)
             reset_button.clicked.connect(reset_callback)
             row.addWidget(reset_button)
@@ -2450,11 +4352,17 @@ class TaskAssistantWindow(QMainWindow):
             lambda: self._play_stop_sound(force=True), self._reset_stop_sound,
             self.stop_sound_path_labels, self.stop_sound_preview_buttons,
         )
-        volume_row = QHBoxLayout()
-        volume_row.setSpacing(16)
+        # Keep playback volume in its own inset strip so it reads as a separate
+        # control from the two sound files above it.
+        options_layout.addSpacing(6)
+        volume_well = QFrame(objectName="soundVolumeWell")
+        volume_well.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        volume_well_layout = QHBoxLayout(volume_well)
+        volume_well_layout.setContentsMargins(54, 4, 14, 4)
+        volume_well_layout.setSpacing(14)
         volume_title = QLabel("SFX volume", objectName="mutedText")
         volume_title.setFixedWidth(76)
-        volume_row.addWidget(volume_title)
+        volume_well_layout.addWidget(volume_title)
         self.sound_volume_value = QLabel(self._sound_volume_label(self.shortcut_sound_volume), objectName="mutedText")
         self.sound_volume_value.setFixedWidth(76)
         self.sound_volume_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -2464,7 +4372,6 @@ class TaskAssistantWindow(QMainWindow):
         self.sound_volume_slider.setPageStep(1)
         self.sound_volume_slider.setTracking(True)
         self.sound_volume_slider.setMinimumWidth(72)
-        self.sound_volume_slider.setMaximumWidth(520)
         self.sound_volume_slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.sound_volume_slider.setObjectName("soundVolumeSlider")
         self.sound_volume_slider.setAccessibleName("SFX volume")
@@ -2472,14 +4379,9 @@ class TaskAssistantWindow(QMainWindow):
         self.sound_volume_slider.valueChanged.connect(self._sound_volume_changed)
         self.sound_volume_sliders.append(self.sound_volume_slider)
         self.sound_volume_labels.append(self.sound_volume_value)
-        volume_well = QFrame(objectName="soundVolumeWell")
-        volume_well.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        volume_well_layout = QHBoxLayout(volume_well)
-        volume_well_layout.setContentsMargins(10, 2, 10, 2)
-        volume_well_layout.addWidget(self.sound_volume_slider)
-        volume_row.addWidget(volume_well, 1)
-        volume_row.addWidget(self.sound_volume_value)
-        options_layout.addLayout(volume_row)
+        volume_well_layout.addWidget(self.sound_volume_slider, 1)
+        volume_well_layout.addWidget(self.sound_volume_value)
+        options_layout.addWidget(volume_well)
 
         clip = self._height_clip(options, self.shortcut_sound_enabled)
         section.layout().addWidget(clip)
@@ -2488,27 +4390,76 @@ class TaskAssistantWindow(QMainWindow):
         enabled.toggled.connect(self._set_sound_options_visibility)
 
     def _set_sound_options_visibility(self, visible):
-        # Reveal the controls by height so they stay inside the SFX card and
-        # the header remains fixed as the options open and close.
+        # Open and close the whole SFX card, keeping its contents at natural
+        # height so text never compresses or shifts during the transition.
         for container in self.sound_option_containers:
             section = self.sound_option_sections[container]
-            if visible:
-                section.show()
-            self._animate_card_content_visibility(
-                section, container, bool(visible),
-                self._sound_option_animations,
-                lambda: self.shortcut_sound_enabled,
-            )
-            if not visible:
-                animation = self._sound_option_animations.get(section)
-                if animation is None:
-                    section.hide()
-                else:
-                    animation.finished.connect(
-                        lambda section=section: section.hide()
-                        if not self.shortcut_sound_enabled else None
-                    )
+            self._animate_sound_section(section, container, bool(visible))
         QTimer.singleShot(0, self._refresh_active_page_layouts)
+
+    def _animate_sound_section(self, section, content, visible):
+        previous = self._sound_option_animations.pop(section, None)
+        if previous is not None:
+            previous.stop()
+        if not visible and not section.isVisible():
+            return
+        margins = section.layout().contentsMargins()
+        content_layout = content.layout()
+        inner = (
+            content_layout.itemAt(0).widget()
+            if content_layout is not None and content_layout.count()
+            else None
+        )
+        if inner is not None:
+            content_layout.activate()
+            natural_height = max(1, inner.sizeHint().height())
+        else:
+            natural_height = max(1, content.sizeHint().height())
+        target = natural_height + margins.top() + margins.bottom()
+        if not section.isVisible():
+            content.setMinimumHeight(0)
+            content.setMaximumHeight(16777215)
+            content.show()
+            section.setMinimumHeight(0)
+            section.setMaximumHeight(1)
+            section.show()
+            start_height = 1
+        else:
+            start_height = max(1, section.height())
+        if visible:
+            content.setMinimumHeight(natural_height)
+            content.setMaximumHeight(16777215)
+        else:
+            content.setMinimumHeight(max(1, content.height()))
+
+        self._refresh_widget_layouts(section)
+        animation = QPropertyAnimation(section, b"maximumHeight", self)
+        animation.setDuration(320)
+        animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        animation.setStartValue(start_height)
+        animation.setEndValue(max(1, target) if visible else 0)
+
+        def finish():
+            if self._sound_option_animations.get(section) is not animation:
+                return
+            self._sound_option_animations.pop(section, None)
+            if visible and self.shortcut_sound_enabled:
+                content.setMinimumHeight(0)
+                content.setMaximumHeight(16777215)
+                section.setMinimumHeight(0)
+                section.setMaximumHeight(16777215)
+                section.show()
+            else:
+                section.hide()
+                section.setMinimumHeight(0)
+                section.setMaximumHeight(16777215)
+                content.setMinimumHeight(0)
+                content.setMaximumHeight(16777215)
+            self._refresh_widget_layouts(section)
+
+        animation.finished.connect(finish)
+        self._sound_option_animations[section] = animation
+        animation.start()
 
     def _animate_card_content_visibility(
         self, card, content, visible, animations, state_getter
@@ -2824,7 +4775,7 @@ class TaskAssistantWindow(QMainWindow):
         """Add shared developer settings to a secondary feature tab."""
         card = self._card(layout)
         self.developer_control_cards.append(card)
-        if self.active_tab_name in ("Autoclicker", "Key Recorder"):
+        if self.active_tab_name in ("Autoclicker", "Macro Recorder"):
             self.secondary_developer_cards[self.active_tab_name] = card
         card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         developer_row = QHBoxLayout()
@@ -2864,6 +4815,31 @@ class TaskAssistantWindow(QMainWindow):
         shortcut_row.addLayout(controls)
         self.shortcut_rows.append((shortcut_row, controls, toggle.width() + 8))
         card.layout().addWidget(shortcut_container)
+
+        macro_play_container = QWidget()
+        macro_play_row = QHBoxLayout(macro_play_container)
+        macro_play_row.setContentsMargins(0, 0, 0, 0)
+        macro_play_row.setSpacing(8)
+        macro_play_text = QVBoxLayout()
+        macro_play_text.addWidget(QLabel("Macro play shortcut", objectName="strongText"))
+        macro_play_text.addWidget(QLabel("Toggles macro playback start and stop.", objectName="mutedText"))
+        macro_play_row.addLayout(macro_play_text, 1)
+        macro_play_controls = QHBoxLayout()
+        macro_play_controls.setSpacing(8)
+        macro_play_value = QLabel("No shortcut saved", objectName="hotkeyValue")
+        macro_play_value.setMinimumWidth(100)
+        macro_play_value.setMaximumWidth(190)
+        macro_play_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.macro_play_hotkey_values.append(macro_play_value)
+        macro_play_controls.addWidget(macro_play_value)
+        macro_play_record = QPushButton("Record", objectName="secondaryButton")
+        macro_play_record.setFixedWidth(100)
+        macro_play_record.clicked.connect(self.begin_macro_play_hotkey_recording)
+        self.macro_play_record_buttons.append(macro_play_record)
+        macro_play_controls.addWidget(macro_play_record)
+        macro_play_row.addLayout(macro_play_controls)
+        self.shortcut_rows.append((macro_play_row, macro_play_controls, toggle.width() + 8))
+        card.layout().addWidget(macro_play_container)
         self._add_shortcut_sound_controls(card.layout())
         if include_monitor_options:
             self._add_tab_monitor_options(card.layout())
@@ -2871,40 +4847,93 @@ class TaskAssistantWindow(QMainWindow):
         if not self._hotkeys_supported():
             record.setEnabled(False)
             value.setText("Keyboard shortcut support unavailable")
+            macro_play_record.setEnabled(False)
+            macro_play_value.setText("Keyboard shortcut support unavailable")
 
     def _switch_page(self, page):
-        """Collapse old tab content upward, then expand the next page into place."""
+        """Collapse the current page upward, then expand the new page down."""
+        phase = getattr(self, "_page_phase", None)
         if self.pages.currentWidget() is page:
+            if phase == "collapse":
+                # Clicking the tab that is currently collapsing cancels the
+                # switch and rolls the same page back down.
+                animation = getattr(self, "_page_animation", None)
+                if animation is not None:
+                    animation.stop()
+                self._page_target = page
+                self._start_page_expand(page, start_height=max(1, page.height()))
             return
-        old_page = self.pages.currentWidget()
-        old_animation = getattr(self, "_page_animation", None)
-        if old_animation:
-            old_animation.stop()
-        old_page.setMaximumHeight(16777215)
-        collapse = QPropertyAnimation(old_page, b"maximumHeight", self)
-        collapse.setDuration(150)
-        collapse.setStartValue(max(1, old_page.height()))
-        collapse.setEndValue(0)
-        collapse.setEasingCurve(QEasingCurve.Type.InCubic)
+        self._page_target = page
+        if phase == "collapse":
+            # Let the running collapse finish, then expand the newest tab.
+            return
+        if phase == "expand":
+            animation = getattr(self, "_page_animation", None)
+            if animation is not None:
+                animation.stop()
+            self._page_phase = None
+        self._start_page_collapse()
 
-        def expand_new_page():
-            old_page.setMaximumHeight(16777215)
-            self.pages.setCurrentWidget(page)
-            target_height = max(1, self.pages.height())
-            page.setMaximumHeight(0)
-            expand = QPropertyAnimation(page, b"maximumHeight", self)
-            expand.setDuration(210)
-            expand.setStartValue(0)
-            expand.setEndValue(target_height)
-            expand.setEasingCurve(QEasingCurve.Type.OutCubic)
-            expand.finished.connect(lambda: page.setMaximumHeight(16777215))
-            expand.finished.connect(lambda: setattr(self, "_page_animation", None))
-            self._page_animation = expand
-            expand.start()
+    def _start_page_collapse(self):
+        current = self.pages.currentWidget()
+        if current is None:
+            return
+        current.setMinimumHeight(0)
+        start_height = max(1, current.height())
+        animation = QPropertyAnimation(current, b"maximumHeight", self)
+        animation.setDuration(170)
+        animation.setStartValue(start_height)
+        animation.setEndValue(0)
+        animation.setEasingCurve(QEasingCurve.Type.InCubic)
+        animation.finished.connect(self._finish_page_collapse)
+        self._page_animation = animation
+        self._page_phase = "collapse"
+        animation.start()
 
-        collapse.finished.connect(expand_new_page)
-        self._page_animation = collapse
-        collapse.start()
+    def _finish_page_collapse(self):
+        if getattr(self, "_page_phase", None) != "collapse":
+            return
+        previous = self.pages.currentWidget()
+        target = getattr(self, "_page_target", None)
+        if target is None or self.pages.indexOf(target) < 0:
+            if previous is not None:
+                previous.setMaximumHeight(16777215)
+            self._page_animation = None
+            self._page_phase = None
+            return
+        target.setMinimumHeight(0)
+        target.setMaximumHeight(0)
+        self.pages.setCurrentWidget(target)
+        if previous is not None:
+            previous.setMaximumHeight(16777215)
+        self._refresh_widget_layouts(target)
+        self._start_page_expand(target, start_height=0)
+
+    def _start_page_expand(self, page, start_height=0):
+        page.setMinimumHeight(0)
+        page.setMaximumHeight(max(0, start_height))
+        page.show()
+        target_height = max(1, self.pages.height())
+        animation = QPropertyAnimation(page, b"maximumHeight", self)
+        animation.setDuration(240)
+        animation.setStartValue(max(0, start_height))
+        animation.setEndValue(target_height)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.finished.connect(self._finish_page_expand)
+        self._page_animation = animation
+        self._page_phase = "expand"
+        animation.start()
+
+    def _finish_page_expand(self):
+        if getattr(self, "_page_phase", None) != "expand":
+            return
+        page = self.pages.currentWidget()
+        if page is not None:
+            page.setMinimumHeight(0)
+            page.setMaximumHeight(16777215)
+            self._refresh_widget_layouts(page)
+        self._page_animation = None
+        self._page_phase = None
 
     def _fade_header_subtitle(self, text):
         subtitle = self.main_header_subtitle
@@ -2993,7 +5022,9 @@ class TaskAssistantWindow(QMainWindow):
             QPushButton#soundChooseButton { background: rgba(67, 48, 82, 220); min-width: 0; padding: 9px 8px; }
             QPushButton#soundChooseButton:hover { background: #8B5CF6; }
             QPushButton#soundChooseButton:pressed { background: #7445CA; }
-            QFrame#soundVolumeWell { background: rgba(15, 10, 22, 145); border: 0; border-radius: 12px; }
+            QPushButton#soundCompactButton { background: rgba(67, 48, 82, 220); padding: 5px 8px; }
+            QPushButton#soundCompactButton:hover { background: rgba(88, 63, 107, 235); }
+            QFrame#soundVolumeWell { background: rgba(15, 10, 22, 145); border: 1px solid rgba(173, 139, 205, 60); border-radius: 12px; }
             QSlider#soundVolumeSlider { background: transparent; min-height: 22px; }
             QSlider#soundVolumeSlider::groove:horizontal { height: 6px; background: #21172C; border: 1px solid rgba(173, 139, 205, 90); border-radius: 3px; }
             QSlider#soundVolumeSlider::sub-page:horizontal { background: #6841A8; border-radius: 3px; }
@@ -3001,7 +5032,7 @@ class TaskAssistantWindow(QMainWindow):
             QSlider#soundVolumeSlider::handle:horizontal { width: 14px; margin: -5px 0; border-radius: 7px; background: #F5ECFF; border: 1px solid #C4B5FD; }
             QSlider#soundVolumeSlider::handle:horizontal:hover { background: #FFFFFF; border: 2px solid #C4B5FD; }
             QPushButton#secondaryButton { background: rgba(67, 48, 82, 220); }
-            QPushButton#tabButton { background: rgba(67, 48, 82, 100); border: 1px solid rgba(173, 139, 205, 95); color: #D9CDE7; min-width: 108px; }
+            QPushButton#tabButton { background: rgba(67, 48, 82, 100); border: 1px solid rgba(173, 139, 205, 95); color: #D9CDE7; min-width: 120px; }
             QPushButton#tabButton:hover { background: rgba(111, 81, 137, 140); }
             QPushButton#activeTab { background: rgba(139, 92, 246, 40); border: 1px solid #B99BFF; color: #E8DCFF; min-width: 120px; }
             QPushButton#activeTab:hover { background: rgba(139, 92, 246, 75); }
@@ -3158,6 +5189,17 @@ class TaskAssistantWindow(QMainWindow):
             else:
                 self.autoclicker_guide_scroll.setMinimumHeight(0)
                 self.autoclicker_guide_scroll.setMaximumHeight(target)
+        if getattr(self, "_page_phase", None) == "expand":
+            animation = getattr(self, "_page_animation", None)
+            if animation is not None:
+                animation.setEndValue(max(1, self.pages.height()))
+        for dialog in self.findChildren(InWindowDialog):
+            if dialog.isVisible():
+                dialog._prepare_geometry()
+                if dialog._backdrop is not None:
+                    dialog._backdrop.setGeometry(self.rect())
+                    dialog._backdrop.raise_()
+                dialog.raise_()
 
     def _afk_mode_changed(self, checked):
         self.afk_mode = bool(checked)
@@ -3317,6 +5359,10 @@ class TaskAssistantWindow(QMainWindow):
             value.setText(self._hotkey_label(self.saved_hotkey))
         for button in self.record_hotkey_buttons:
             button.setText("Record")
+        for value in self.macro_play_hotkey_values:
+            value.setText(self._hotkey_label(self.macro_play_hotkey))
+        for button in self.macro_play_record_buttons:
+            button.setText("Record")
 
     def _remove_hotkey_monitors(self):
         for monitor in self.hotkey_monitors:
@@ -3412,6 +5458,8 @@ class TaskAssistantWindow(QMainWindow):
                     self.hotkey_recorded.emit(spec)
                 elif spec and spec == self.saved_hotkey:
                     self.activation_hotkey_pressed.emit()
+                elif spec and spec == self.macro_play_hotkey:
+                    self.macro_play_hotkey_pressed.emit()
             except Exception as exc:
                 self.hotkey_capture_failed.emit(str(exc))
 
@@ -3432,10 +5480,12 @@ class TaskAssistantWindow(QMainWindow):
     def _install_hotkey_monitors(self, recording=False):
         self._remove_hotkey_monitors()
         if sys.platform == "win32":
-            if recording or self.saved_hotkey:
+            if recording or self.saved_hotkey or self.macro_play_hotkey:
                 self._install_windows_hotkey_listener(recording)
             return
-        if NSEvent is None or (not recording and not self.saved_hotkey):
+        if NSEvent is None or (
+            not recording and not (self.saved_hotkey or self.macro_play_hotkey)
+        ):
             return
 
         def handle(event):
@@ -3456,6 +5506,8 @@ class TaskAssistantWindow(QMainWindow):
                     spec = self._hotkey_spec([*self._event_modifiers(event), key])
                     if spec and spec == self.saved_hotkey:
                         self.activation_hotkey_pressed.emit()
+                    elif spec and spec == self.macro_play_hotkey:
+                        self.macro_play_hotkey_pressed.emit()
             except Exception as exc:
                 self.hotkey_capture_failed.emit(str(exc))
 
@@ -3479,7 +5531,12 @@ class TaskAssistantWindow(QMainWindow):
 
     def _ensure_hotkey_input_monitoring(self, show_dialog=False):
         """Check Input Monitoring so the global shortcut does not fail silently."""
-        if sys.platform != "darwin" or not self.saved_hotkey or self.hotkey_recording:
+        if (
+            sys.platform != "darwin"
+            or not (self.saved_hotkey or self.macro_play_hotkey)
+            or self.hotkey_recording
+            or self.macro_play_hotkey_recording
+        ):
             return True
         if macos_input_monitoring_state() == "granted":
             return True
@@ -3511,6 +5568,8 @@ class TaskAssistantWindow(QMainWindow):
         if self.hotkey_recording:
             self._cancel_hotkey_recording()
             return
+        if self.macro_play_hotkey_recording:
+            self._cancel_macro_play_hotkey_recording()
         self.hotkey_recording = True
         for value in self.hotkey_values:
             value.setText("Press modifier + key (Esc cancels)")
@@ -3524,10 +5583,21 @@ class TaskAssistantWindow(QMainWindow):
         self._install_hotkey_monitors(recording=True)
 
     def _save_recorded_hotkey(self, value):
-        if not self.hotkey_recording:
+        if not (self.hotkey_recording or self.macro_play_hotkey_recording):
+            return
+        if self.macro_play_hotkey_recording:
+            self._save_recorded_macro_play_hotkey(value)
             return
         self.hotkey_recording = False
         self._remove_hotkey_monitors()
+        if value and value == self.macro_play_hotkey:
+            self._refresh_hotkey_display()
+            self.events.put(
+                f"Activation shortcut was not saved: {self._hotkey_label(value)} "
+                "is already the Macro play shortcut."
+            )
+            self._start_hotkey_listener()
+            return
         self.saved_hotkey = value
         self.settings.setValue("activation_hotkey", value)
         self._refresh_hotkey_display()
@@ -3536,17 +5606,76 @@ class TaskAssistantWindow(QMainWindow):
         self._ensure_hotkey_input_monitoring(show_dialog=True)
 
     def _cancel_hotkey_recording(self):
+        if self.macro_play_hotkey_recording:
+            self._cancel_macro_play_hotkey_recording()
+            return
         self.hotkey_recording = False
         self._remove_hotkey_monitors()
         self._refresh_hotkey_display()
         self.events.put("Shortcut recording cancelled.")
         self._start_hotkey_listener()
 
+    def begin_macro_play_hotkey_recording(self):
+        if not self._hotkeys_supported():
+            return
+        if self.macro_play_hotkey_recording:
+            self._cancel_macro_play_hotkey_recording()
+            return
+        if self.hotkey_recording:
+            self._cancel_hotkey_recording()
+        self.macro_play_hotkey_recording = True
+        for value in self.macro_play_hotkey_values:
+            value.setText("Press modifier + key (Esc cancels)")
+            modifier_help = (
+                "Ctrl, Alt, Shift, or Windows" if sys.platform == "win32"
+                else "Ctrl, Option, Shift, or Command"
+            )
+            value.setToolTip(f"Use {modifier_help} with a letter, number, symbol, or function key.")
+        for button in self.macro_play_record_buttons:
+            button.setText("Cancel")
+        self._install_hotkey_monitors(recording=True)
+
+    def _save_recorded_macro_play_hotkey(self, value):
+        if not self.macro_play_hotkey_recording:
+            return
+        self.macro_play_hotkey_recording = False
+        self._remove_hotkey_monitors()
+        if value and value == self.saved_hotkey:
+            self._refresh_macro_play_hotkey_display()
+            self.events.put(
+                f"Macro play shortcut was not saved: {self._hotkey_label(value)} "
+                "is already the activation shortcut."
+            )
+            self._start_hotkey_listener()
+            return
+        self.macro_play_hotkey = value
+        self.settings.setValue("macro_play_hotkey", value)
+        self._refresh_macro_play_hotkey_display()
+        self.events.put(f"Macro play shortcut saved: {self._hotkey_label(value)}.")
+        self._start_hotkey_listener()
+        self._ensure_hotkey_input_monitoring(show_dialog=True)
+
+    def _cancel_macro_play_hotkey_recording(self):
+        self.macro_play_hotkey_recording = False
+        self._remove_hotkey_monitors()
+        self._refresh_macro_play_hotkey_display()
+        self.events.put("Macro play shortcut recording cancelled.")
+        self._start_hotkey_listener()
+
+    def _refresh_macro_play_hotkey_display(self):
+        for value in self.macro_play_hotkey_values:
+            value.setText(self._hotkey_label(self.macro_play_hotkey))
+        for button in self.macro_play_record_buttons:
+            button.setText("Record")
+
     def _hotkey_recording_failed(self, error):
         was_recording = self.hotkey_recording
+        was_macro_recording = self.macro_play_hotkey_recording
         self.hotkey_recording = False
+        self.macro_play_hotkey_recording = False
         self._remove_hotkey_monitors()
         self._refresh_hotkey_display()
+        self._refresh_macro_play_hotkey_display()
         failure_hint = "Check keyboard permissions" if sys.platform == "win32" else "Check Input Monitoring"
         for value in self.hotkey_values:
             value.setText(failure_hint)
@@ -3555,7 +5684,7 @@ class TaskAssistantWindow(QMainWindow):
             self.events.put(f"Windows shortcut recording/monitor failed: {error}. Check that pynput is installed and the app is running in your desktop session.")
         else:
             self.events.put(f"Shortcut recording/monitor failed: {error}. Check macOS Input Monitoring permission.")
-        if was_recording:
+        if was_recording or was_macro_recording:
             self._start_hotkey_listener()
 
 
@@ -3568,8 +5697,20 @@ class TaskAssistantWindow(QMainWindow):
                 self.start_autoclicker()
                 self._shortcut_feedback("Autoclicker started.")
             return
+        if self.active_tab_name == "Macro Recorder":
+            if self.macro_recording:
+                self.stop_macro_recording(via_hotkey=True)
+            elif self.macro_playing:
+                self.stop_macro_playback()
+                self._shortcut_feedback(
+                    "Macro playback stopped from the activation shortcut."
+                )
+            elif self.start_macro_recording(from_hotkey=True):
+                self._shortcut_feedback(
+                    "Macro recording started from the activation shortcut."
+                )
+            return
         if self.active_tab_name != "Desk Assistant":
-            # Key Recorder is still a placeholder; never start another tab's action.
             return
         thread = self.assistant.thread
         if thread and thread.is_alive():
@@ -3600,9 +5741,21 @@ class TaskAssistantWindow(QMainWindow):
             "Scanning stopped from the activation shortcut.",
             "Autoclicker started.",
             "Autoclicker stopped.",
+            "Macro recording started from the activation shortcut.",
+            "Macro recording stopped from the activation shortcut.",
+            "Macro playback stopped from the activation shortcut.",
+            "Macro playback started from the Macro play shortcut.",
+            "Macro playback stopped from the Macro play shortcut.",
         }
         if message in sound_messages:
-            if message in {"Scanning stopped from the activation shortcut.", "Autoclicker stopped."}:
+            stop_messages = {
+                "Scanning stopped from the activation shortcut.",
+                "Autoclicker stopped.",
+                "Macro recording stopped from the activation shortcut.",
+                "Macro playback stopped from the activation shortcut.",
+                "Macro playback stopped from the Macro play shortcut.",
+            }
+            if message in stop_messages:
                 self._play_stop_sound()
             else:
                 self._play_shortcut_sound()
@@ -3614,11 +5767,14 @@ class TaskAssistantWindow(QMainWindow):
         self.stop_button.setEnabled(text == "Running")
 
     def _update_status_badge(self):
-        text = (
-            "Running"
-            if getattr(self, "autoclicker_running", False)
-            else self._scanner_status
-        )
+        if getattr(self, "macro_recording", False):
+            text = "Recording"
+        elif getattr(self, "macro_playing", False):
+            text = "Starting" if self._macro_countdown_remaining > 0 else "Playing"
+        elif getattr(self, "autoclicker_running", False):
+            text = "Running"
+        else:
+            text = self._scanner_status
         for badge in getattr(self, "status_badges", []):
             badge.setText(f"●  {text}")
 
@@ -3635,21 +5791,20 @@ class TaskAssistantWindow(QMainWindow):
                 if message.startswith("Tesseract was not found") and not self.tesseract_install_prompted:
                     self.tesseract_install_prompted = True
                     install_command = "brew install tesseract" if sys.platform == "darwin" else "winget install --id UB-Mannheim.TesseractOCR --exact"
-                    answer = QMessageBox.question(
+                    answer = ask_app_confirmation(
                         self,
                         "Tesseract OCR is needed",
                         "RTA needs Tesseract for its focused screen checks.\n\n"
                         f"Install it now? This opens a visible {('Terminal' if sys.platform == 'darwin' else 'command')} window to run:\n{install_command}\n\n"
                         "You can review or cancel the install there. Reopen RTA after it finishes.",
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                        QMessageBox.StandardButton.No,
+                        "Install",
                     )
-                    if answer == QMessageBox.StandardButton.Yes:
+                    if answer:
                         self.assistant.stop()
                         opened, detail = open_tesseract_installer()
                         self.events.put(detail)
                         if not opened:
-                            QMessageBox.information(self, "Install Tesseract", detail)
+                            show_app_alert(self, "Install Tesseract", detail)
                 alive = bool(self.assistant.thread and self.assistant.thread.is_alive())
                 if message == "Stopped.":
                     self._set_status("Stopped")
@@ -3659,8 +5814,13 @@ class TaskAssistantWindow(QMainWindow):
                     self._set_status("Running" if alive else "Stopped")
         except queue.Empty:
             pass
+        self._update_macro_status()
 
     def start(self):
+        if self.macro_recording:
+            self.stop_macro_recording("Stopped for task scanning.")
+        if self.macro_playing:
+            self.stop_macro_playback(reason="Playback stopped for task scanning.")
         self.assistant.start()
         self._set_status("Running")
         if not self.automatic:
@@ -3671,6 +5831,8 @@ class TaskAssistantWindow(QMainWindow):
         self._set_status("Stopping" if self.assistant.thread and self.assistant.thread.is_alive() else "Stopped")
 
     def restart(self):
+        self.stop_macro_recording()
+        self.stop_macro_playback()
         self.stop_autoclicker()
         self.assistant.stop()
         self._remove_hotkey_monitors()
@@ -3691,6 +5853,8 @@ class TaskAssistantWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._stop_sound_playback()
+        self.stop_macro_recording()
+        self.stop_macro_playback()
         self.stop_autoclicker()
         self.assistant.stop()
         self._remove_hotkey_monitors()
@@ -3736,14 +5900,10 @@ def main():
         if update_info and update_info.get("error"):
             window.events.put(update_info["error"])
             if update_info.get("manual_update"):
-                box = QMessageBox(window)
-                box.setWindowTitle("Manual update needed")
-                box.setIcon(QMessageBox.Icon.Warning)
-                box.setText(update_info["error"])
-                releases = box.addButton("Open Releases", QMessageBox.ButtonRole.ActionRole)
-                box.addButton(QMessageBox.StandardButton.Close)
-                box.exec()
-                if box.clickedButton() is releases:
+                if ask_app_confirmation(
+                    window, "Manual update needed", update_info["error"],
+                    "Open Releases", "Close",
+                ):
                     QDesktopServices.openUrl(QUrl(f"{GITHUB_REPOSITORY_URL}/releases"))
         elif update_info:
             QTimer.singleShot(250, lambda: window.show_update_notice(update_info))
@@ -3757,12 +5917,20 @@ def main():
             capture_screen()
         except Exception as exc:
             splash.close()
+            splash._timer.stop()
+            # Show the main window first so the failure notice can use the
+            # same in-window app dialog as every other popup, instead of a
+            # separate system-style window before the UI exists.
+            window = TaskAssistantWindow()
+            startup_state["window"] = window
+            window.resize(1100, 900)
+            window.show()
             if (sys.platform == "darwin" and getattr(sys, "frozen", False)
                     and macos_screen_recording_granted() is False):
-                show_macos_screen_capture_failure(exc)
+                show_macos_screen_capture_failure(exc, parent=window)
             else:
-                QMessageBox.critical(
-                    None, "Screen capture unavailable",
+                show_app_alert(
+                    window, "Screen capture unavailable",
                     (("Check that Windows is not showing a secure desktop and that screen capture is available.\n\n"
                       if sys.platform == "win32" else
                       macos_screen_permission_help() + "\n\n") + str(exc)),
@@ -3786,41 +5954,13 @@ def main():
             if not getattr(sys, "frozen", False):
                 return
             if update_preference_missing:
-                dialog = QDialog(window)
-                dialog.setWindowTitle("Automatic updates")
-                dialog.setObjectName("updatePrompt")
-                dialog.setFixedWidth(390)
-                dialog.setStyleSheet("""
-                    QDialog#updatePrompt { background: #21172F; }
-                    QLabel { color: #F3ECFA; background: transparent; }
-                    QLabel#promptTitle { color: #F4ECFC; font-size: 16px; font-weight: 700; }
-                    QLabel#promptDetail { color: #B6A6C9; font-size: 11px; }
-                    QPushButton { color: #F2EAF8; border: 0; border-radius: 12px; padding: 8px 14px; font-weight: 700; background: rgba(67, 48, 82, 220); }
-                    QPushButton#enableUpdates { background: #8B5CF6; }
-                    QPushButton#enableUpdates:hover { background: #9B70FF; }
-                """)
-                prompt_layout = QVBoxLayout(dialog)
-                prompt_layout.setContentsMargins(22, 18, 22, 18)
-                prompt_layout.setSpacing(8)
-                prompt_title = QLabel("Enable automatic updates?")
-                prompt_title.setObjectName("promptTitle")
-                prompt_layout.addWidget(prompt_title)
-                prompt_detail = QLabel("RTA checks on startup. Change this anytime in Updates.")
-                prompt_detail.setObjectName("promptDetail")
-                prompt_detail.setWordWrap(True)
-                prompt_layout.addWidget(prompt_detail)
-                button_row = QHBoxLayout()
-                button_row.addStretch(1)
-                no_button = QPushButton("Not now")
-                no_button.clicked.connect(dialog.reject)
-                yes_button = QPushButton("Enable")
-                yes_button.setObjectName("enableUpdates")
-                yes_button.clicked.connect(dialog.accept)
-                button_row.addWidget(no_button)
-                button_row.addWidget(yes_button)
-                prompt_layout.addSpacing(4)
-                prompt_layout.addLayout(button_row)
-                enabled = dialog.exec() == QDialog.DialogCode.Accepted
+                enabled = ask_app_confirmation(
+                    window,
+                    "Enable automatic updates?",
+                    "RTA checks on startup. Change this anytime in Updates.",
+                    "Enable",
+                    "Not now",
+                )
                 update_settings.setValue("automatic_updates_enabled", enabled)
                 if not enabled:
                     window.events.put("Automatic updates are off. Use Releases at the bottom to update manually.")

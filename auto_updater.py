@@ -1,4 +1,4 @@
-"""Private GitHub Releases updater for packaged RTA builds."""
+"""Public GitHub Releases updater for packaged RTA builds."""
 from __future__ import annotations
 
 import json
@@ -18,7 +18,7 @@ try:
 except ImportError:
     certifi = None
 
-REPOSITORY = "jurritskyy/Roblox-Task-Assistant"
+REPOSITORY = "jurritskyy/Radiant-Task-Assistant"
 
 
 def _credential_token():
@@ -45,7 +45,7 @@ def _credential_token():
     except Exception:
         pass
 
-    # A GitHub CLI sign-in is also a valid private-release credential.
+    # A GitHub CLI sign-in is also a valid release credential.
     gh = shutil.which("gh", path=env.get("PATH"))
     if gh:
         try:
@@ -62,12 +62,14 @@ def _credential_token():
 
 
 def _request(url, token, accept="application/vnd.github+json"):
-    request = urllib.request.Request(url, headers={
+    headers = {
         "Accept": accept,
-        "Authorization": f"Bearer {token}",
-        "User-Agent": "Roblox-Task-Assistant-Updater",
+        "User-Agent": "Radiant Task Assistant Updater",
         "X-GitHub-Api-Version": "2022-11-28",
-    })
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, headers=headers)
     context = ssl.create_default_context(cafile=certifi.where()) if certifi else ssl.create_default_context()
     return urllib.request.urlopen(request, timeout=20, context=context)
 
@@ -142,46 +144,62 @@ def update_identity_matches(archive_path):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _fetch_latest_release(token):
+    with _request(f"https://api.github.com/repos/{REPOSITORY}/releases/latest", token) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _download_update_with_token(local_version, token):
+    release = _fetch_latest_release(token)
+    tag = release.get("tag_name", "")
+    if _version_tuple(tag) <= _version_tuple(local_version):
+        return None
+    suffix = "macos" if sys.platform == "darwin" else "windows" if sys.platform == "win32" else ""
+    if not suffix:
+        return None
+    asset = next((item for item in release.get("assets", [])
+                  if item.get("name", "").lower().endswith(f"-{suffix}.zip")), None)
+    if not asset:
+        return None
+    with _request(asset["url"], token, "application/octet-stream") as response:
+        payload = response.read()
+    archive = Path(tempfile.gettempdir()) / f"rta-update-{_version_tuple(tag)}.zip"
+    archive.write_bytes(payload)
+    with zipfile.ZipFile(archive) as package:
+        if not package.namelist() or package.testzip():
+            archive.unlink(missing_ok=True)
+            return None
+    identity_ok, identity_detail = update_identity_matches(archive)
+    if not identity_ok:
+        archive.unlink(missing_ok=True)
+        return {
+            "error": (
+                f"Update {tag.lstrip('v')} is available, but it was not installed automatically: "
+                f"{identity_detail} Install it manually from Releases so macOS can ask for "
+                "permissions once."
+            ),
+            "manual_update": True,
+        }
+    return {"version": tag.lstrip("v"), "archive": str(archive)}
+
+
 def download_latest_update(local_version):
-    """Download the matching private release zip when newer; report check failures."""
+    """Download the matching public release zip when newer; report check failures.
+
+    Public releases are checked anonymously first. If the repository is not
+    publicly reachable, the saved GitHub sign-in is used as a fallback.
+    """
     if not getattr(sys, "frozen", False):
         return None
     try:
-        token = _credential_token()
-        if not token:
-            return {"error": "Could not check for updates: no GitHub sign-in was available. Sign in to the private repository or install the latest release manually."}
-        with _request(f"https://api.github.com/repos/{REPOSITORY}/releases/latest", token) as response:
-            release = json.loads(response.read().decode("utf-8"))
-        tag = release.get("tag_name", "")
-        if _version_tuple(tag) <= _version_tuple(local_version):
-            return None
-        suffix = "macos" if sys.platform == "darwin" else "windows" if sys.platform == "win32" else ""
-        if not suffix:
-            return None
-        asset = next((item for item in release.get("assets", [])
-                      if item.get("name", "").lower().endswith(f"-{suffix}.zip")), None)
-        if not asset:
-            return None
-        with _request(asset["url"], token, "application/octet-stream") as response:
-            payload = response.read()
-        archive = Path(tempfile.gettempdir()) / f"rta-update-{_version_tuple(tag)}.zip"
-        archive.write_bytes(payload)
-        with zipfile.ZipFile(archive) as package:
-            if not package.namelist() or package.testzip():
-                archive.unlink(missing_ok=True)
-                return None
-        identity_ok, identity_detail = update_identity_matches(archive)
-        if not identity_ok:
-            archive.unlink(missing_ok=True)
-            return {
-                "error": (
-                    f"Update {tag.lstrip('v')} is available, but it was not installed automatically: "
-                    f"{identity_detail} Install it manually from Releases so macOS can ask for "
-                    "permissions once."
-                ),
-                "manual_update": True,
-            }
-        return {"version": tag.lstrip("v"), "archive": str(archive)}
+        return _download_update_with_token(local_version, None)
+    except Exception:
+        pass
+    token = _credential_token()
+    if not token:
+        return {"error": "Could not check for updates: no GitHub sign-in was available. Install the latest release manually."}
+    try:
+        return _download_update_with_token(local_version, token)
     except Exception as exc:
         return {"error": f"Could not check for updates: {exc}"}
 
@@ -199,7 +217,7 @@ def schedule_install_and_restart(archive_path):
             f"while kill -0 {pid} 2>/dev/null; do sleep 0.5; done\n"
             f"/usr/bin/ditto -x -k '{archive}' '{work}'\n"
             f"APP='{app_bundle}'\n"
-            f"NEW='{work / 'Roblox Task Assistant.app'}'\n"
+            f"NEW='{work / 'Radiant Task Assistant.app'}'\n"
             "if [ -d \"$NEW\" ]; then rm -rf \"$APP\"; mv \"$NEW\" \"$APP\"; open \"$APP\"; fi\n",
             encoding="utf-8",
         )
@@ -216,8 +234,8 @@ def schedule_install_and_restart(archive_path):
             f"powershell -NoProfile -Command \"Wait-Process -Id {pid}\"\r\n"
             f"powershell -NoProfile -Command \"Expand-Archive -Force -LiteralPath '{archive}' -DestinationPath '{work}'\"\r\n"
             f"move /Y \"{install_dir}\" \"{install_dir}.old\" >nul\r\n"
-            f"move /Y \"{work / 'Roblox Task Assistant'}\" \"{install_dir}\" >nul\r\n"
-            f"start \"\" \"{install_dir / 'Roblox Task Assistant.exe'}\"\r\n"
+            f"move /Y \"{work / 'Radiant Task Assistant'}\" \"{install_dir}\" >nul\r\n"
+            f"start \"\" \"{install_dir / 'Radiant Task Assistant.exe'}\"\r\n"
             f"rmdir /S /Q \"{install_dir}.old\"\r\n",
             encoding="utf-8",
         )
