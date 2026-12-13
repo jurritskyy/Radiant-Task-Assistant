@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2 — Keep the app open when closing the Screen Recording prompt (2026-12-13)
+
+- Fix the startup Screen Recording prompt so closing it (Close button, Escape, or clicking the backdrop) only dismisses the popup and keeps the app running, instead of quitting the app. Restart RTA and Repair still relaunch as before, and scanning simply waits until Screen Recording is granted.
+
 ## 1.0.1 — Fix walking-task dismissals and foreground log spam (2026-12-13)
 
 - Fix walking tasks being left untouched after the focused scan found a clear dismissal: the stale-click recheck only asked Vision to confirm the button, but Vision is often what missed it in the first place. The recheck now verifies with the same focused Tesseract scans on the fresh frame before skipping, so valid dismissals are clicked while responses that really disappeared are still skipped.

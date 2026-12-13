@@ -497,7 +497,7 @@ def show_macos_screen_capture_failure(exc, parent=None):
         restart_button.clicked.connect(restart)
     if repair_button is not None:
         repair_button.clicked.connect(repair)
-    dialog.exec()
+    return dialog.exec()
 
 
 class UpdateCheckSignals(QObject):
@@ -5913,6 +5913,8 @@ def main():
     update_signals.finished.connect(update_check_finished)
 
     def initialize_main_window():
+        window = None
+        skip_permission_prompt = False
         try:
             capture_screen()
         except Exception as exc:
@@ -5927,7 +5929,16 @@ def main():
             window.show()
             if (sys.platform == "darwin" and getattr(sys, "frozen", False)
                     and macos_screen_recording_granted() is False):
-                show_macos_screen_capture_failure(exc, parent=window)
+                result = show_macos_screen_capture_failure(exc, parent=window)
+                if result == QDialog.DialogCode.Accepted:
+                    # Restart/Repair already relaunched a fresh copy.
+                    app.exit(1)
+                    return
+                # Closed: dismiss only the popup and keep the app running
+                # behind it. Scanning stays unavailable until Screen
+                # Recording is granted, and the permissions prompt below
+                # should not immediately nag again for the same thing.
+                skip_permission_prompt = True
             else:
                 show_app_alert(
                     window, "Screen capture unavailable",
@@ -5935,18 +5946,20 @@ def main():
                       if sys.platform == "win32" else
                       macos_screen_permission_help() + "\n\n") + str(exc)),
                 )
-            app.exit(1)
-            return
+                app.exit(1)
+                return
 
-        window = TaskAssistantWindow()
-        startup_state["window"] = window
+        if window is None:
+            window = TaskAssistantWindow()
+            startup_state["window"] = window
 
         def finish_startup():
             splash._timer.stop()
             splash.set_ready()
             window.show()
             splash.close()
-            if sys.platform == "darwin" and getattr(sys, "frozen", False):
+            if (sys.platform == "darwin" and getattr(sys, "frozen", False)
+                    and not skip_permission_prompt):
                 window.maybe_prompt_macos_permissions()
                 if window._relaunching_for_permission_repair:
                     app.exit(0)
