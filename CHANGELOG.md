@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1 — Fix walking-task dismissals and foreground log spam (2026-12-13)
+
+- Fix walking tasks being left untouched after the focused scan found a clear dismissal: the stale-click recheck only asked Vision to confirm the button, but Vision is often what missed it in the first place. The recheck now verifies with the same focused Tesseract scans on the fresh frame before skipping, so valid dismissals are clicked while responses that really disappeared are still skipped.
+- Log “bring Roblox to the foreground” once per episode instead of repeating it every few seconds while RTA is in front; it warns again next time Roblox actually loses focus.
+
 ## 1.0.0 — First public release (2026-12-13)
 
 - Rename the **Key Recorder** tab and feature to **Macro Recorder** because it records and replays both keyboard and mouse input.

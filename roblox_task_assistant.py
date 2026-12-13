@@ -43,7 +43,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Radiant Task Assistant"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 MACOS_BUNDLE_ID = "com.robloxtaskassistant.rta"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
@@ -1250,6 +1250,7 @@ class TaskAssistant:
         self.stop_reported = True
         self.last_frontmost_check = 0.0
         self.roblox_frontmost = False
+        self._foreground_wait_logged = False
         self.last_task_scan = 0.0
         self.last_capture_time = 0.0
         self.vision_ocr = VisionOCR()
@@ -1260,6 +1261,7 @@ class TaskAssistant:
             return
         self.stop_event.clear()
         self.stop_reported = False
+        self._foreground_wait_logged = False
         self.thread = threading.Thread(target=self.loop, daemon=True)
         self.thread.start()
         self.emit("Started. Scanning the central task area…")
@@ -1305,11 +1307,19 @@ class TaskAssistant:
             self.emit(message)
             self.last_log[key] = now
 
+    def log_foreground_wait(self, message: str):
+        """Log the foreground wait once per episode, not every few seconds."""
+        if not getattr(self, "_foreground_wait_logged", False):
+            self._foreground_wait_logged = True
+            self.emit(message)
+
     def check_frontmost(self) -> bool:
         now = time.time()
         if now-self.last_frontmost_check >= 0.45:
             self.roblox_frontmost = frontmost_app_is_roblox()
             self.last_frontmost_check = now
+        if self.roblox_frontmost:
+            self._foreground_wait_logged = False
         return self.roblox_frontmost
 
     def set_afk_mode(self, enabled: bool):
@@ -1410,7 +1420,7 @@ class TaskAssistant:
             self.log_throttled("click_cooldown", "Task response detected; waiting for the previous action to finish before clicking.")
             return False
         if not self.check_frontmost():
-            self.log_throttled("focus", "Waiting: Roblox must be the foreground app before I can click or press keys.")
+            self.log_foreground_wait("Waiting: Roblox must be the foreground app before I can click or press keys.")
             return False
         # Focused fallback scans can take seconds. If the player dismissed the
         # dialogue meanwhile, the stored frame still shows its buttons and the
@@ -1440,6 +1450,29 @@ class TaskAssistant:
         self.last_action = time.time()
         return True
 
+    def _response_matches(self, point, label: str, category: str, snapshot: OCRSnapshot, image_shape) -> bool:
+        if category == "copy":
+            fresh_point = find_copy_response(snapshot)
+        else:
+            fresh_point = find_response(snapshot, category)
+        if not fresh_point:
+            return False
+        # Any clear dismissal near the original point is safe to click for a
+        # walking task, so its label only needs a loose match; desk/copy
+        # replies must stay the same action they were when found.
+        threshold = 0.6 if category == "walking" else 0.75
+        if difflib.SequenceMatcher(None, norm(fresh_point[2]), norm(label)).ratio() < threshold:
+            return False
+        height, width = image_shape[:2]
+        if category == "walking":
+            tolerance = max(96, int(min(width, height) * 0.05))
+        else:
+            tolerance = max(48, int(min(width, height) * 0.03))
+        return (
+            abs(fresh_point[0] - point[0]) <= tolerance
+            and abs(fresh_point[1] - point[1]) <= tolerance
+        )
+
     def response_still_visible(self, point, label: str, category: str) -> bool:
         """Recheck a response found in an older frame before clicking it.
 
@@ -1453,20 +1486,39 @@ class TaskAssistant:
             fresh = self.vision_ocr.read(image)
         except Exception:
             return True
+        if self._response_matches(point, label, category, fresh, image.shape):
+            return True
+        # Points found by the focused Tesseract fallback are exactly the ones
+        # Vision's full-frame pass tends to miss, so a Vision-only recheck
+        # would veto valid clicks forever. Verify with the same focused
+        # scans on this fresh frame before deciding the response is gone.
         if category == "copy":
-            fresh_point = find_copy_response(fresh)
-        else:
-            fresh_point = find_response(fresh, category)
-        if not fresh_point:
+            scans = (
+                (RESPONSE_ROI, 11),
+                *((roi, 11) for roi in RESPONSE_FALLBACK_ROIS),
+            )
+            for response_roi, psm in scans:
+                try:
+                    refound = read_screen(
+                        image, roi=response_roi, timeout=1.0,
+                        psm=psm, max_width=2200, min_confidence=8,
+                    )
+                except RuntimeError:
+                    continue
+                if self._response_matches(point, label, category, refound, image.shape):
+                    return True
             return False
-        if difflib.SequenceMatcher(None, norm(fresh_point[2]), norm(label)).ratio() < 0.75:
-            return False
-        height, width = image.shape[:2]
-        tolerance = max(48, int(min(width, height) * 0.03))
-        return (
-            abs(fresh_point[0] - point[0]) <= tolerance
-            and abs(fresh_point[1] - point[1]) <= tolerance
-        )
+        for response_roi in (RESPONSE_ROI, *RESPONSE_FALLBACK_ROIS):
+            try:
+                refound = read_screen(
+                    image, roi=response_roi, timeout=1.0,
+                    psm=6, max_width=2200,
+                )
+            except RuntimeError:
+                continue
+            if self._response_matches(point, label, category, refound, image.shape):
+                return True
+        return False
 
     def stable(self, category: str, text: str) -> bool:
         compact = norm(text)
@@ -1558,7 +1610,7 @@ class TaskAssistant:
             else:
                 self.log_throttled(
                     "walking_dismissal",
-                    "Walking task recognised, but no clear dismissal response was found. Leaving it untouched.",
+                    "Walking task recognised, but its dismissal response was not clicked. Leaving it untouched.",
                 )
             return
         if category == "unknown":
@@ -1907,8 +1959,8 @@ class TaskAssistant:
                 if not self.check_frontmost():
                     self.stable_text, self.stable_category, self.stable_count = "", "", 0
                     self.last_signature = ""
-                    self.log_throttled(
-                        "focus", "Waiting: bring Roblox to the foreground before scanning."
+                    self.log_foreground_wait(
+                        "Waiting: bring Roblox to the foreground before scanning."
                     )
                     self.wait_for_next_scan(cycle_started)
                     continue
