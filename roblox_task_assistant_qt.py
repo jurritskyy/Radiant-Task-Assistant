@@ -199,6 +199,19 @@ def macro_time_label(seconds):
     return f"{int(seconds // 60)}:{int(round(seconds % 60)):02d}"
 
 
+def uptime_clock_text(seconds):
+    """HH:MM:SS uptime text, with a day prefix for long sessions."""
+    seconds = float(seconds or 0)
+    if not math.isfinite(seconds):
+        seconds = 0.0
+    total = max(0, int(seconds))
+    days, remainder = divmod(total, 86400)
+    hours, remainder = divmod(remainder, 3600)
+    minutes, secs = divmod(remainder, 60)
+    clock = f"{hours:02d}:{minutes:02d}:{secs:02d}"
+    return f"{days}d {clock}" if days else clock
+
+
 def open_tesseract_installer():
     """Open a visible, user-confirmed Tesseract install path for this platform."""
     if sys.platform == "darwin":
@@ -1593,6 +1606,15 @@ class TaskAssistantWindow(QMainWindow):
         self.restart_buttons = []
         self.header_layouts = []
         self.footer_rows = []
+        self.uptime_labels = []
+        self.session_uptime_labels = []
+        self._session_started_at = time.monotonic()
+        self._uptime_last_sample = self._session_started_at
+        self._program_active_seconds = {
+            "Desk Assistant": 0.0,
+            "Autoclicker": 0.0,
+            "Macro Recorder": 0.0,
+        }
         self.activation_hotkey_pressed.connect(self.toggle_scanning_hotkey)
         self.hotkey_recorded.connect(self._save_recorded_hotkey)
         self.hotkey_cancelled.connect(self._cancel_hotkey_recording)
@@ -1613,6 +1635,10 @@ class TaskAssistantWindow(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._drain_events)
         self.timer.start(140)
+        self._refresh_uptime_labels()
+        self._uptime_timer = QTimer(self)
+        self._uptime_timer.timeout.connect(self._tick_uptime)
+        self._uptime_timer.start(250)
 
     def show_update_notice(self, update):
         if not update or update.get("error") or not update.get("archive"):
@@ -1849,6 +1875,7 @@ class TaskAssistantWindow(QMainWindow):
             ("3. Follow the live action prompt", "The prompt text can change with the task, so the assistant reads the current E label instead of expecting one fixed phrase. It holds E for at least 3 seconds, up to 5 seconds, and releases sooner if the label changes or disappears."),
             ("Shortcut copy", "For the highlighted-text copy question, the assistant selects the Ctrl+C response and stops. It does not press E for this task."),
             ("Walking tasks", "For printing, copies, reports, shredding, and server or UPS errands, it clicks only a clearly recognized dismissal or non-walking alternative. If none is legible, it leaves the task untouched and sends no E action."),
+            ("Faster task loop", "Prefer desk tasks. After a task completes and its confirmation clears, sit at a different second-floor desk to get a new task immediately instead of waiting at the same one."),
             ("Unclear tasks", "If the task text or response is unclear, the assistant leaves it alone rather than guessing. The activity log records what it detected and what it is waiting for."),
             ("Automatic actions and safety", "With Automatic actions on, clicks and key presses are enabled. Turn it off to monitor without sending input. The saved activation shortcut starts or stops scanning, briefly draws attention to RTA, and can play your selected MP3. Roblox must be the foreground app before the assistant acts; if another app is in front, it waits."),
         )
@@ -1939,8 +1966,24 @@ class TaskAssistantWindow(QMainWindow):
         name_row.addWidget(version)
         name_row.addStretch(1)
         title_col.addLayout(name_row)
+        subtitle_row = QHBoxLayout()
+        subtitle_row.setContentsMargins(0, 0, 0, 0)
+        subtitle_row.setSpacing(8)
         subtitle_label = QLabel(subtitle, objectName="subtitle")
-        title_col.addWidget(subtitle_label)
+        subtitle_row.addWidget(subtitle_label, 1)
+        uptime = QLabel("", objectName="uptimeBadge")
+        uptime.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        uptime.setAccessibleName("Program uptime")
+        uptime.setToolTip("Total active time for this program this session")
+        subtitle_row.addWidget(uptime, 0)
+        session_uptime = QLabel("", objectName="sessionUptime")
+        session_uptime.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        session_uptime.setAccessibleName("Session uptime")
+        session_uptime.setToolTip("Time since Radiant Task Assistant launched")
+        subtitle_row.addWidget(session_uptime, 0)
+        title_col.addLayout(subtitle_row)
+        self.uptime_labels.append(uptime)
+        self.session_uptime_labels.append(session_uptime)
         header_row.addLayout(title_col, 1)
         restart = HoverRestartButton()
         restart.clicked.connect(self.restart)
@@ -2005,6 +2048,7 @@ class TaskAssistantWindow(QMainWindow):
             layout.addWidget(viewer, 1)
             self.pages.addWidget(page)
         self._update_status_badge()
+        self._refresh_uptime_labels()
         self._switch_page(self.changelog_page)
 
     def show_update_settings(self):
@@ -2374,6 +2418,7 @@ class TaskAssistantWindow(QMainWindow):
 
     def open_tab(self, tab_name):
         self.active_tab_name = tab_name
+        self._refresh_uptime_labels()
         for name, button in self.tab_buttons.items():
             button.setObjectName("activeTab" if name == tab_name else "tabButton")
             button.style().unpolish(button)
@@ -5008,6 +5053,8 @@ class TaskAssistantWindow(QMainWindow):
             QLabel#appTitle { font-size: 24px; font-weight: 700; }
             QLabel#version { color: #C4B5FD; font-size: 11px; font-weight: 700; padding-bottom: 3px; }
             QLabel#subtitle { color: #D0C2DF; font-size: 11px; }
+            QLabel#uptimeBadge { color: #D8C5F5; background: rgba(18, 12, 28, 130); border: 1px solid rgba(173, 139, 205, 75); border-radius: 9px; padding: 1px 8px; font-size: 10px; font-weight: 700; }
+            QLabel#sessionUptime { color: #A996BB; font-size: 9px; font-weight: 600; }
             QLabel#statusBadge { color: #F5ECFF; background: rgba(18, 12, 28, 145); border-radius: 17px; padding: 8px 12px; font-weight: 700; }
             QLabel#sectionTitle { color: #BFAED0; font-size: 10px; font-weight: 700; }
             QLabel#currentText { color: #F0E9F6; font-size: 14px; padding-top: 3px; }
@@ -5777,6 +5824,51 @@ class TaskAssistantWindow(QMainWindow):
             text = self._scanner_status
         for badge in getattr(self, "status_badges", []):
             badge.setText(f"●  {text}")
+
+    def _scanner_is_active(self):
+        thread = getattr(self.assistant, "thread", None)
+        return bool(
+            thread is not None
+            and thread.is_alive()
+            and not self.assistant.stop_event.is_set()
+        )
+
+    def _tick_uptime(self, now=None):
+        now = time.monotonic() if now is None else now
+        elapsed = max(0.0, now - self._uptime_last_sample)
+        self._uptime_last_sample = now
+        if self._scanner_is_active():
+            self._program_active_seconds["Desk Assistant"] += elapsed
+        if getattr(self, "autoclicker_running", False):
+            self._program_active_seconds["Autoclicker"] += elapsed
+        if getattr(self, "macro_recording", False) or getattr(self, "macro_playing", False):
+            self._program_active_seconds["Macro Recorder"] += elapsed
+        self._refresh_uptime_labels(now)
+
+    def _refresh_uptime_labels(self, now=None):
+        now = time.monotonic() if now is None else now
+        tab = self.active_tab_name
+        if tab not in self._program_active_seconds:
+            tab = "Desk Assistant"
+        metric_names = {
+            "Desk Assistant": "Scanning",
+            "Autoclicker": "Clicking",
+            "Macro Recorder": "Active",
+        }
+        tooltips = {
+            "Desk Assistant": "Total time task scanning has been running this session.",
+            "Autoclicker": "Total time the autoclicker has been running this session.",
+            "Macro Recorder": "Total time recording or playing macros this session.",
+        }
+        session = uptime_clock_text(now - self._session_started_at)
+        active = uptime_clock_text(self._program_active_seconds[tab])
+        active_text = f"{metric_names[tab]} {active}"
+        session_text = f"Up {session}"
+        for label in getattr(self, "uptime_labels", []):
+            label.setText(active_text)
+            label.setToolTip(tooltips[tab])
+        for label in getattr(self, "session_uptime_labels", []):
+            label.setText(session_text)
 
     def _drain_events(self):
         try:

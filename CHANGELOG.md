@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.3 — Uptime indicators and Fintech tips (2026-12-14)
+
+- Add a header uptime indicator that switches with the selected tab: Desk Assistant shows total scanning time, Autoclicker shows total clicking time, and Macro Recorder shows total recording/playback time. A smaller session timer shows how long RTA has been open.
+- Add Fintech task-loop tips to the in-app guide and READMEs: prefer desk tasks, and move to a different second-floor desk after a task completes instead of waiting at the same one.
+
 ## 1.0.2 — Keep the app open when closing the Screen Recording prompt (2026-12-13)
 
 - Fix the startup Screen Recording prompt so closing it (Close button, Escape, or clicking the backdrop) only dismisses the popup and keeps the app running, instead of quitting the app. Restart RTA and Repair still relaunch as before, and scanning simply waits until Screen Recording is granted.

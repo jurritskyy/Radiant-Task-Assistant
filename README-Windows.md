@@ -55,6 +55,8 @@ Windows global shortcut recording uses `pynput`; the app monitors keyboard input
 
 Start with **Automatic actions** turned off to review detections. Turn it on only when you want the app to click or send keys. Keep Roblox in the foreground while the Desk Assistant is running. It waits instead of acting when another app is active.
 
+**Fintech tip:** prefer desk tasks. After a task completes and its green confirmation clears, sit at a different second-floor desk to get a new task immediately instead of waiting at the same one.
+
 ## License
 
 RTA is released under the [MIT License](LICENSE).
