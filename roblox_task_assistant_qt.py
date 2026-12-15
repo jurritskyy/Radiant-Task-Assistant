@@ -97,7 +97,7 @@ else:
     pynput_mouse = None
 from PySide6.QtCore import (
     Qt, QEvent, QTimer, QPropertyAnimation, QParallelAnimationGroup, QEasingCurve, Property,
-    QSettings, QStandardPaths, Signal, QObject, QPoint, QUrl,
+    QSettings, QStandardPaths, Signal, QObject, QPoint, QSize, QUrl,
 )
 from PySide6.QtGui import (
     QColor, QDesktopServices, QFont, QImage, QLinearGradient, QPainter, QPainterPath,
@@ -582,7 +582,10 @@ class VolumeLevelSlider(QSlider):
         super().paintEvent(event)
         if self.maximum() <= self.minimum():
             return
-        option, _groove, _left, _span = self._track_geometry()
+        option, groove, _left, _span = self._track_geometry()
+        # QRect.center() truncates, which put the 4 px markers a pixel above
+        # the groove's true middle. Use the float centre of the bar instead.
+        groove_center_y = groove.top() + groove.height() / 2.0
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
@@ -593,9 +596,9 @@ class VolumeLevelSlider(QSlider):
                 QStyle.ComplexControl.CC_Slider, option,
                 QStyle.SubControl.SC_SliderHandle, self,
             )
-            x, y = handle.center().x(), handle.center().y()
+            x = handle.left() + handle.width() / 2.0
             painter.setBrush(QColor("#F5ECFF" if value == self.value() else "#9B7DB1"))
-            painter.drawEllipse(QRectF(x - 2.0, y - 2.0, 4.0, 4.0))
+            painter.drawEllipse(QRectF(x - 2.0, groove_center_y - 2.0, 4.0, 4.0))
         painter.end()
 
 
@@ -1470,6 +1473,43 @@ class BootSplash(QWidget):
         painter.end()
 
 
+class UptimeBadge(QLabel):
+    """Header timer pill painted directly so its corners always stay round.
+
+    A stylesheet border-radius is unreliable on a short translucent QLabel, so
+    the pill is drawn here at exactly half the widget height.
+    """
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self.setObjectName("uptimeBadge")
+        font = QFont(self.font())
+        font.setPixelSize(10)
+        font.setWeight(QFont.Weight.Bold)
+        self.setFont(font)
+        self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+    def sizeHint(self):
+        base = super().sizeHint()
+        return QSize(base.width() + 18, max(18, base.height() + 2))
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        bounds = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        radius = min(bounds.height() / 2, 9.0)
+        painter.setPen(QPen(QColor(173, 139, 205, 75), 1))
+        painter.setBrush(QColor(18, 12, 28, 130))
+        painter.drawRoundedRect(bounds, radius, radius)
+        painter.setPen(QColor("#D8C5F5"))
+        painter.drawText(
+            bounds.adjusted(8, 0, -8, 0),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+            self.text(),
+        )
+        painter.end()
+
+
 class TaskAssistantWindow(QMainWindow):
     activation_hotkey_pressed = Signal()
     hotkey_recorded = Signal(str)
@@ -1971,8 +2011,7 @@ class TaskAssistantWindow(QMainWindow):
         subtitle_row.setSpacing(8)
         subtitle_label = QLabel(subtitle, objectName="subtitle")
         subtitle_row.addWidget(subtitle_label, 1)
-        uptime = QLabel("", objectName="uptimeBadge")
-        uptime.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        uptime = UptimeBadge()
         uptime.setAccessibleName("Program uptime")
         uptime.setToolTip("Total active time for this program this session")
         subtitle_row.addWidget(uptime, 0)
@@ -5053,7 +5092,6 @@ class TaskAssistantWindow(QMainWindow):
             QLabel#appTitle { font-size: 24px; font-weight: 700; }
             QLabel#version { color: #C4B5FD; font-size: 11px; font-weight: 700; padding-bottom: 3px; }
             QLabel#subtitle { color: #D0C2DF; font-size: 11px; }
-            QLabel#uptimeBadge { color: #D8C5F5; background: rgba(18, 12, 28, 130); border: 1px solid rgba(173, 139, 205, 75); border-radius: 9px; padding: 1px 8px; font-size: 10px; font-weight: 700; }
             QLabel#sessionUptime { color: #A996BB; font-size: 9px; font-weight: 600; }
             QLabel#statusBadge { color: #F5ECFF; background: rgba(18, 12, 28, 145); border-radius: 17px; padding: 8px 12px; font-weight: 700; }
             QLabel#sectionTitle { color: #BFAED0; font-size: 10px; font-weight: 700; }
