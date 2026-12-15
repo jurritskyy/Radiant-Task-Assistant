@@ -1,0 +1,69 @@
+name: Retry macOS release build
+
+# GitHub's hosted macOS arm64 runners have been short on capacity since
+# 2026-11-02: jobs queue with no runner assigned and are cancelled after about
+# 15 minutes, before any step runs. This workflow waits on Linux (always
+# available) and re-runs the blocked release until a machine frees up.
+#
+# It stops by itself when the release stops being a draft, and gives up after
+# 30 attempts so it can never loop forever. Delete this file once 1.0.3 ships.
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: retry-macos-release
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Re-run the blocked release while it is still a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v1.0.3
+          MAX_ATTEMPTS: '30'
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+
+          draft=$(gh api "repos/$repo/releases/tags/$TAG" --jq '.draft' 2>/dev/null || echo missing)
+          if [ "$draft" != "true" ]; then
+            echo "Release $TAG is not a draft ($draft); nothing to retry."
+            exit 0
+          fi
+
+          run_id=$(gh api "repos/$repo/actions/workflows/release.yml/runs?per_page=30" \
+            --jq "[.workflow_runs[] | select(.head_branch == \"$TAG\")] | .[0].id // empty")
+          if [ -z "$run_id" ]; then
+            echo "No release run found for $TAG; leaving it to a normal tag push."
+            exit 0
+          fi
+
+          status=$(gh api "repos/$repo/actions/runs/$run_id" --jq '.status')
+          conclusion=$(gh api "repos/$repo/actions/runs/$run_id" --jq '.conclusion // "-"')
+          attempt=$(gh api "repos/$repo/actions/runs/$run_id" --jq '.run_attempt')
+          echo "Run $run_id: status=$status conclusion=$conclusion attempt=$attempt"
+
+          if [ "$status" != "completed" ]; then
+            echo "Run is still $status; leaving it alone."
+            exit 0
+          fi
+          if [ "$conclusion" = "success" ]; then
+            echo "Run already succeeded; nothing to retry."
+            exit 0
+          fi
+          if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+            echo "Reached $MAX_ATTEMPTS attempts; automatic retries stopped."
+            exit 0
+          fi
+
+          gh run rerun "$run_id" -R "$repo"
+          echo "Re-ran release run $run_id (next attempt $((attempt + 1)))."
