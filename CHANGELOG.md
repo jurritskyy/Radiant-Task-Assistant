@@ -7,6 +7,7 @@
 - Make E presses land more reliably: send them from a HID-state event source, detect when macOS Secure Input is swallowing synthetic keystrokes (and report that instead of claiming E was sent), and retry once when the prompt recheck fails instead of treating a failed OCR read as a cleared prompt.
 - Click short positive replies such as **Will do** again: read the response buttons from a focused Vision crop and keep faint italic text that the old confidence floor discarded before the positive-reply check.
 - Detect the small E badge more reliably: accept low-confidence Vision sightings beside a valid action label, scan the badge crop directly when the full frame misses it, and allow prompt OCR up to 1.8 seconds on slower frames.
+- Stop reporting clicks macOS never delivered: check Accessibility before clicking and confirm the pointer actually moved, so a dropped event now logs the real cause (missing permission, or a click the system rejected) instead of claiming the response was selected.
 
 ## 1.0.2 — Keep the app open when closing the Screen Recording prompt (2026-12-13)
 

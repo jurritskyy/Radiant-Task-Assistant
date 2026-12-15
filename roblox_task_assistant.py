@@ -1492,10 +1492,47 @@ class TaskAssistant:
                 f"Could not click {label}: detected screen position was outside the display bounds.",
             )
             return False
+        if sys.platform == "darwin" and macos_accessibility_granted() is False:
+            self.log_throttled(
+                "click_accessibility",
+                "macOS Accessibility permission is missing, so clicks are dropped. Enable RTA in "
+                "System Settings > Privacy & Security > Accessibility, then quit and reopen RTA.",
+            )
+            return False
+        if not self.move_pointer(screen_x, screen_y):
+            # macOS drops posted mouse events when the process is not trusted,
+            # so the click never happens. Say that instead of claiming success.
+            self.log_throttled(
+                "click_dropped",
+                "macOS did not apply the click; the pointer never moved. Accessibility is "
+                "probably not trusted for this launch, so quit and reopen RTA.",
+            )
+            return False
         self.emit(f"Selecting response: {label} at ({screen_x}, {screen_y}).")
-        pyautogui.click(screen_x, screen_y, _pause=False)
+        pyautogui.click(_pause=False)
         self.last_action = time.time()
         return True
+
+    def move_pointer(self, x: int, y: int) -> bool:
+        """Move the pointer and confirm the system applied it.
+
+        CGEvent posts are dropped silently when Accessibility trust is missing,
+        which used to look like a successful click in the Activity Log.
+        """
+        for _ in range(2):
+            try:
+                pyautogui.moveTo(x, y, _pause=False)
+            except Exception:
+                return False
+            deadline = time.monotonic() + 0.2
+            while True:
+                px, py = pyautogui.position()
+                if abs(px - x) <= 1 and abs(py - y) <= 1:
+                    return True
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.02)
+        return False
 
     def _response_matches(self, point, label: str, category: str, snapshot: OCRSnapshot, image_shape) -> bool:
         if category == "copy":
