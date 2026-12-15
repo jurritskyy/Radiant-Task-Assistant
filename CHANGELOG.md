@@ -1,9 +1,12 @@
 # Changelog
 
-## 1.0.3 — Uptime indicators and Fintech tips (2026-12-14)
+## 1.0.3 — Uptime indicators, Fintech tips, and steadier E presses (2026-12-15)
 
 - Add a header uptime indicator that switches with the selected tab: Desk Assistant shows total scanning time, Autoclicker shows total clicking time, and Macro Recorder shows total recording/playback time. A smaller session timer shows how long RTA has been open.
 - Add Fintech task-loop tips to the in-app guide and READMEs: prefer desk tasks, and move to a different second-floor desk after a task completes instead of waiting at the same one.
+- Make E presses land more reliably: send them from a HID-state event source, detect when macOS Secure Input is swallowing synthetic keystrokes (and report that instead of claiming E was sent), and retry once when the prompt recheck fails instead of treating a failed OCR read as a cleared prompt.
+- Click short positive replies such as **Will do** again: read the response buttons from a focused Vision crop and keep faint italic text that the old confidence floor discarded before the positive-reply check.
+- Detect the small E badge more reliably: accept low-confidence Vision sightings beside a valid action label, scan the badge crop directly when the full frame misses it, and allow prompt OCR up to 1.8 seconds on slower frames.
 
 ## 1.0.2 — Keep the app open when closing the Screen Recording prompt (2026-12-13)
 

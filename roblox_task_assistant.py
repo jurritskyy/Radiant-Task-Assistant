@@ -104,7 +104,8 @@ TASK_FOLLOWUP_DELAY = 0.20
 E_HOLD_MIN_SECONDS = 3.0
 E_HOLD_MAX_SECONDS = 5.0
 E_PROMPT_POLL_SECONDS = 0.24
-E_PROMPT_OCR_TIMEOUT = 1.25
+E_PROMPT_CROP_INTERVAL = 0.45
+E_PROMPT_OCR_TIMEOUT = 1.8
 E_RETRY_DELAY_SECONDS = 1.25
 E_MAX_ATTEMPTS = 3
 OCR_TIMEOUT_SECONDS = 2.2
@@ -812,9 +813,11 @@ def line_candidates(snapshot: OCRSnapshot, min_confidence=15) -> list[OCRLine]:
     return [line for line in group_words_into_lines(snapshot.words, min_confidence) if line.cy >= cutoff]
 
 
-def find_response(snapshot: OCRSnapshot, category: str) -> Optional[tuple[int, int, str]]:
+def find_response(
+    snapshot: OCRSnapshot, category: str, min_confidence=15
+) -> Optional[tuple[int, int, str]]:
     matches = []
-    for line in line_candidates(snapshot):
+    for line in line_candidates(snapshot, min_confidence=min_confidence):
         t = norm(line.text)
         if len(t) > 100:
             continue
@@ -906,7 +909,10 @@ def find_e_prompt(snapshot: OCRSnapshot) -> Optional[str]:
     key_words = [
         word for word in words
         if norm(word.text).strip("[](){}") in {"e", "€"}
-        and word.conf >= 20
+        # Vision reports ~0.1-0.3 confidence for a tiny single letter; the
+        # Python side floors that at 15, so a 20 threshold discarded real
+        # badges. Adjacency to a known action label keeps false positives down.
+        and word.conf >= 10
         and word.w <= max_key_size
         and word.h <= max_key_size
         and 0.12 <= word.cx / max(1, width) <= 0.90
@@ -1178,6 +1184,41 @@ def macos_accessibility_granted():
         return None
 
 
+def macos_secure_input_pid() -> int:
+    """Return the PID holding macOS Secure Input, or 0 when it is off.
+
+    While Secure Input is enabled, macOS drops every synthetic keystroke
+    system-wide, so posted E events vanish even though CGEventPost succeeded.
+    """
+    if sys.platform != "darwin":
+        return 0
+    try:
+        import Quartz
+
+        session = Quartz.CGSessionCopyCurrentDictionary()
+        if not session:
+            return 0
+        pid = session.get("kCGSSessionSecureInputPID")
+        return int(pid) if pid else 0
+    except Exception:
+        return 0
+
+
+_E_EVENT_SOURCE = None
+
+
+def _e_event_source():
+    """A HID-state event source makes posted keys look like real hardware input."""
+    global _E_EVENT_SOURCE
+    if _E_EVENT_SOURCE is None:
+        import Quartz
+
+        _E_EVENT_SOURCE = Quartz.CGEventSourceCreate(
+            Quartz.kCGEventSourceStateHIDSystemState
+        )
+    return _E_EVENT_SOURCE
+
+
 def set_e_key(down: bool, process_id: Optional[int] = None):
     """Send E through macOS's HID event tap, or use PyAutoGUI elsewhere."""
     if sys.platform == "darwin":
@@ -1203,12 +1244,17 @@ def set_e_key(down: bool, process_id: Optional[int] = None):
                 )
             if frontmost_roblox_process_id() != process_id:
                 raise RuntimeError("Roblox is no longer the foreground app; E was not sent.")
-        event = Quartz.CGEventCreateKeyboardEvent(None, 14, bool(down))  # macOS virtual keycode for E
+        event = Quartz.CGEventCreateKeyboardEvent(
+            _e_event_source(), 14, bool(down)  # macOS virtual keycode for E
+        )
         if event is None:
             raise RuntimeError("macOS could not create the E key event.")
         # Roblox ignores events addressed directly to its PID on macOS. Post
         # through the HID tap instead; the foreground checks above and in
         # handle_e keep E from reaching any other app.
+        Quartz.CGEventSetIntegerValueField(
+            event, Quartz.kCGKeyboardEventAutorepeat, 0
+        )
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
         return
     if down:
@@ -1252,6 +1298,7 @@ class TaskAssistant:
         self.roblox_frontmost = False
         self._foreground_wait_logged = False
         self.last_task_scan = 0.0
+        self.last_prompt_crop_scan = 0.0
         self.last_capture_time = 0.0
         self.vision_ocr = VisionOCR()
         self.vision_ready_reported = False
@@ -1657,23 +1704,44 @@ class TaskAssistant:
         if category == "desk":
             point = find_response(snapshot, "desk")
             if not point:
+                # Short italic replies ("Will do.") are the ones both engines
+                # lose most often: cropping makes them larger for Vision, and
+                # the low confidence floor keeps faint italic text instead of
+                # dropping it before the positive-reply check.
+                if self.vision_ocr.ready:
+                    try:
+                        response_snapshot = self.vision_ocr.read(
+                            snapshot.image, roi=RESPONSE_ROI
+                        )
+                        point = find_response(
+                            response_snapshot, "desk", min_confidence=10
+                        )
+                        if point:
+                            snapshot = response_snapshot
+                            self.emit("Found a short positive reply in the focused Vision scan.")
+                    except RuntimeError:
+                        pass
+            if not point:
                 # The full task card is text-dense. Re-read only the lower
                 # response buttons with a block-oriented OCR mode before giving up.
                 try:
                     response_snapshot = read_screen(
-                        snapshot.image, roi=RESPONSE_ROI, timeout=1.2, psm=6
+                        snapshot.image, roi=RESPONSE_ROI, timeout=1.2, psm=6,
+                        min_confidence=8,
                     )
-                    point = find_response(response_snapshot, "desk")
+                    point = find_response(response_snapshot, "desk", min_confidence=8)
                     if not point:
                         for response_roi in RESPONSE_FALLBACK_ROIS:
                             try:
                                 response_snapshot = read_screen(
                                     snapshot.image, roi=response_roi, timeout=1.0,
-                                    psm=6, max_width=2200,
+                                    psm=6, max_width=2200, min_confidence=8,
                                 )
                             except RuntimeError:
                                 continue
-                            point = find_response(response_snapshot, "desk")
+                            point = find_response(
+                                response_snapshot, "desk", min_confidence=8
+                            )
                             if point:
                                 break
                     if point:
@@ -1794,6 +1862,17 @@ class TaskAssistant:
             if target_process_id is None:
                 self.log_throttled("focus", "Roblox is no longer in front; E was not sent.")
                 return
+        secure_pid = macos_secure_input_pid()
+        if secure_pid and secure_pid != target_process_id:
+            # macOS drops synthetic keystrokes while another process holds
+            # Secure Input; retrying cannot help until that app releases it.
+            self.log_throttled(
+                "e_secure_input",
+                "macOS Secure Input is enabled by another app, so the system drops "
+                "synthetic E presses. Close it or move its focus away (terminals, "
+                "password managers, browsers with a password field); RTA will retry.",
+            )
+            return
         if expected_followup:
             self.emit("Task reply accepted; sending the expected E action without depending on its label.")
         else:
@@ -1873,11 +1952,18 @@ class TaskAssistant:
                 current_prompt = find_e_prompt(probe)
                 current_crop_text = norm(probe.text)
             except Exception as exc:
+                if attempt >= 2:
+                    self.log_throttled(
+                        "e_followup_verify",
+                        f"Could not recheck the E prompt crop twice; leaving the task for the next scan: {exc}",
+                    )
+                    break
                 self.log_throttled(
                     "e_followup_verify",
-                    f"Could not recheck the same E prompt crop; leaving the task for the next scan: {exc}",
+                    f"Could not recheck the E prompt crop; retrying once before leaving it: {exc}",
                 )
-                break
+                time.sleep(0.25)
+                continue
 
             if baseline_prompt and current_prompt:
                 current_signature = norm(current_prompt)
@@ -1923,12 +2009,15 @@ class TaskAssistant:
                             ).ratio() >= 0.88
                         )
                 except Exception:
-                    still_unchanged = False
-                if not still_unchanged:
+                    still_unchanged = None
+                if still_unchanged is False:
                     break
-                self.emit(
-                    f"The same E prompt is still visible in its original crop; retrying E ({attempt + 1}/{retry_limit})."
-                )
+                if still_unchanged:
+                    self.emit(
+                        f"The same E prompt is still visible in its original crop; retrying E ({attempt + 1}/{retry_limit})."
+                    )
+                else:
+                    self.emit("Could not confirm that E cleared the prompt; retrying before giving up.")
                 time.sleep(0.10)
             else:
                 self.emit("The same E prompt remained after three E attempts; waiting for the prompt to change.")
@@ -2036,12 +2125,42 @@ class TaskAssistant:
                             f"Prompt scan timed out; trying the wider task area: {exc}",
                         )
                 if snapshot is None:
+                    # Full-frame OCR can miss the small E badge. Crop the badge
+                    # area first so Vision sees it larger, then let Tesseract
+                    # read the crop before the throttled full-frame scan.
                     now = time.monotonic()
-                    if now - self.last_task_scan < TASK_SCAN_INTERVAL:
-                        self.wait_for_next_scan(cycle_started)
-                        continue
-                    self.last_task_scan = now
-                    snapshot = read_screen(image)
+                    if now - self.last_prompt_crop_scan >= E_PROMPT_CROP_INTERVAL:
+                        self.last_prompt_crop_scan = now
+                        prompt_roi = self.last_prompt_roi or PROMPT_ROI
+                        crop_snapshot = None
+                        crop_prompt = None
+                        if self.vision_ocr.ready:
+                            try:
+                                crop_snapshot = self.vision_ocr.read(image, roi=prompt_roi)
+                                crop_prompt = find_e_prompt(crop_snapshot)
+                            except RuntimeError:
+                                crop_snapshot = None
+                        if not crop_prompt:
+                            try:
+                                crop_snapshot = read_screen(
+                                    image, roi=prompt_roi,
+                                    timeout=E_PROMPT_OCR_TIMEOUT,
+                                    psm=6, max_width=1500,
+                                )
+                                crop_prompt = find_e_prompt(crop_snapshot)
+                            except RuntimeError:
+                                crop_prompt = None
+                        if crop_prompt:
+                            snapshot = crop_snapshot
+                            prompt = crop_prompt
+                            category, visible = "desk", False
+                            self.cache_e_prompt_roi(crop_snapshot, crop_prompt)
+                    if snapshot is None:
+                        if now - self.last_task_scan < TASK_SCAN_INTERVAL:
+                            self.wait_for_next_scan(cycle_started)
+                            continue
+                        self.last_task_scan = now
+                        snapshot = read_screen(image)
                     if self.stop_event.is_set():
                         break
                     category = classify_task(snapshot.text)
