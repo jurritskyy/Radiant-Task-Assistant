@@ -1,3 +1,11 @@
+<!--
+  CLA Assistant reads the signing copy from this gist:
+  https://gist.github.com/jurritskyy/931777eb8f620c3be9acde40b4d4030a
+  If you edit this file, mirror the change there too
+  (`gh gist edit 931777eb8f620c3be9acde40b4d4030a -f CLA.md`), otherwise the
+  bot collects signatures against outdated terms.
+-->
+
 # Contributor License Agreement
 
 Thank you for contributing to Radiant Task Assistant ("the Project").
