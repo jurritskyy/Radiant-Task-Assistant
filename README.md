@@ -26,3 +26,10 @@ Please open a [GitHub issue](https://github.com/jurritskyy/Radiant-Task-Assistan
 ## License
 
 RTA is released under the [MIT License](LICENSE).
+
+The license covers the source code. The "Radiant Task Assistant" name and logo
+are not licensed, so forks and reuploads should ship under their own name and
+icon.
+
+Code contributions require signing the [Contributor License Agreement](CLA.md);
+see [CONTRIBUTING.md](CONTRIBUTING.md) for the one-comment process.
