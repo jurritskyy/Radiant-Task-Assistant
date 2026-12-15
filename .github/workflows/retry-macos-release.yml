@@ -34,12 +34,12 @@ jobs:
           set -euo pipefail
           repo="$GITHUB_REPOSITORY"
 
-          # The /releases/tags/ endpoint hides drafts (404), so scan the list,
-          # which does include them.
-          draft=$(gh api "repos/$repo/releases?per_page=100" \
-            --jq "[.[] | select(.tag_name == \"$TAG\")] | if length == 0 then \"missing\" elif .[0].draft then \"true\" else \"false\" end")
-          if [ "$draft" != "true" ]; then
-            echo "Release $TAG is not an unpublished draft ($draft); nothing to retry."
+          # Drafts are not visible to this token through /releases or
+          # /releases/tags, so publish state is read from /releases/latest,
+          # which excludes drafts and is publicly readable.
+          latest=$(gh api "repos/$repo/releases/latest" --jq '.tag_name' 2>/dev/null || echo none)
+          if [ "$latest" = "$TAG" ]; then
+            echo "Release $TAG is already published; nothing to retry."
             exit 0
           fi
 
