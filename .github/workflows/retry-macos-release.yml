@@ -34,9 +34,12 @@ jobs:
           set -euo pipefail
           repo="$GITHUB_REPOSITORY"
 
-          draft=$(gh api "repos/$repo/releases/tags/$TAG" --jq '.draft' 2>/dev/null || echo missing)
+          # The /releases/tags/ endpoint hides drafts (404), so scan the list,
+          # which does include them.
+          draft=$(gh api "repos/$repo/releases?per_page=100" \
+            --jq "[.[] | select(.tag_name == \"$TAG\")] | if length == 0 then \"missing\" elif .[0].draft then \"true\" else \"false\" end")
           if [ "$draft" != "true" ]; then
-            echo "Release $TAG is not a draft ($draft); nothing to retry."
+            echo "Release $TAG is not an unpublished draft ($draft); nothing to retry."
             exit 0
           fi
 
