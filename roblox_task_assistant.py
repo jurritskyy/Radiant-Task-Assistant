@@ -1636,11 +1636,16 @@ class TaskAssistant:
                 time.sleep(0.02)
         return False
 
-    def _response_matches(self, point, label: str, category: str, snapshot: OCRSnapshot, image_shape) -> bool:
+    def _response_matches(
+        self, point, label: str, category: str, snapshot: OCRSnapshot,
+        image_shape, min_confidence: int = 15,
+    ) -> bool:
         if category == "copy":
             fresh_point = find_copy_response(snapshot)
         else:
-            fresh_point = find_response(snapshot, category)
+            fresh_point = find_response(
+                snapshot, category, min_confidence=min_confidence
+            )
         if not fresh_point:
             return False
         # Any clear dismissal near the original point is safe to click for a
@@ -1691,18 +1696,24 @@ class TaskAssistant:
                     )
                 except RuntimeError:
                     continue
-                if self._response_matches(point, label, category, refound, image.shape):
+                if self._response_matches(
+                    point, label, category, refound, image.shape,
+                    min_confidence=8,
+                ):
                     return True
             return False
         for response_roi in (RESPONSE_ROI, *RESPONSE_FALLBACK_ROIS):
             try:
                 refound = read_screen(
                     image, roi=response_roi, timeout=1.0,
-                    psm=6, max_width=2200,
+                    psm=6, max_width=2200, min_confidence=8,
                 )
             except RuntimeError:
                 continue
-            if self._response_matches(point, label, category, refound, image.shape):
+            if self._response_matches(
+                point, label, category, refound, image.shape,
+                min_confidence=8,
+            ):
                 return True
         return False
 
