@@ -43,7 +43,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Radiant Task Assistant"
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 MACOS_BUNDLE_ID = "com.robloxtaskassistant.rta"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
@@ -110,6 +110,14 @@ E_RETRY_DELAY_SECONDS = 1.25
 E_MAX_ATTEMPTS = 3
 OCR_TIMEOUT_SECONDS = 2.2
 LOG_THROTTLE_SECONDS = 3.0
+# Roblox drops a client after 20 minutes without any input. A one-pixel
+# pointer move every few minutes resets that timer without clicking anything.
+IDLE_NUDGE_SECONDS = 240.0
+# If the scanner sees no change on screen for this long, drop cached crops
+# and retry state and force a fresh full-frame scan instead of waiting
+# forever. Tasks normally appear within about 1–20 seconds, so one minute
+# leaves plenty of headroom before treating the scan as stalled.
+STALL_RECOVERY_SECONDS = 60.0
 
 # Restrict OCR to the central game area. This excludes the macOS menu bar,
 # most screen-edge HUD elements, and the bottom inventory strip.
@@ -842,6 +850,32 @@ def find_copy_response(snapshot: OCRSnapshot) -> Optional[tuple[int, int, str]]:
     return None
 
 
+def scanner_state_changed(previous: str, current: str) -> bool:
+    """Return True when the on-screen scan state meaningfully changed.
+
+    OCR jitters on an unchanged dialogue or prompt, so compare the text
+    approximately. Reusing the same state keeps the stall timer running
+    instead of letting small OCR differences make the scanner look busy.
+    """
+    if previous == current:
+        return False
+    if not previous or not current:
+        return True
+    prev_kind, _, prev_rest = previous.partition(":")
+    cur_kind, _, cur_rest = current.partition(":")
+    if prev_kind != cur_kind:
+        return True
+    if prev_kind == "task":
+        prev_category, _, prev_text = prev_rest.partition(":")
+        cur_category, _, cur_text = cur_rest.partition(":")
+        if prev_category != cur_category:
+            return True
+        prev_rest, cur_rest = prev_text, cur_text
+    return difflib.SequenceMatcher(
+        None, prev_rest[:220], cur_rest[:220]
+    ).ratio() < 0.82
+
+
 def valid_prompt_label(text: str) -> bool:
     """Accept short action labels, not action verbs embedded in message prose."""
     tokens = norm(text).split()
@@ -1302,6 +1336,10 @@ class TaskAssistant:
         self.last_capture_time = 0.0
         self.vision_ocr = VisionOCR()
         self.vision_ready_reported = False
+        self.last_idle_nudge = time.monotonic()
+        self.idle_nudge_logged = False
+        self.last_progress_time = time.monotonic()
+        self.last_progress_key = ""
 
     def start(self):
         if self.thread and self.thread.is_alive():
@@ -1309,6 +1347,9 @@ class TaskAssistant:
         self.stop_event.clear()
         self.stop_reported = False
         self._foreground_wait_logged = False
+        self.last_idle_nudge = time.monotonic()
+        self.last_progress_time = time.monotonic()
+        self.last_progress_key = ""
         self.thread = threading.Thread(target=self.loop, daemon=True)
         self.thread.start()
         self.emit("Started. Scanning the central task area…")
@@ -1359,6 +1400,67 @@ class TaskAssistant:
         if not getattr(self, "_foreground_wait_logged", False):
             self._foreground_wait_logged = True
             self.emit(message)
+
+    def maybe_nudge_idle(self):
+        """Reset Roblox's idle timer with a one-pixel pointer move."""
+        if not self.get_automatic():
+            return
+        now = time.monotonic()
+        if now - self.last_idle_nudge < IDLE_NUDGE_SECONDS:
+            return
+        self.last_idle_nudge = now
+        if not self.idle_nudge_logged:
+            self.idle_nudge_logged = True
+            self.emit("Anti-idle enabled: nudging the pointer every 4 minutes while scanning.")
+        try:
+            x, y = pyautogui.position()
+            width, _ = pyautogui.size()
+            target_x = x + 1 if x + 1 < width else x - 1
+            if target_x != x and self.move_pointer(target_x, y):
+                self.move_pointer(x, y)
+        except Exception:
+            pass
+
+    def reset_scan_state(self, message: str):
+        """Drop cached crops and retry state after a long unproductive stretch."""
+        self.cached_monitor_roi = None
+        self.cached_phone_roi = None
+        self.last_prompt_roi = None
+        self.stable_text = ""
+        self.stable_category = ""
+        self.stable_count = 0
+        self.last_signature = ""
+        self.response_attempts = 0
+        self.response_stuck_signature = ""
+        self.last_response_click = 0.0
+        self.pending_monitor_interaction = False
+        self.copy_task_completed = False
+        self.e_prompt_latched = False
+        self.last_e_prompt = ""
+        self.e_retry_signature = ""
+        self.e_retry_count = 0
+        self.e_retry_time = 0.0
+        self.last_afk_full_scan = 0.0
+        self.last_task_scan = 0.0
+        self.last_prompt_crop_scan = 0.0
+        self.last_progress_key = ""
+        self.last_progress_time = time.monotonic()
+        self.emit(message)
+
+    def maybe_recover_stalled_scan(self, now: float):
+        """Clear cached state when the scanner sees no change for too long.
+
+        A missing prompt, a wrong cached crop, or a dialogue whose clicks all
+        failed used to leave the scanner stuck indefinitely. Resetting the
+        caches and retry counters lets the next full scan start cleanly.
+        """
+        if not self.get_automatic():
+            return
+        if now - self.last_progress_time < STALL_RECOVERY_SECONDS:
+            return
+        self.reset_scan_state(
+            "No scanner progress for 1 minute; clearing cached scan regions and retrying with a fresh full scan."
+        )
 
     def check_frontmost(self) -> bool:
         now = time.time()
@@ -2090,6 +2192,7 @@ class TaskAssistant:
                     )
                     self.wait_for_next_scan(cycle_started)
                     continue
+                self.maybe_nudge_idle()
                 image = capture_screen()
                 self.last_capture_time = time.monotonic()
                 if self.vision_ocr.ready and not self.vision_ready_reported:
@@ -2244,6 +2347,23 @@ class TaskAssistant:
                         except RuntimeError:
                             pass
                 self.report_scan_state(snapshot, category, visible, prompt)
+                now = time.monotonic()
+                if prompt:
+                    state_key = "prompt:" + norm(prompt)
+                elif visible:
+                    state_key = "task:" + category + ":" + norm(snapshot.text)[:220]
+                else:
+                    state_key = ""
+                # Only a meaningful change in what is on screen counts as
+                # progress. A stuck dialogue or prompt then triggers the same
+                # clean reset as sees-nothing stalls, so retries do not stay
+                # disabled. OCR jitter on an unchanged prompt is ignored.
+                if scanner_state_changed(self.last_progress_key, state_key):
+                    self.last_progress_key = state_key
+                    self.last_progress_time = now
+                else:
+                    self.last_progress_key = state_key
+                    self.maybe_recover_stalled_scan(now)
                 if self.afk_mode and visible:
                     self.cache_dialogue_roi(snapshot, category)
                 if self.afk_mode and prompt:

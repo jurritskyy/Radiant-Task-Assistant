@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.4 — Anti-idle nudge and a scanner stall fail-safe (2026-12-17)
+
+- Keep Roblox's 20-minute idle check from kicking an unattended session: while scanning in automatic mode, nudge the pointer by one pixel and back every 4 minutes so the game keeps seeing mouse activity.
+- Add a scanner stall fail-safe: if what's on screen hasn't meaningfully changed for 1 minute (no task or E prompt, a bad cached crop, or a stuck dialogue/prompt), clear the cached scan regions and retry counters and retry with a fresh full scan. Small OCR differences on the same screen do not count as progress.
+- Ignore disconnect dialogs: reconnecting only drops the character at spawn away from the office, so RTA leaves those alone.
+
 ## 1.0.3 — Uptime indicators, Fintech tips, and steadier E presses (2026-12-15)
 
 - Add a header uptime indicator that switches with the selected tab: Desk Assistant shows total scanning time, Autoclicker shows total clicking time, and Macro Recorder shows total recording/playback time. A smaller session timer shows how long RTA has been open.
