@@ -2,6 +2,7 @@
 
 ## 1.0.4 — Anti-idle nudge and a scanner stall fail-safe (2026-12-17)
 
+- Infer an unreadable positive reply from the task card's button layout: when a desk task's other buttons clearly read as dismissals (for example “That sounds pretty complicated.” and “Are you sure that is necessary?”) and exactly one button in the stacked layout has no readable label, RTA now picks that remaining button instead of leaving the task untouched. This only runs after normal reply matching fails, so ordinary scans stay fast, and it never runs for walking tasks.
 - Recognize small task and reply text: lower Apple Vision's minimum text height so short task lines and faint replies such as **Will do** are read instead of silently dropped before matching.
 - Search for reply buttons below the detected task body instead of a fixed screen fraction, so short cards whose buttons sit higher still have their replies found.
 - Keep faint italic positive replies in the stale-click recheck: re-read the response band with the same low confidence floor as the original focused scan, so a visible reply is no longer skipped as if it had disappeared.

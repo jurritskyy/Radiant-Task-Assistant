@@ -124,6 +124,180 @@ class ShortCardResponseTests(unittest.TestCase):
         self.assertEqual(point[2], "Ctrl+C")
 
 
+def ocr_line(text, cx, cy, h=24, conf=50):
+    tokens = text.split()
+    widths = [max(18, round(len(token) * h * 0.55)) for token in tokens]
+    gap = h * 0.3
+    total = sum(widths) + gap * (len(tokens) - 1)
+    x = cx - total / 2
+    result = []
+    for token, width in zip(tokens, widths):
+        result.append(rta.OCRWord(
+            token,
+            int(round(x)),
+            int(round(cy - h / 2)),
+            int(round(width)),
+            int(round(h)),
+            conf,
+        ))
+        x += width + gap
+    return result
+
+
+def build_reply_card(replies, scale=1.0):
+    """Build a task card with stacked reply buttons and matching OCR words.
+
+    A reply of None leaves that button's label unreadable/unrecognized, which
+    mimics OCR silently missing the short italic positive reply.
+    """
+    width, height = round(1600 * scale), round(1000 * scale)
+    image = np.zeros((height, width, 3), dtype=np.uint8)
+    image[:] = (86, 47, 76)
+    cx = round(800 * scale)
+    card_half = round(270 * scale)
+    image[:, max(0, cx - card_half):cx + card_half] = (100, 55, 90)
+    button_w = round(516 * scale)
+    button_h = round(49 * scale)
+    pitch = round(57 * scale)
+    top = round(384 * scale)
+    line_h = max(12, round(24 * scale))
+    words = []
+    words += ocr_line("MAIL FROM Jacob (Product)", cx, round(300 * scale), h=line_h)
+    words += ocr_line("Please resend the receipt", cx, round(350 * scale), h=line_h)
+    centers = []
+    for index, reply in enumerate(replies):
+        y0 = top + index * pitch
+        y1 = y0 + button_h
+        image[y0:y1, cx - button_w // 2:cx + button_w // 2] = (173, 132, 166)
+        centers.append((cx, (y0 + y1) // 2))
+        if reply is not None:
+            words += ocr_line(reply, cx, (y0 + y1) // 2, h=line_h)
+    all_lines = rta.group_words_into_lines(words, 15)
+    snapshot = rta.OCRSnapshot(
+        "\n".join(line.text for line in all_lines),
+        words,
+        image,
+        (0, 0, width, height),
+    )
+    return snapshot, centers
+
+
+class ContextualReplyInferenceTests(unittest.TestCase):
+    def test_unreadable_top_positive_inferred_from_two_dismissals(self):
+        snap, centers = build_reply_card([
+            "Will d(L",
+            "That sounds pretty complicated.",
+            "Are you sure that is necessary.",
+        ])
+        point = rta.find_response(snap, "desk")
+        self.assertIsNotNone(point)
+        self.assertEqual(point[2], rta.INFERRED_POSITIVE_LABEL)
+        self.assertLessEqual(abs(point[0] - centers[0][0]), 2)
+        self.assertLessEqual(abs(point[1] - centers[0][1]), 2)
+
+    def test_middle_missing_positive_inferred_from_outer_dismissals(self):
+        snap, centers = build_reply_card([
+            "That sounds pretty complicated.",
+            None,
+            "Are you sure that is necessary.",
+        ])
+        point = rta.find_response(snap, "desk")
+        self.assertIsNotNone(point)
+        self.assertEqual(point[2], rta.INFERRED_POSITIVE_LABEL)
+        self.assertLessEqual(abs(point[0] - centers[1][0]), 2)
+        self.assertLessEqual(abs(point[1] - centers[1][1]), 2)
+
+    def test_two_button_layout_infers_the_non_dismissal_button(self):
+        snap, centers = build_reply_card([None, "Maybe later"])
+        point = rta.find_response(snap, "desk")
+        self.assertIsNotNone(point)
+        self.assertEqual(point[2], rta.INFERRED_POSITIVE_LABEL)
+        self.assertLessEqual(abs(point[1] - centers[0][1]), 2)
+
+    def test_dialogue_visible_accepts_inferred_button_layout(self):
+        snap, _ = build_reply_card([
+            "Will d(L",
+            "That sounds pretty complicated.",
+            "Are you sure that is necessary.",
+        ])
+        self.assertEqual(rta.classify_task(snap.text), "desk")
+        self.assertFalse(any(
+            marker in rta.norm(snap.text) for marker in rta.DIALOGUE_MARKERS
+        ))
+        self.assertTrue(rta.dialogue_visible(snap, "desk"))
+
+    def test_two_unknown_buttons_are_not_inferred(self):
+        snap, _ = build_reply_card(["Maybe later", None, None])
+        self.assertIsNone(rta.find_response(snap, "desk"))
+
+    def test_no_readable_dismissal_is_not_inferred(self):
+        snap, _ = build_reply_card([None, "Interesting option", "Something else"])
+        self.assertIsNone(rta.find_response(snap, "desk"))
+
+    def test_copy_category_is_not_inferred(self):
+        snap, _ = build_reply_card([
+            None,
+            "That sounds pretty complicated.",
+            "Are you sure that is necessary.",
+        ])
+        self.assertIsNone(rta.find_response(snap, "copy"))
+
+    def test_walking_task_is_not_inferred(self):
+        snap, _ = build_reply_card([
+            None,
+            "That sounds pretty complicated.",
+            "Are you sure that is necessary.",
+        ])
+        self.assertIsNone(rta.find_response(snap, "walking"))
+
+    def test_missing_button_layout_prevents_inference(self):
+        snap, _ = build_reply_card([
+            "Will d(L",
+            "That sounds pretty complicated.",
+            "Are you sure that is necessary.",
+        ])
+        snap.image[:] = 0
+        self.assertIsNone(rta.find_response(snap, "desk"))
+
+    def test_positive_ocr_still_wins_without_inference(self):
+        snap, centers = build_reply_card([
+            "Will do.",
+            "That sounds pretty complicated.",
+            "Are you sure that is necessary.",
+        ])
+        point = rta.find_response(snap, "desk")
+        self.assertIsNotNone(point)
+        self.assertEqual(point[2], "Will do.")
+        self.assertLessEqual(abs(point[1] - centers[0][1]), 2)
+
+    def test_scaled_cards_still_locate_buttons(self):
+        for scale in (0.75, 1.25):
+            with self.subTest(scale=scale):
+                snap, centers = build_reply_card([
+                    "That sounds pretty complicated.",
+                    None,
+                    "Are you sure that is necessary.",
+                ], scale=scale)
+                point = rta.find_response(snap, "desk")
+                self.assertIsNotNone(point)
+                self.assertEqual(point[2], rta.INFERRED_POSITIVE_LABEL)
+                self.assertLessEqual(abs(point[0] - centers[1][0]), 2)
+                self.assertLessEqual(abs(point[1] - centers[1][1]), 2)
+
+    def test_dismissal_text_recognition_and_stale_label_matching(self):
+        self.assertTrue(rta.is_dismissal_reply("That sounds pretty complicated."))
+        self.assertTrue(rta.is_dismissal_reply("Are you sure that is necessorv."))
+        self.assertFalse(rta.is_dismissal_reply("Will do."))
+        self.assertFalse(rta.is_dismissal_reply("No problem"))
+        inferred = rta.INFERRED_POSITIVE_LABEL
+        self.assertTrue(rta.response_label_matches(inferred, "Will do.", "desk"))
+        self.assertTrue(rta.response_label_matches("Will do.", inferred, "desk"))
+        self.assertTrue(rta.response_label_matches(inferred, inferred, "desk"))
+        self.assertFalse(rta.response_label_matches(
+            inferred, "That sounds pretty complicated.", "desk"
+        ))
+
+
 @unittest.skipUnless(
     sys.platform == "darwin" and shutil.which("swiftc"),
     "Apple Vision helper test requires macOS and swiftc",

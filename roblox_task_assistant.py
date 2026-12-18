@@ -127,6 +127,9 @@ RESPONSE_ROI = (0.08, 0.32, 0.92, 0.94)
 RESPONSE_FALLBACK_ROIS = ((0.40, 0.30, 0.995, 0.90), (0.40, 0.43, 0.995, 0.92))
 DIALOGUE_FALLBACK_ROI = (0.02, 0.04, 0.99, 0.96)
 MAX_OCR_WIDTH = 1450
+# Returned when an unreadable reply button is chosen from the surrounding task
+# and dismissal buttons instead of from its own text.
+INFERRED_POSITIVE_LABEL = "Positive reply (inferred)"
 
 KNOWN_POSITIVE = {
     "sure thing", "on it", "will do", "no problem", "i'll do it", "ill do it",
@@ -171,6 +174,49 @@ WALKING_DISMISSAL_CHOICES = (
     "ill email the pdf",
     "ill send the pdf",
     "ill delete the report",
+)
+# Desk-question replies that decline the task without using one of the
+# walking-task choices above. These prove a button is a dismissal, but they
+# are never clicked as a walking-task dismissal.
+DESK_DISMISSAL_CUES = (
+    "complicated",
+    "are you sure",
+    "a lot of work",
+    "lots of work",
+    "sounds like a lot",
+    "too much",
+    "too long",
+    "too hard",
+    "too risky",
+    "no way",
+    "not interested",
+    "not now",
+    "not today",
+    "not my job",
+    "not my problem",
+    "not paid enough",
+    "underpaid",
+    "another time",
+    "some other time",
+    "forget it",
+    "why would",
+    "why should",
+    "do i have to",
+    "do we have to",
+    "really necessary",
+    "that is necessary",
+    "that's necessary",
+    "didn't sign up",
+    "didnt sign up",
+)
+DESK_DISMISSAL_FUZZY_PHRASES = (
+    "are you sure",
+    "do i have to",
+    "not interested",
+    "not my job",
+    "not my problem",
+    "not paid enough",
+    "that is necessary",
 )
 ACTION_WORDS = {
     "open", "run", "check", "view", "access", "interact", "start", "restart",
@@ -815,6 +861,56 @@ def is_walking_dismissal(text: str) -> bool:
     return False
 
 
+def is_dismissal_reply(text: str) -> bool:
+    """Return True for a reply that clearly declines or dismisses a task.
+
+    Used only to establish what the readable *other* buttons mean when the
+    positive button is unreadable; this does not make a reply clickable for
+    walking tasks (those still require is_walking_dismissal).
+    """
+    t = norm(text)
+    if not t or is_positive(t):
+        return False
+    if is_refusal(t) or is_walking_dismissal(t):
+        return True
+    padded = f" {t} "
+    for cue in DESK_DISMISSAL_CUES:
+        if f" {norm(cue)} " in padded:
+            return True
+    if re.search(
+        r"\b(?:sounds|seems) (?:pretty |really |like )?"
+        r"(?:complicated|hard|difficult|awful|terrible|exhausting)\b",
+        t,
+    ):
+        return True
+    if any(fuzzy_phrase(t, phrase, 0.84) for phrase in DESK_DISMISSAL_FUZZY_PHRASES):
+        return True
+    return False
+
+
+def is_inferred_response_label(label: str) -> bool:
+    return norm(label) == norm(INFERRED_POSITIVE_LABEL)
+
+
+def response_label_matches(stored_label: str, fresh_label: str, category: str) -> bool:
+    """Compare a stored reply label with a fresh scan of the same button."""
+    if category == "desk" and (
+        is_inferred_response_label(stored_label)
+        or is_inferred_response_label(fresh_label)
+    ):
+        # Inferred replies have no stable OCR text of their own. The other
+        # side must still be a positive/inferred desk reply, and the caller
+        # still enforces that both point at the same button location.
+        if is_inferred_response_label(stored_label) and is_inferred_response_label(fresh_label):
+            return True
+        readable = fresh_label if is_inferred_response_label(stored_label) else stored_label
+        return is_positive(readable)
+    threshold = 0.6 if category == "walking" else 0.75
+    return difflib.SequenceMatcher(
+        None, norm(fresh_label), norm(stored_label)
+    ).ratio() >= threshold
+
+
 def _looks_like_reply(line: OCRLine) -> bool:
     text = norm(line.text)
     return (
@@ -822,6 +918,20 @@ def _looks_like_reply(line: OCRLine) -> bool:
         or is_walking_dismissal(text)
         or "ctrl+c" in text.replace(" ", "")
         or ("ctrl" in text.split() and "c" in text.split())
+    )
+
+
+def _is_dialogue_body_line(line: OCRLine) -> bool:
+    if _looks_like_reply(line):
+        return False
+    text = norm(line.text)
+    return (
+        any(marker in text for marker in DIALOGUE_MARKERS)
+        or classify_task(text) != "unknown"
+        or (
+            "email" in text
+            and any(word in text for word in ("finance", "accounting", "from"))
+        )
     )
 
 
@@ -834,31 +944,14 @@ def _is_wide_scan(snapshot: OCRSnapshot) -> bool:
     )
 
 
-def line_candidates(snapshot: OCRSnapshot, min_confidence=15) -> list[OCRLine]:
-    """Return lines that can be response buttons, not the task body.
+def _dialogue_body_lines(lines: list[OCRLine]) -> list[OCRLine]:
+    return [line for line in lines if _is_dialogue_body_line(line)]
 
-    Replies render below the sender and task text. Anchor the search to the
-    lowest recognized body line so a short card, whose buttons sit higher than
-    a long card's, is still searched instead of being cut off at a fixed
-    fraction of the crop. Focused response crops often contain only buttons;
-    with no body line to anchor against, keep all of their lines.
-    """
-    lines = group_words_into_lines(snapshot.words, min_confidence)
-    body_bottom = None
-    for line in lines:
-        text = norm(line.text)
-        if _looks_like_reply(line):
-            continue
-        is_body = (
-            any(marker in text for marker in DIALOGUE_MARKERS)
-            or classify_task(text) != "unknown"
-            or (
-                "email" in text
-                and any(word in text for word in ("finance", "accounting", "from"))
-            )
-        )
-        if is_body:
-            body_bottom = line.bottom if body_bottom is None else max(body_bottom, line.bottom)
+
+def _candidate_lines_from_lines(
+    snapshot: OCRSnapshot, lines: list[OCRLine], body_lines: list[OCRLine]
+) -> list[OCRLine]:
+    body_bottom = max((line.bottom for line in body_lines), default=None)
     if body_bottom is not None:
         # Allow a small overlap so a tight card does not lose its first reply.
         return [
@@ -874,11 +967,259 @@ def line_candidates(snapshot: OCRSnapshot, min_confidence=15) -> list[OCRLine]:
     return lines
 
 
+def line_candidates(snapshot: OCRSnapshot, min_confidence=15) -> list[OCRLine]:
+    """Return lines that can be response buttons, not the task body.
+
+    Replies render below the sender and task text. Anchor the search to the
+    lowest recognized body line so a short card, whose buttons sit higher than
+    a long card's, is still searched instead of being cut off at a fixed
+    fraction of the crop. Focused response crops often contain only buttons;
+    with no body line to anchor against, keep all of their lines.
+    """
+    lines = group_words_into_lines(snapshot.words, min_confidence)
+    return _candidate_lines_from_lines(snapshot, lines, _dialogue_body_lines(lines))
+
+
+def _gray_slice(pixels: np.ndarray) -> np.ndarray:
+    if pixels.ndim == 2:
+        return pixels
+    if pixels.shape[2] == 4:
+        return cv2.cvtColor(pixels, cv2.COLOR_BGRA2GRAY)
+    return cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
+
+
+def _find_button_bars(
+    snapshot: OCRSnapshot, lines: list[OCRLine], body_lines: list[OCRLine]
+) -> list[tuple[int, int, int, int]]:
+    """Locate stacked, wide reply buttons on the task card.
+
+    The game renders reply choices as equal-width bright bars stacked under the
+    task text. OCR may fail on one short italic label, so this reads only the
+    card's geometry: find bright runs in a narrow vertical strip around the
+    card center, then measure each bar horizontally. It is intentionally
+    conservative and returns [] unless the image has a consistent stack.
+    """
+    image = snapshot.image
+    if image.ndim < 2:
+        return []
+    height, width = image.shape[:2]
+    if height < 40 or width < 80 or not lines:
+        return []
+    x0, y0, x1, y1 = snapshot.roi
+    x0, x1 = max(0, min(width, int(x0))), max(0, min(width, int(x1)))
+    y0, y1 = max(0, min(height, int(y0))), max(0, min(height, int(y1)))
+    body_bottom = max((line.bottom for line in body_lines), default=None)
+    anchor_lines = body_lines or lines
+    card_cx = float(np.median([line.cx for line in anchor_lines]))
+    line_heights = [line.h for line in lines if line.h > 0]
+    if not line_heights:
+        line_heights = [max(10, height // 40)]
+    typical_h = max(8.0, min(float(np.median(line_heights)), height * 0.1))
+
+    if body_bottom is not None:
+        search_top = max(y0, int(body_bottom))
+        body_h = float(np.median([line.h for line in body_lines if line.h > 0])) if body_lines else typical_h
+        search_bottom = min(y1, int(body_bottom + max(100, body_h * 9)))
+    else:
+        search_top, search_bottom = y0, y1
+    if search_bottom - search_top < 8:
+        return []
+
+    band_half = max(12, min(160, int(round(typical_h * 4))))
+    band_left = max(0, int(round(card_cx - band_half)))
+    band_right = min(width, int(round(card_cx + band_half)))
+    if band_right - band_left < 8:
+        return []
+    strip = _gray_slice(image[search_top:search_bottom, band_left:band_right])
+    if strip.size == 0:
+        return []
+    profile = strip.astype(np.float32).mean(axis=1)
+    if profile.size < 4:
+        return []
+    quantized = np.clip(profile, 0, 255).astype(np.uint8).reshape(-1, 1)
+    threshold, _ = cv2.threshold(
+        quantized, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+    )
+    above = profile > threshold
+    if int(above.sum()) < 2 or int((~above).sum()) < 2:
+        return []
+    bg_level = float(np.median(profile[~above]))
+    bar_level = float(np.median(profile[above]))
+    if bar_level - bg_level < 16:
+        return []
+    cut = bg_level + 0.5 * (bar_level - bg_level)
+
+    runs = []
+    start = None
+    for index, value in enumerate(above):
+        if value and start is None:
+            start = index
+        elif not value and start is not None:
+            if index - start >= 2:
+                runs.append((search_top + start, search_top + index))
+            start = None
+    if start is not None and len(above) - start >= 2:
+        runs.append((search_top + start, search_top + len(above)))
+
+    min_h = max(6, int(round(typical_h * 0.75)))
+    max_h = max(min_h + 6, int(round(typical_h * 3.2)))
+    x_search0 = max(0, int(card_cx - width * 0.45))
+    x_search1 = min(width, int(card_cx + width * 0.45))
+    if x_search1 - x_search0 < 20:
+        return []
+    gray_region = _gray_slice(image[search_top:search_bottom, x_search0:x_search1])
+    center_column = int(round(card_cx)) - x_search0
+    if not (0 <= center_column < gray_region.shape[1]):
+        return []
+
+    bars = []
+    for top, bottom in runs:
+        bar_h = bottom - top
+        if not (min_h <= bar_h <= max_h):
+            continue
+        rows = gray_region[top-search_top:bottom-search_top, :]
+        if rows.size == 0:
+            continue
+        # The 75th percentile ignores dark italic glyph strokes while keeping
+        # the button fill, so a column inside the label still reads as bright.
+        columns = np.percentile(rows, 75, axis=0)
+        start_col = center_column
+        if columns[start_col] <= cut:
+            reach = max(8, band_half)
+            low, high = max(0, start_col - reach), min(len(columns), start_col + reach)
+            if high <= low:
+                continue
+            best = low + int(np.argmax(columns[low:high]))
+            if columns[best] <= cut:
+                continue
+            start_col = best
+        left = start_col
+        while left > 0 and columns[left-1] > cut:
+            left -= 1
+        right = start_col + 1
+        while right < len(columns) and columns[right] > cut:
+            right += 1
+        bar_w = right - left
+        if bar_w < max(3 * bar_h, int(width * 0.06)):
+            continue
+        if bar_w > width * 0.8:
+            continue
+        bar_x0, bar_x1 = x_search0 + left, x_search0 + right
+        bar_cx = (bar_x0 + bar_x1) / 2
+        if abs(bar_cx - card_cx) > max(24, bar_w * 0.12):
+            continue
+        bars.append((bar_x0, top, bar_x1, bottom))
+    return bars
+
+
+def _stack_pair_compatible(previous, current) -> bool:
+    px0, py0, px1, py1 = previous
+    cx0, cy0, cx1, cy1 = current
+    prev_h, cur_h = py1 - py0, cy1 - cy0
+    prev_w, cur_w = px1 - px0, cx1 - cx0
+    if abs(prev_h - cur_h) > max(4, max(prev_h, cur_h) * 0.28):
+        return False
+    if abs(prev_w - cur_w) > max(10, max(prev_w, cur_w) * 0.15):
+        return False
+    prev_cx, cur_cx = (px0 + px1) / 2, (cx0 + cx1) / 2
+    if abs(prev_cx - cur_cx) > max(12, max(prev_w, cur_w) * 0.10):
+        return False
+    gap = cy0 - py1
+    if gap < 0 or gap > max(4, max(prev_h, cur_h) * 0.55):
+        return False
+    pitch = ((cy0 + cy1) - (py0 + py1)) / 2
+    if pitch < prev_h * 0.85 or pitch > prev_h * 1.8:
+        return False
+    return True
+
+
+def _infer_positive_response(
+    snapshot: OCRSnapshot, lines: list[OCRLine], candidates: list[OCRLine],
+    body_lines: list[OCRLine],
+) -> Optional[tuple[int, int, str]]:
+    """Infer an unreadable positive reply from the surrounding dismissals.
+
+    When a known desk task shows a stack of reply buttons, OCR can fail on the
+    short italic positive label (for example "Will do.") while cleanly reading
+    the dismissals ("That sounds pretty complicated."). If the pixel layout is
+    a consistent 2–4 button stack and exactly one button has no readable
+    positive/dismissal label while every other button is a clear dismissal,
+    that one button is the positive choice. This only runs after normal OCR
+    response matching fails, so it does not slow down ordinary scans.
+    """
+    if not any(is_dismissal_reply(line.text) for line in candidates):
+        return None
+    try:
+        bars = _find_button_bars(snapshot, lines, body_lines)
+    except Exception:
+        return None
+    if not bars:
+        return None
+
+    chains: list[list[tuple[int, int, int, int]]] = []
+    chain = [bars[0]]
+    for bar in bars[1:]:
+        if _stack_pair_compatible(chain[-1], bar):
+            chain.append(bar)
+        else:
+            if len(chain) >= 2:
+                chains.append(chain)
+            chain = [bar]
+    if len(chain) >= 2:
+        chains.append(chain)
+
+    inferred = None
+    for group in chains:
+        if not (2 <= len(group) <= 4):
+            continue
+        kinds = []
+        positive_button = None
+        positive_label = ""
+        for index, (x0, y0, x1, y1) in enumerate(group):
+            bar_w, bar_h = x1 - x0, y1 - y0
+            mapped = [
+                line for line in lines
+                if (x0 - bar_w * 0.03 <= line.cx <= x1 + bar_w * 0.03)
+                and (y0 - bar_h * 0.2 <= line.cy <= y1 + bar_h * 0.2)
+            ]
+            mapped.sort(key=lambda line: (line.cy, line.cx))
+            text = " ".join(line.text for line in mapped)
+            positive_line = next(
+                (line for line in mapped if is_positive_line(line)), None
+            )
+            if positive_line is not None or is_positive(text):
+                kinds.append("positive")
+                if positive_button is None:
+                    positive_button = (index, (x0 + x1) // 2, (y0 + y1) // 2)
+                    positive_label = positive_line.text if positive_line is not None else text
+            elif is_dismissal_reply(text):
+                kinds.append("dismissal")
+            else:
+                kinds.append("unknown")
+        if positive_button is not None:
+            _, cx, cy = positive_button
+            return (cx, cy, positive_label)
+        unknown = [index for index, kind in enumerate(kinds) if kind == "unknown"]
+        if len(unknown) != 1:
+            continue
+        if any(kind != "dismissal" for index, kind in enumerate(kinds) if index != unknown[0]):
+            continue
+        index = unknown[0]
+        x0, y0, x1, y1 = group[index]
+        score = (len(group) - 1, len(group), y0)
+        if inferred is None or score > inferred[0]:
+            inferred = (score, ((x0 + x1) // 2, (y0 + y1) // 2, INFERRED_POSITIVE_LABEL))
+    return inferred[1] if inferred is not None else None
+
+
 def find_response(
     snapshot: OCRSnapshot, category: str, min_confidence=15
 ) -> Optional[tuple[int, int, str]]:
+    lines = group_words_into_lines(snapshot.words, min_confidence)
+    body_lines = _dialogue_body_lines(lines)
+    candidates = _candidate_lines_from_lines(snapshot, lines, body_lines)
     matches = []
-    for line in line_candidates(snapshot, min_confidence=min_confidence):
+    for line in candidates:
         t = norm(line.text)
         if len(t) > 100:
             continue
@@ -888,10 +1229,12 @@ def find_response(
             # Keep the first decline in screen order. This favors the explicit
             # email-PDF alternative over a later fallback such as keeping it.
             return (line.cx, line.cy, line.text)
-    if not matches:
-        return None
-    line = max(matches, key=lambda item: item[0])[1]
-    return (line.cx, line.cy, line.text)
+    if matches:
+        line = max(matches, key=lambda item: item[0])[1]
+        return (line.cx, line.cy, line.text)
+    if category == "desk":
+        return _infer_positive_response(snapshot, lines, candidates, body_lines)
+    return None
 
 
 def find_copy_response(snapshot: OCRSnapshot) -> Optional[tuple[int, int, str]]:
@@ -1145,7 +1488,7 @@ def locate_dialogue_roi(snapshot: OCRSnapshot, category: str):
         text = norm(line.text)
         has_sender = any(marker in text for marker in DIALOGUE_MARKERS)
         has_task = classify_task(text) == category
-        has_reply = is_positive_line(line) or is_walking_dismissal(text)
+        has_reply = is_positive_line(line) or is_walking_dismissal(text) or is_dismissal_reply(text)
         has_copy = "ctrl+c" in text.replace(" ", "") or ("ctrl" in text and "c" in text.split())
         if has_sender or has_task or has_reply or has_copy:
             relevant.append(line)
@@ -1189,7 +1532,7 @@ def dialogue_visible(snapshot: OCRSnapshot, category: str) -> bool:
     # A recognisable task must also have a response option before it is treated
     # as an actionable dialogue. This prevents HUD text alone from triggering.
     if category in {"desk", "copy"}:
-        return category == "copy" or any(is_positive_line(line) for line in line_candidates(snapshot))
+        return category == "copy" or find_response(snapshot, "desk") is not None
     # Recognized walking tasks need a visible response card before any dismissal
     # can be selected. Sender markers are preferred, but readable text counts.
     if category == "walking":
@@ -1703,9 +2046,10 @@ class TaskAssistant:
             return False
         # Any clear dismissal near the original point is safe to click for a
         # walking task, so its label only needs a loose match; desk/copy
-        # replies must stay the same action they were when found.
-        threshold = 0.6 if category == "walking" else 0.75
-        if difflib.SequenceMatcher(None, norm(fresh_point[2]), norm(label)).ratio() < threshold:
+        # replies must stay the same action they were when found. Inferred
+        # desk replies have no OCR label of their own, so the fresh scan just
+        # has to find a positive/inferred reply at the same button location.
+        if not response_label_matches(label, fresh_point[2], category):
             return False
         height, width = image_shape[:2]
         if category == "walking":
@@ -1953,6 +2297,12 @@ class TaskAssistant:
                 except RuntimeError:
                     pass
             if point and self.click(point, snapshot, point[2], "desk"):
+                if is_inferred_response_label(point[2]):
+                    self.log_throttled(
+                        "inferred_response",
+                        "Inferred the positive reply from the button layout: "
+                        "the other buttons are clear dismissals.",
+                    )
                 self.pending_monitor_interaction = True
                 self.emit("Desk task accepted. Sending its expected E action…")
                 # This is a new post-task interaction, even if OCR did not
