@@ -815,10 +815,63 @@ def is_walking_dismissal(text: str) -> bool:
     return False
 
 
+def _looks_like_reply(line: OCRLine) -> bool:
+    text = norm(line.text)
+    return (
+        is_positive_line(line)
+        or is_walking_dismissal(text)
+        or "ctrl+c" in text.replace(" ", "")
+        or ("ctrl" in text.split() and "c" in text.split())
+    )
+
+
+def _is_wide_scan(snapshot: OCRSnapshot) -> bool:
+    x0, y0, x1, y1 = snapshot.roi
+    height, width = snapshot.image.shape[:2]
+    return (
+        (x1-x0) >= width * 0.75
+        and (y1-y0) >= height * 0.70
+    )
+
+
 def line_candidates(snapshot: OCRSnapshot, min_confidence=15) -> list[OCRLine]:
-    _, y0, _, y1 = snapshot.roi
-    cutoff = y0 + int((y1-y0) * 0.34)
-    return [line for line in group_words_into_lines(snapshot.words, min_confidence) if line.cy >= cutoff]
+    """Return lines that can be response buttons, not the task body.
+
+    Replies render below the sender and task text. Anchor the search to the
+    lowest recognized body line so a short card, whose buttons sit higher than
+    a long card's, is still searched instead of being cut off at a fixed
+    fraction of the crop. Focused response crops often contain only buttons;
+    with no body line to anchor against, keep all of their lines.
+    """
+    lines = group_words_into_lines(snapshot.words, min_confidence)
+    body_bottom = None
+    for line in lines:
+        text = norm(line.text)
+        if _looks_like_reply(line):
+            continue
+        is_body = (
+            any(marker in text for marker in DIALOGUE_MARKERS)
+            or classify_task(text) != "unknown"
+            or (
+                "email" in text
+                and any(word in text for word in ("finance", "accounting", "from"))
+            )
+        )
+        if is_body:
+            body_bottom = line.bottom if body_bottom is None else max(body_bottom, line.bottom)
+    if body_bottom is not None:
+        # Allow a small overlap so a tight card does not lose its first reply.
+        return [
+            line for line in lines
+            if line.y >= body_bottom - max(4, line.h // 4)
+        ]
+    if _is_wide_scan(snapshot):
+        # No body was readable. Keep the conservative lower-area rule for a
+        # full-frame scan so HUD or world text cannot become a response.
+        _, y0, _, y1 = snapshot.roi
+        cutoff = y0 + int((y1-y0) * 0.34)
+        return [line for line in lines if line.cy >= cutoff]
+    return lines
 
 
 def find_response(

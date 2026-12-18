@@ -58,6 +58,13 @@ while true {
         request.recognitionLevel = .fast
         request.usesLanguageCorrection = true
         request.recognitionLanguages = ["en-US"]
+        // Vision's default minimum is 1/32 of the image height (about 50 px
+        // on a 1600 px Retina crop). The game's italic reply labels and short
+        // task lines are smaller than that, so the default silently drops
+        // them before the response matcher ever sees the text. Keep the floor
+        // low enough for that UI text; the Python side still filters by
+        // confidence and position.
+        request.minimumTextHeight = 0.005
         // The Python caller supplies either the normal task-area crop or a cached
         // prompt crop. Process the entire supplied image so cached crops stay exact.
         request.regionOfInterest = CGRect(x: 0, y: 0, width: 1, height: 1)

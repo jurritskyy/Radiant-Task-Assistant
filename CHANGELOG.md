@@ -2,6 +2,8 @@
 
 ## 1.0.4 — Anti-idle nudge and a scanner stall fail-safe (2026-12-17)
 
+- Recognize small task and reply text: lower Apple Vision's minimum text height so short task lines and faint replies such as **Will do** are read instead of silently dropped before matching.
+- Search for reply buttons below the detected task body instead of a fixed screen fraction, so short cards whose buttons sit higher still have their replies found.
 - Keep faint italic positive replies in the stale-click recheck: re-read the response band with the same low confidence floor as the original focused scan, so a visible reply is no longer skipped as if it had disappeared.
 - Keep Roblox's 20-minute idle check from kicking an unattended session: while scanning in automatic mode, nudge the pointer by one pixel and back every 4 minutes so the game keeps seeing mouse activity.
 - Add a scanner stall fail-safe: if what's on screen hasn't meaningfully changed for 1 minute (no task or E prompt, a bad cached crop, or a stuck dialogue/prompt), clear the cached scan regions and retry counters and retry with a fresh full scan. Small OCR differences on the same screen do not count as progress.
