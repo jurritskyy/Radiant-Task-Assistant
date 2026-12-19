@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import math
 import os
 import random
 import re
@@ -1203,15 +1204,21 @@ def dialogue_visible(snapshot: OCRSnapshot, category: str) -> bool:
     return False
 
 
+WINDOWS_ROBLOX_PROCESS_NAMES = frozenset({
+    "robloxplayerbeta.exe", "robloxplayer.exe",
+})
+
+
 def frontmost_app_is_roblox() -> bool:
     """Check whether Roblox is foregrounded on macOS or Windows."""
     if sys.platform == "win32":
-        # Prefer the foreground process image name (RobloxPlayerBeta.exe), and
-        # only use the window title when process details are unavailable.
-        process_name = windows_foreground_process_name().lower()
+        # Only accept known game-client executables. Window titles and
+        # substring matches would also accept a browser, Studio, or an
+        # installer, which must never authorize automatic input.
+        process_name = windows_foreground_process_name().strip().lower()
         if process_name:
-            return "roblox" in process_name
-        return "roblox" in windows_foreground_window_title().lower()
+            process_name = process_name.replace("\\", "/").rsplit("/", 1)[-1]
+        return process_name in WINDOWS_ROBLOX_PROCESS_NAMES
     try:
         app = NSWorkspace.sharedWorkspace().frontmostApplication() if NSWorkspace else None
         if app is not None:
@@ -1229,6 +1236,31 @@ def frontmost_app_is_roblox() -> bool:
         return result.returncode == 0 and "roblox" in result.stdout.strip().lower()
     except Exception:
         return False
+
+
+def dialogue_context_present(snapshot: OCRSnapshot, category: str = "") -> bool:
+    """Return whether a fresh snapshot still contains the task dialogue text.
+
+    Response buttons alone are not enough for a stale-click recheck: the task
+    card or sender/task body must also be readable on the fresh frame.
+    """
+    if snapshot is None:
+        return False
+    blob = norm(getattr(snapshot, "text", ""))
+    try:
+        lines = group_words_into_lines(snapshot.words, 8)
+    except Exception:
+        lines = []
+    recognised = classify_task(blob)
+    if category and recognised != "unknown" and recognised != category:
+        return False
+    if _dialogue_body_lines(lines):
+        return True
+    if any(marker in blob for marker in DIALOGUE_MARKERS):
+        return True
+    if "email" in blob and any(word in blob for word in ("finance", "accounting", "from")):
+        return True
+    return False
 
 
 def frontmost_roblox_process_id() -> Optional[int]:
@@ -1463,6 +1495,13 @@ class TaskAssistant:
             self._foreground_wait_logged = True
             self.emit(message)
 
+    def log_tesseract_missing(self):
+        if sys.platform == "win32":
+            message = "Tesseract was not found. Install Tesseract for Windows and add it to PATH."
+        else:
+            message = "Tesseract was not found. Install it with: brew install tesseract"
+        self.log_throttled("tesseract_missing", message)
+
     def clear_scan_caches(self):
         """Drop cached crops and retry/stall state.
 
@@ -1513,8 +1552,7 @@ class TaskAssistant:
     def capture_frame(self) -> np.ndarray:
         """Capture the active display and remember its screen rect for clicks."""
         image, rect = self.capture_backend.capture()
-        if rect is not None:
-            self.capture_rect = rect
+        self.capture_rect = rect
         return image
 
     def maybe_nudge_idle(self):
@@ -1570,6 +1608,31 @@ class TaskAssistant:
             self._foreground_wait_logged = False
         return self.roblox_frontmost
 
+    def recheck_frontmost(self) -> bool:
+        """Force a fresh foreground check, bypassing the short cache."""
+        self.last_frontmost_check = 0.0
+        return self.check_frontmost()
+
+    def _fast_read(self, image: np.ndarray, roi=None) -> Optional[OCRSnapshot]:
+        """Run native OCR when ready, returning None if unavailable or failed.
+
+        Callers fall back to Tesseract only when this returns None; a
+        successful native read (even with no text) never triggers a second
+        Tesseract pass.
+        """
+        if not self.fast_ocr.ready:
+            return None
+        try:
+            if roi is None:
+                return self.fast_ocr.read(image)
+            return self.fast_ocr.read(image, roi=roi)
+        except Exception as exc:
+            self.log_throttled(
+                "fast_ocr",
+                f"{self.ocr_name} failed; using Tesseract fallback: {exc}",
+            )
+            return None
+
     def set_afk_mode(self, enabled: bool):
         self.afk_mode = bool(enabled)
         if self.afk_mode:
@@ -1601,13 +1664,16 @@ class TaskAssistant:
         for _name, roi in regions:
             if not roi:
                 continue
-            try:
-                if self.fast_ocr.ready:
-                    snapshot = self.fast_ocr.read(image, roi=roi)
-                else:
-                    snapshot = read_screen(image, roi=roi, timeout=0.55, psm=6, max_width=1500)
-            except Exception:
-                continue
+            snapshot = self._fast_read(image, roi=roi)
+            if snapshot is None:
+                try:
+                    snapshot = read_screen(
+                        image, roi=roi, timeout=0.55, psm=6, max_width=1500,
+                    )
+                except pytesseract.pytesseract.TesseractNotFoundError:
+                    raise
+                except Exception:
+                    continue
             prompt = find_e_prompt(snapshot)
             if prompt:
                 self.cache_e_prompt_roi(snapshot, prompt)
@@ -1630,9 +1696,9 @@ class TaskAssistant:
         return None
 
     def scan_e_prompt(self, image: np.ndarray, timeout=E_PROMPT_OCR_TIMEOUT):
-        """Use full-frame fast OCR text, then focused Tesseract when not ready."""
-        if self.fast_ocr.ready:
-            snapshot = self.fast_ocr.read(image)
+        """Use full-frame fast OCR text, then focused Tesseract when unavailable."""
+        snapshot = self._fast_read(image)
+        if snapshot is not None:
             prompt = find_e_prompt(snapshot)
             if prompt:
                 self.cache_e_prompt_roi(snapshot, prompt)
@@ -1670,6 +1736,25 @@ class TaskAssistant:
         if not self.check_frontmost():
             self.log_foreground_wait("Waiting: Roblox must be the foreground app before I can click or press keys.")
             return False
+        try:
+            x, y = point[0], point[1]
+        except Exception:
+            x = y = None
+        ih, iw = snapshot.image.shape[:2]
+        try:
+            valid_source = (
+                x is not None and y is not None
+                and math.isfinite(float(x)) and math.isfinite(float(y))
+                and 0 <= x < iw and 0 <= y < ih
+            )
+        except (TypeError, ValueError, OverflowError):
+            valid_source = False
+        if not valid_source:
+            self.log_throttled(
+                "click_coordinates",
+                f"Could not click {label}: detected image position ({x}, {y}) was invalid.",
+            )
+            return False
         # Focused fallback scans can take seconds. If the player dismissed the
         # dialogue meanwhile, the stored frame still shows its buttons and the
         # click would land on the game behind them. Recheck slow detections.
@@ -1683,8 +1768,6 @@ class TaskAssistant:
                 "The response changed before the click was sent; skipping it instead of clicking after it disappeared.",
             )
             return False
-        x, y, _ = point
-        ih, iw = snapshot.image.shape[:2]
         if self.capture_rect is not None:
             # Use the captured monitor's screen rect so secondary monitors,
             # negative origins, and mixed DPI scaling map correctly.
@@ -1734,7 +1817,8 @@ class TaskAssistant:
             return False
         if sys.platform == "win32":
             # Hover briefly after the verified move, confirm the cursor stayed
-            # on the reply, then send separate down/up events via SendInput.
+            # on the reply, then recheck cancellation, automatic mode, and the
+            # foreground app immediately before committing the click.
             try:
                 time.sleep(WINDOWS_MOUSE_HOVER_SECONDS)
                 self.input_backend.confirm_pointer(screen_x, screen_y)
@@ -1742,6 +1826,23 @@ class TaskAssistant:
                 self.log_throttled(
                     "click_pointer_lost",
                     f"Windows pointer check failed before clicking {label}: {exc}",
+                )
+                return False
+            if self.stop_event.is_set():
+                self.log_throttled(
+                    "click_cancelled",
+                    f"Scanner stop was requested before clicking {label}; no click was sent.",
+                )
+                return False
+            if not self.get_automatic():
+                self.log_throttled(
+                    "monitor_only_click",
+                    "Automatic actions were disabled before the click was sent; no click was sent.",
+                )
+                return False
+            if not self.recheck_frontmost():
+                self.log_foreground_wait(
+                    "Waiting: Roblox must be the foreground app before I can click or press keys."
                 )
                 return False
         self.emit(f"Selecting response: {label} at ({screen_x}, {screen_y}).")
@@ -1809,32 +1910,84 @@ class TaskAssistant:
     def response_still_visible(self, point, label: str, category: str) -> bool:
         """Recheck a response found in an older frame before clicking it.
 
-        Falls back to trusting the earlier detection if fast OCR is unavailable,
-        so platforms using Tesseract keep their existing behaviour.
+        Always captures a fresh frame and fails closed if capture or OCR cannot
+        establish that both the dialogue and response remain visible. Falls back
+        to focused Tesseract verification when native OCR is unavailable or
+        fails, without modifying the stored capture rectangle.
         """
-        if not self.fast_ocr.ready:
-            return True
+        original_rect = self.capture_rect
         try:
             image, fresh_rect = self.capture_backend.capture()
         except Exception:
-            return True
-        if (
-            fresh_rect is not None and self.capture_rect is not None
-            and tuple(fresh_rect) != tuple(self.capture_rect)
-        ):
-            # The active monitor changed between the scan and this recheck;
-            # skip the click and let the next full scan remap the coordinates.
             return False
-        try:
-            fresh = self.fast_ocr.read(image)
-        except Exception:
-            return True
-        if self._response_matches(point, label, category, fresh, image.shape):
-            return True
+        if image is None or not hasattr(image, "shape") or len(image.shape) < 2:
+            return False
+        if original_rect is not None:
+            try:
+                monitor_changed = (
+                    fresh_rect is None
+                    or tuple(fresh_rect) != tuple(original_rect)
+                )
+            except Exception:
+                return False
+            if monitor_changed:
+                # The active monitor changed between the scan and this
+                # recheck; skip the click and let the next full scan remap.
+                return False
+        dialogue_verified = False
+        if self.fast_ocr.ready:
+            fresh = None
+            try:
+                fresh = self.fast_ocr.read(image)
+            except Exception:
+                fresh = None
+            if fresh is not None:
+                dialogue_verified = dialogue_context_present(fresh, category)
+                if dialogue_verified and self._response_matches(
+                    point, label, category, fresh, image.shape,
+                ):
+                    # One successful native pass that still shows the task and
+                    # the same reply is enough; do not run Tesseract after it.
+                    return True
+
+        dialogue_checked = False
+
+        def verify_match(refound: OCRSnapshot, min_confidence: int) -> bool:
+            nonlocal dialogue_verified, dialogue_checked
+            if refound is None:
+                return False
+            if not self._response_matches(
+                point, label, category, refound, image.shape,
+                min_confidence=min_confidence,
+            ):
+                return False
+            if dialogue_verified:
+                return True
+            if dialogue_context_present(refound, category):
+                dialogue_verified = True
+                return True
+            if not dialogue_checked:
+                dialogue_checked = True
+                try:
+                    dialogue_snapshot = read_screen(
+                        image, roi=DIALOGUE_FALLBACK_ROI, timeout=1.2,
+                        psm=6, max_width=1900, min_confidence=8,
+                    )
+                except pytesseract.pytesseract.TesseractNotFoundError:
+                    raise
+                except Exception:
+                    dialogue_snapshot = None
+                if dialogue_snapshot is not None and dialogue_context_present(
+                    dialogue_snapshot, category
+                ):
+                    dialogue_verified = True
+                    return True
+            return False
+
         # Points found by the focused Tesseract fallback are exactly the ones
         # the fast full-frame pass tends to miss, so a fast-OCR-only recheck
-        # would veto valid clicks forever. Verify with the same focused
-        # scans on this fresh frame before deciding the response is gone.
+        # would veto valid clicks forever. Verify with the same focused scans
+        # on this fresh frame before deciding the response is gone.
         if category == "copy":
             scans = (
                 (RESPONSE_ROI, 11),
@@ -1846,12 +1999,11 @@ class TaskAssistant:
                         image, roi=response_roi, timeout=1.0,
                         psm=psm, max_width=2200, min_confidence=8,
                     )
-                except RuntimeError:
+                except pytesseract.pytesseract.TesseractNotFoundError:
+                    raise
+                except Exception:
                     continue
-                if self._response_matches(
-                    point, label, category, refound, image.shape,
-                    min_confidence=8,
-                ):
+                if verify_match(refound, 8):
                     return True
             return False
         for response_roi in (RESPONSE_ROI, *RESPONSE_FALLBACK_ROIS):
@@ -1860,12 +2012,11 @@ class TaskAssistant:
                     image, roi=response_roi, timeout=1.0,
                     psm=6, max_width=2200, min_confidence=8,
                 )
-            except RuntimeError:
+            except pytesseract.pytesseract.TesseractNotFoundError:
+                raise
+            except Exception:
                 continue
-            if self._response_matches(
-                point, label, category, refound, image.shape,
-                min_confidence=8,
-            ):
+            if verify_match(refound, 8):
                 return True
         return False
 
@@ -1945,11 +2096,15 @@ class TaskAssistant:
                     try:
                         response_snapshot = read_screen(
                             snapshot.image, roi=response_roi, timeout=1.0,
-                            psm=6, max_width=2200,
+                            psm=6, max_width=2200, min_confidence=8,
                         )
+                    except pytesseract.pytesseract.TesseractNotFoundError:
+                        raise
                     except RuntimeError:
                         continue
-                    point = find_response(response_snapshot, "walking")
+                    point = find_response(
+                        response_snapshot, "walking", min_confidence=8
+                    )
                     if point:
                         snapshot = response_snapshot
                         break
@@ -1988,6 +2143,8 @@ class TaskAssistant:
                             snapshot.image, roi=response_roi, timeout=1.0,
                             psm=psm, max_width=2200, min_confidence=8,
                         )
+                    except pytesseract.pytesseract.TesseractNotFoundError:
+                        raise
                     except RuntimeError:
                         continue
                     point = find_copy_response(response_snapshot)
@@ -2010,22 +2167,19 @@ class TaskAssistant:
                 # lose most often: cropping makes them larger for fast OCR, and
                 # the low confidence floor keeps faint italic text instead of
                 # dropping it before the positive-reply check.
-                if self.fast_ocr.ready:
-                    try:
-                        response_snapshot = self.fast_ocr.read(
-                            snapshot.image, roi=RESPONSE_ROI
+                response_snapshot = self._fast_read(
+                    snapshot.image, roi=RESPONSE_ROI
+                )
+                if response_snapshot is not None:
+                    point = find_response(
+                        response_snapshot, "desk", min_confidence=10
+                    )
+                    if point:
+                        snapshot = response_snapshot
+                        self.emit(
+                            f"Found a short positive reply in the focused "
+                            f"{self.ocr_name} scan."
                         )
-                        point = find_response(
-                            response_snapshot, "desk", min_confidence=10
-                        )
-                        if point:
-                            snapshot = response_snapshot
-                            self.emit(
-                                f"Found a short positive reply in the focused "
-                                f"{self.ocr_name} scan."
-                            )
-                    except RuntimeError:
-                        pass
             if not point:
                 # The full task card is text-dense. Re-read only the lower
                 # response buttons with a block-oriented OCR mode before giving up.
@@ -2042,6 +2196,8 @@ class TaskAssistant:
                                     snapshot.image, roi=response_roi, timeout=1.0,
                                     psm=6, max_width=2200, min_confidence=8,
                                 )
+                            except pytesseract.pytesseract.TesseractNotFoundError:
+                                raise
                             except RuntimeError:
                                 continue
                             point = find_response(
@@ -2052,6 +2208,8 @@ class TaskAssistant:
                     if point:
                         snapshot = response_snapshot
                         self.emit("Found a clear positive reply in the focused response scan.")
+                except pytesseract.pytesseract.TesseractNotFoundError:
+                    raise
                 except RuntimeError:
                     pass
             if point and self.click(point, snapshot, point[2], "desk"):
@@ -2079,9 +2237,8 @@ class TaskAssistant:
                 followup_snapshot = None
                 try:
                     followup_image = self.capture_frame()
-                    if self.fast_ocr.ready:
-                        followup_snapshot = self.fast_ocr.read(followup_image)
-                    else:
+                    followup_snapshot = self._fast_read(followup_image)
+                    if followup_snapshot is None:
                         followup_snapshot = read_screen(
                             followup_image, roi=PROMPT_ROI, timeout=0.55,
                             psm=6, max_width=1500,
@@ -2089,6 +2246,9 @@ class TaskAssistant:
                     prompt = find_e_prompt(followup_snapshot)
                     if prompt:
                         self.cache_e_prompt_roi(followup_snapshot, prompt)
+                except pytesseract.pytesseract.TesseractNotFoundError:
+                    self.log_tesseract_missing()
+                    followup_snapshot = None
                 except Exception as exc:
                     self.log_throttled(
                         "followup_prompt_scan",
@@ -2098,11 +2258,10 @@ class TaskAssistant:
                 followup_crop_text = ""
                 if followup_snapshot is not None:
                     try:
-                        if self.fast_ocr.ready:
-                            crop_snapshot = self.fast_ocr.read(
-                                followup_image, roi=prompt_roi
-                            )
-                        else:
+                        crop_snapshot = self._fast_read(
+                            followup_image, roi=prompt_roi
+                        )
+                        if crop_snapshot is None:
                             crop_snapshot = read_screen(
                                 followup_image, roi=prompt_roi, timeout=0.55,
                                 psm=6, max_width=1500,
@@ -2110,6 +2269,8 @@ class TaskAssistant:
                         followup_crop_text = norm(crop_snapshot.text)
                         if not prompt:
                             prompt = find_e_prompt(crop_snapshot)
+                    except pytesseract.pytesseract.TesseractNotFoundError:
+                        self.log_tesseract_missing()
                     except Exception:
                         pass
                 if prompt:
@@ -2268,15 +2429,20 @@ class TaskAssistant:
             prompt_roi = expected_roi or self.last_prompt_roi or PROMPT_ROI
             try:
                 probe_image = self.capture_frame()
-                if self.fast_ocr.ready:
-                    probe = self.fast_ocr.read(probe_image, roi=prompt_roi)
-                else:
+                probe = self._fast_read(probe_image, roi=prompt_roi)
+                if probe is None:
                     probe = read_screen(
                         probe_image, roi=prompt_roi, timeout=E_PROMPT_OCR_TIMEOUT,
                         psm=6, max_width=1500,
                     )
                 current_prompt = find_e_prompt(probe)
                 current_crop_text = norm(probe.text)
+            except pytesseract.pytesseract.TesseractNotFoundError:
+                self.log_tesseract_missing()
+                if attempt >= 2:
+                    break
+                time.sleep(0.25)
+                continue
             except Exception as exc:
                 if attempt >= 2:
                     self.log_throttled(
@@ -2313,9 +2479,8 @@ class TaskAssistant:
                 time.sleep(0.25)
                 try:
                     confirm_image = self.capture_frame()
-                    if self.fast_ocr.ready:
-                        confirm = self.fast_ocr.read(confirm_image, roi=prompt_roi)
-                    else:
+                    confirm = self._fast_read(confirm_image, roi=prompt_roi)
+                    if confirm is None:
                         confirm = read_screen(
                             confirm_image, roi=prompt_roi,
                             timeout=E_PROMPT_OCR_TIMEOUT, psm=6, max_width=1500,
@@ -2334,6 +2499,9 @@ class TaskAssistant:
                                 None, expected_baseline_text, confirm_text
                             ).ratio() >= 0.88
                         )
+                except pytesseract.pytesseract.TesseractNotFoundError:
+                    self.log_tesseract_missing()
+                    still_unchanged = None
                 except Exception:
                     still_unchanged = None
                 if still_unchanged is False:
@@ -2402,8 +2570,9 @@ class TaskAssistant:
                     scan.prompt_region_checked = True
                 # If both AFK crops miss, use the normal full-area fast OCR/Tesseract scan.
                 elif self.fast_ocr.ready:
-                    try:
-                        scan.snapshot = self.fast_ocr.read(image)
+                    fast_snapshot = self._fast_read(image)
+                    if fast_snapshot is not None:
+                        scan.snapshot = fast_snapshot
                         scan.fast_ocr_used = True
                         scan.prompt_region_checked = True
                         scan.prompt = find_e_prompt(scan.snapshot)
@@ -2424,20 +2593,15 @@ class TaskAssistant:
                                     try:
                                         reply_scan = read_screen(
                                             image, roi=response_roi, timeout=0.75,
-                                            psm=6, max_width=2200,
+                                            psm=6, max_width=2200, min_confidence=8,
                                         )
+                                    except pytesseract.pytesseract.TesseractNotFoundError:
+                                        raise
                                     except RuntimeError:
                                         continue
                                     if dialogue_visible(reply_scan, "desk"):
                                         scan.snapshot, scan.visible = reply_scan, True
                                         break
-                    except RuntimeError as exc:
-                        self.log_throttled(
-                            "fast_ocr",
-                            f"{self.ocr_name} unavailable; using Tesseract fallback: {exc}",
-                        )
-                        scan.snapshot = None
-                        scan.fast_ocr_used = False
                 else:
                     # Tesseract remains the fallback while fast OCR is building
                     # or if its native backend cannot start on this system.
@@ -2460,14 +2624,11 @@ class TaskAssistant:
                     if now - self.last_prompt_crop_scan >= E_PROMPT_CROP_INTERVAL:
                         self.last_prompt_crop_scan = now
                         prompt_roi = self.last_prompt_roi or PROMPT_ROI
-                        crop_snapshot = None
-                        crop_prompt = None
-                        if self.fast_ocr.ready:
-                            try:
-                                crop_snapshot = self.fast_ocr.read(image, roi=prompt_roi)
-                                crop_prompt = find_e_prompt(crop_snapshot)
-                            except RuntimeError:
-                                crop_snapshot = None
+                        crop_snapshot = self._fast_read(image, roi=prompt_roi)
+                        crop_prompt = (
+                            find_e_prompt(crop_snapshot)
+                            if crop_snapshot is not None else None
+                        )
                         if not crop_prompt:
                             try:
                                 crop_snapshot = read_screen(
@@ -2628,11 +2789,7 @@ class TaskAssistant:
                     self.handle_e(prompt)
 
             except pytesseract.pytesseract.TesseractNotFoundError:
-                if sys.platform == "win32":
-                    message = "Tesseract was not found. Install Tesseract for Windows and add it to PATH."
-                else:
-                    message = "Tesseract was not found. Install it with: brew install tesseract"
-                self.log_throttled("tesseract_missing", message)
+                self.log_tesseract_missing()
                 self.stop_event.wait(2)
             except RuntimeError as exc:
                 self.log_throttled("ocr_timeout", f"OCR timed out; skipping this scan and retrying: {exc}")

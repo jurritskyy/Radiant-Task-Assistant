@@ -13,9 +13,9 @@ The **Desk Assistant** is the Southwest Florida specific feature. The Autoclicke
 
 - Windows 10 or 11 (64-bit)
 - Python 3.12 or later and the pinned packages in `requirements.txt` (the Windows requirements include the PyWinRT OCR packages)
-- Windows OCR and Tesseract as above
+- Windows OCR and Tesseract as above (Tesseract is only needed when Windows OCR is unavailable or a focused fallback needs it; RTA offers to install it)
 
-If Windows OCR is unavailable, RTA uses Tesseract for full scans. If Tesseract is missing when RTA needs it, RTA offers to run `winget install --id UB-Mannheim.TesseractOCR --exact` in a visible command window. Review or cancel the install there. If Windows Package Manager is unavailable, RTA opens the [UB Mannheim Windows installer page](https://github.com/UB-Mannheim/tesseract/wiki). You can also run the command manually in PowerShell. Install to `C:\Program Files\Tesseract-OCR` or add `tesseract.exe` to `PATH`; RTA checks both the standard location and `PATH`.
+If Windows OCR is unavailable, RTA uses Tesseract for full scans. Tesseract is not required before startup: RTA can scan with Windows OCR alone until a focused response, prompt, or stale-click check first needs Tesseract, then offers to install it. RTA offers to run `winget install --id UB-Mannheim.TesseractOCR --exact` in a visible command window. Review or cancel the install there. If Windows Package Manager is unavailable, RTA opens the [UB Mannheim Windows installer page](https://github.com/UB-Mannheim/tesseract/wiki). You can also run the command manually in PowerShell, then reopen RTA so it finds the new `tesseract.exe`. Install to `C:\Program Files\Tesseract-OCR` or add `tesseract.exe` to `PATH`; RTA checks both the standard location and `PATH`.
 
 ## Get the project from GitHub
 

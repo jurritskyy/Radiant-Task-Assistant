@@ -6008,7 +6008,42 @@ class TaskAssistantWindow(QMainWindow):
         event.accept()
 
 
+FROZEN_OCR_SMOKE_ARG = "--rta-frozen-ocr-smoke"
+
+
+def _write_diagnostic(message: str):
+    stream = sys.stdout
+    if stream is None:
+        return
+    try:
+        stream.write(message + "\n")
+        stream.flush()
+    except Exception:
+        pass
+
+
+def run_private_diagnostic(argv) -> int | None:
+    """Handle private startup diagnostics before creating QApplication."""
+    if FROZEN_OCR_SMOKE_ARG not in list(argv):
+        return None
+    try:
+        from rta_ocr import run_frozen_windows_ocr_smoke
+
+        exit_code, detail = run_frozen_windows_ocr_smoke()
+    except Exception as exc:
+        exit_code = 11
+        detail = f"Windows OCR smoke check could not run: {exc}"
+    _write_diagnostic(
+        f"RTA frozen OCR smoke check {'passed' if exit_code == 0 else 'failed'} "
+        f"(code {exit_code}): {detail}"
+    )
+    return exit_code
+
+
 def main():
+    diagnostic_code = run_private_diagnostic(sys.argv[1:])
+    if diagnostic_code is not None:
+        return diagnostic_code
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setStyle("Fusion")

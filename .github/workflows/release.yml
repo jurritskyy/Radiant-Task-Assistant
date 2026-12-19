@@ -106,18 +106,48 @@ jobs:
           cache-dependency-path: requirements.txt
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
-      - name: Windows source smoke check
-        run: |
-          python -m compileall -q auto_updater.py rta_platform.py rta_model.py rta_ocr.py roblox_task_assistant.py roblox_task_assistant_qt.py
-          python -c "import playsound3; assert callable(playsound3.playsound)"
-          python -c "import winrt.windows.media.ocr as ocr, winrt.windows.graphics.imaging as imaging, winrt.windows.storage.streams as streams; assert ocr.OcrEngine and imaging.SoftwareBitmap and streams.DataWriter"
-          python -c "import os, auto_updater, rta_platform, rta_model, rta_ocr, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == os.environ['RELEASE_TAG'].lstrip('v'), roblox_task_assistant.APP_VERSION"
-          python -m unittest discover -s tests
-          python -c "import os; tag=os.environ['RELEASE_TAG'].lstrip('v'); heads=[line for line in open('CHANGELOG.md', encoding='utf-8') if line.startswith('## ')]; assert any(h[3:].startswith(tag) and (len(h[3:]) <= len(tag) + 1 or h[3 + len(tag)] in ' —-') for h in heads), tag"
+      - name: Compile Python sources
+        run: python -m compileall -q auto_updater.py rta_platform.py rta_model.py rta_ocr.py roblox_task_assistant.py roblox_task_assistant_qt.py
+      - name: Verify playsound3 import
+        run: python -c "import playsound3; assert callable(playsound3.playsound)"
+      - name: Verify WinRT OCR source imports
+        run: python -c "import winrt.windows.media.ocr as ocr, winrt.windows.graphics.imaging as imaging, winrt.windows.storage.streams as streams; assert ocr.OcrEngine and imaging.SoftwareBitmap and streams.DataWriter"
+      - name: Verify application imports and version
+        run: python -c "import os, auto_updater, rta_platform, rta_model, rta_ocr, roblox_task_assistant, roblox_task_assistant_qt; assert roblox_task_assistant.APP_VERSION == os.environ['RELEASE_TAG'].lstrip('v'), roblox_task_assistant.APP_VERSION"
+      - name: Run cross-platform unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Validate CHANGELOG version
+        run: python -c "import os; tag=os.environ['RELEASE_TAG'].lstrip('v'); heads=[line for line in open('CHANGELOG.md', encoding='utf-8') if line.startswith('## ')]; assert any(h[3:].startswith(tag) and (len(h[3:]) <= len(tag) + 1 or h[3 + len(tag)] in ' —-') for h in heads), tag"
+      - name: Prepare Windows icon
+        run: python assets\make_windows_icon.py
       - name: Build app folder
+        run: python -m PyInstaller --clean --noconfirm --windowed --onedir --name "Radiant Task Assistant" --icon "assets\RadiantTaskAssistant.ico" --add-data "CHANGELOG.md;." --add-data "assets\RTA-transparent.png;assets" --add-data "assets\activation-default.mp3;assets" --collect-data certifi --collect-submodules pynput --collect-submodules playsound3 --hidden-import winrt --hidden-import winrt.windows.foundation --hidden-import winrt.windows.foundation.collections --hidden-import winrt.windows.globalization --hidden-import winrt.windows.graphics.imaging --hidden-import winrt.windows.media.ocr --hidden-import winrt.windows.storage.streams roblox_task_assistant_qt.py
+      - name: Frozen OCR smoke check
+        shell: pwsh
         run: |
-          python assets\make_windows_icon.py
-          python -m PyInstaller --clean --noconfirm --windowed --onedir --name "Radiant Task Assistant" --icon "assets\RadiantTaskAssistant.ico" --add-data "CHANGELOG.md;." --add-data "assets\RTA-transparent.png;assets" --add-data "assets\activation-default.mp3;assets" --collect-data certifi --collect-submodules pynput --collect-submodules playsound3 --hidden-import winrt --hidden-import winrt.windows.foundation --hidden-import winrt.windows.foundation.collections --hidden-import winrt.windows.globalization --hidden-import winrt.windows.graphics.imaging --hidden-import winrt.windows.media.ocr --hidden-import winrt.windows.storage.streams roblox_task_assistant_qt.py
+          $exe = Join-Path (Get-Location) "dist\Radiant Task Assistant\Radiant Task Assistant.exe"
+          if (-not (Test-Path -LiteralPath $exe)) {
+            Write-Error "Frozen executable was not produced at $exe"
+            exit 1
+          }
+          $process = Start-Process -FilePath $exe -ArgumentList "--rta-frozen-ocr-smoke" -PassThru
+          if (-not $process.WaitForExit(60000)) {
+            try { $process.Kill() } catch {}
+            Write-Error "Frozen OCR smoke check timed out after 60 seconds"
+            exit 1
+          }
+          $process.Refresh()
+          $code = [int]$process.ExitCode
+          if ($code -ne 0) {
+            $reasons = @{
+              10 = "OCR language configuration is unavailable"
+              11 = "OCR startup, imports, or WinRT projection loading failed"
+              12 = "Windows OCR recognition failed"
+            }
+            $reason = if ($reasons.ContainsKey($code)) { $reasons[$code] } else { "unknown failure" }
+            Write-Error "Frozen OCR smoke check failed with exit code ${code}: $reason"
+            exit 1
+          }
       - name: Build Windows installer
         shell: pwsh
         run: |

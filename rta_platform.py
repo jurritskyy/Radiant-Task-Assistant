@@ -172,7 +172,7 @@ def windows_input_error(action: str, detail: str, error_code: int = 0) -> str:
         formatter = getattr(ctypes, "FormatError", None)
         if formatter is not None:
             try:
-                reason = str(formatter(error_code).strerror or "")
+                reason = str(formatter(error_code) or "").strip()
             except Exception:
                 reason = ""
         message += f" (Windows error {error_code}{': ' + reason if reason else ''})."
