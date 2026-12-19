@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.5 — Windows native OCR, multi-monitor input, and a modular scanner backend (2026-12-19)
+
+- Add built-in Windows OCR (`Windows.Media.Ocr`) as the fast full-frame scanner backend on Windows, with Tesseract for focused checks and fallback. OCR runs on a dedicated worker thread, reads a game-area crop, upscales small captures within `OcrEngine.max_image_dimension`, maps word rectangles back to screenshot pixels, and retries after transient startup failures or timeouts instead of disabling OCR permanently.
+- Capture the monitor containing the Roblox window on Windows, so secondary monitors, negative monitor origins, and mixed display scaling keep OCR coordinates aligned. macOS keeps its in-process Quartz capture.
+- Send Windows clicks through `SendInput` in absolute virtual-desktop coordinates: move the pointer, verify it with `GetCursorPos`, hover briefly, confirm the cursor stayed on the reply, then press and release the left button with a short hold. Send E by scan code, check the foreground process, release E if Roblox loses focus, and report explicit input errors (including UIPI/access-denied hints) instead of claiming success.
+- Keep Windows anti-idle nudges inside the virtual desktop bounds. When a stale-response recheck sees the active monitor changed between the scan and the click, skip that click and let the next scan remap coordinates.
+- Refresh the scanner's cached regions, stable-text state, retry counters, and capture rect when switching tabs, while preserving an E prompt or desk interaction still in flight.
+- Split the platform I/O, OCR data model, and OCR engines into `rta_platform.py`, `rta_model.py`, and `rta_ocr.py` behind capture/input/OCR protocols. `TaskAssistant` accepts injected capture, input, and OCR backends, and the scan loop's intermediate state uses a `ScanResult` object.
+- Add the Windows PyWinRT OCR packages to `requirements.txt`, bundle them in the Windows PyInstaller build, and run the cross-platform unit tests in the Windows CI smoke check.
+- Add tests for negative-origin and scaled coordinate mapping, virtual-desktop normalization, pointer-nudge bounds, Windows OCR scaling and word mapping, backend injection, and tab-switch cache refresh.
+- Update the Windows guide for built-in OCR, multi-monitor capture and input, and tab refresh behavior.
+
 ## 1.0.4 — Anti-idle nudge and a scanner stall fail-safe (2026-12-17)
 
 - Infer an unreadable positive reply from the task card's button layout: when a desk task's other buttons clearly read as dismissals (for example “That sounds pretty complicated.” and “Are you sure that is necessary?”) and exactly one button in the stacked layout has no readable label, RTA now picks that remaining button instead of leaving the task untouched. This only runs after normal reply matching fails, so ordinary scans stay fast, and it never runs for walking tasks.

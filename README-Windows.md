@@ -7,15 +7,15 @@ The **Desk Assistant** is the Southwest Florida specific feature. The Autoclicke
 **If you download the app:**
 
 - Windows 10 or 11 (64-bit), with Roblox running in a normal desktop session
-- Tesseract OCR for screen text recognition (RTA offers a `winget` install the first time you start scanning; see below)
+- Built-in Windows OCR (`Windows.Media.Ocr`) with an installed OCR-capable language (normally English) for fast screen text recognition. Tesseract OCR is used for focused checks and as the fallback; RTA offers a `winget` install for it when needed (see below).
 
 **If you run from source:**
 
 - Windows 10 or 11 (64-bit)
-- Python 3.12 or later and the pinned packages in `requirements.txt`
-- Tesseract OCR as above
+- Python 3.12 or later and the pinned packages in `requirements.txt` (the Windows requirements include the PyWinRT OCR packages)
+- Windows OCR and Tesseract as above
 
-If Tesseract is missing when you start scanning, RTA offers to run `winget install --id UB-Mannheim.TesseractOCR --exact` in a visible command window. Review or cancel the install there. If Windows Package Manager is unavailable, RTA opens the [UB Mannheim Windows installer page](https://github.com/UB-Mannheim/tesseract/wiki). You can also run the command manually in PowerShell. Install to `C:\Program Files\Tesseract-OCR` or add `tesseract.exe` to `PATH`; RTA checks both the standard location and `PATH`.
+If Windows OCR is unavailable, RTA uses Tesseract for full scans. If Tesseract is missing when RTA needs it, RTA offers to run `winget install --id UB-Mannheim.TesseractOCR --exact` in a visible command window. Review or cancel the install there. If Windows Package Manager is unavailable, RTA opens the [UB Mannheim Windows installer page](https://github.com/UB-Mannheim/tesseract/wiki). You can also run the command manually in PowerShell. Install to `C:\Program Files\Tesseract-OCR` or add `tesseract.exe` to `PATH`; RTA checks both the standard location and `PATH`.
 
 ## Get the project from GitHub
 
@@ -43,9 +43,17 @@ You can also double-click `Open Radiant Task Assistant.bat` after setup.
 
 ## Install or build
 
-For most users, download the Windows setup installer from the latest public GitHub Release and run it. The installer places the app under your user profile and adds Start Menu and optional desktop shortcuts. The installer is unsigned, so if Windows SmartScreen blocks it, choose **More info**, then **Run anyway**. If needed, RTA offers a Tesseract install flow the first time you start scanning.
+For most users, download the Windows setup installer from the latest public GitHub Release and run it. The installer places the app under your user profile and adds Start Menu and optional desktop shortcuts. The installer is unsigned, so if Windows SmartScreen blocks it, choose **More info**, then **Run anyway**. If needed, RTA offers a Tesseract install flow when Tesseract is required.
 
 To build locally, run `build_windows.bat`. It creates a portable app folder at `dist\Radiant Task Assistant\Radiant Task Assistant.exe`. The script must run on Windows; a macOS build cannot produce or verify a Windows executable.
+
+## Screen reading and input on Windows
+
+- RTA uses the built-in Windows OCR engine for fast full-frame scans and Tesseract for focused checks and fallback. Windows OCR runs in a worker thread, reads the game area, and maps recognized words back to screenshot pixels.
+- Screenshots capture the monitor that contains the Roblox window, so secondary monitors, negative monitor origins, and mixed display scaling keep OCR coordinates aligned.
+- Clicks use Windows `SendInput` in absolute virtual-desktop coordinates. RTA moves the pointer, checks it with `GetCursorPos`, pauses briefly, confirms the cursor stayed on the reply, then presses and releases the left mouse button with a short hold. E is sent by scan code.
+- Keep Roblox in the foreground while scanning. RTA waits when another app is active and releases E if Roblox loses focus. The anti-idle pointer nudge stays inside the virtual desktop.
+- Switching tabs clears cached scan regions and retry state so scanning starts fresh when you return to the Desk Assistant.
 
 ## Shortcuts and input
 

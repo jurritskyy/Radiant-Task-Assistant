@@ -6,7 +6,7 @@
 
 Radiant Task Assistant (RTA) helps with supported desk tasks in Roblox Southwest Florida and includes a configurable autoclicker and a Macro Recorder for recording and replaying keyboard and mouse input. The Desk Assistant is specific to Southwest Florida. For faster Fintech progress, prefer desk tasks and move to a different second-floor desk after each completion instead of waiting at the same one.
 
-**Download requirements:** macOS 15 or later on Apple silicon, or Windows 10/11 (64-bit). The Desk Assistant also needs Tesseract OCR installed; RTA offers an install the first time you start scanning. See the platform guides below.
+**Download requirements:** macOS 15 or later on Apple silicon, or Windows 10/11 (64-bit). On macOS, the Desk Assistant also needs Tesseract OCR installed (RTA offers the install the first time you start scanning). On Windows, it uses built-in Windows OCR when available, with Tesseract as the fallback. See the platform guides below.
 
 RTA is an unofficial helper and is not affiliated with Roblox Corporation. Automation may violate the game's rules and put your account at risk, so use it responsibly and supervise it while it runs. Screen reading happens locally on your computer; the only network activity is optional update checks against GitHub releases.
 

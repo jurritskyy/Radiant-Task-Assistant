@@ -15,6 +15,7 @@ import re
 import subprocess
 import shutil
 import sys
+import ctypes
 import struct
 import tempfile
 import select
@@ -39,11 +40,35 @@ try:
 except ImportError:
     AXIsProcessTrusted = None
 
+from rta_platform import (
+    CaptureBackend, DefaultCaptureBackend, InputBackend, PyAutoGUIInputBackend,
+    WindowsInputBackend, capture_screen, capture_screen_with_rect,
+    create_capture_backend, create_input_backend, map_image_point_to_screen,
+    nudge_pointer_target, windows_absolute_mouse_coords, windows_click_mouse,
+    windows_confirm_pointer, windows_foreground_process_name,
+    windows_foreground_window_title, windows_input_error, windows_monitor_rect,
+    windows_move_pointer, windows_pointer_position, windows_send_e_key,
+    windows_send_pointer_move, windows_virtual_screen_rect,
+)
+from rta_model import (
+    OCRLine, OCRSnapshot, OCRWord, ScanResult, group_words_into_lines, norm,
+)
+from rta_ocr import (
+    MAX_OCR_WIDTH, OCR_TIMEOUT_SECONDS, OcrEngine, PROMPT_ROI, RESPONSE_ROI,
+    RESPONSE_FALLBACK_ROIS, DIALOGUE_FALLBACK_ROI, ROI_BOTTOM, ROI_LEFT,
+    ROI_RIGHT, ROI_TOP, VISION_OCR_RETRY_SECONDS, WINDOWS_OCR_DEFAULT_ROI,
+    WINDOWS_OCR_INIT_TIMEOUT_SECONDS, WINDOWS_OCR_LARGE_CROP_PIXELS,
+    WINDOWS_OCR_MAX_SCALE, WINDOWS_OCR_RESTART_SECONDS,
+    WINDOWS_OCR_RETRY_SECONDS, WINDOWS_OCR_TIMEOUT_SECONDS, VisionOCR,
+    WindowsOCR, create_fast_ocr, fast_ocr_name, read_screen,
+    windows_ocr_scale, windows_ocr_words_from_result,
+)
+
 import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Radiant Task Assistant"
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 MACOS_BUNDLE_ID = "com.robloxtaskassistant.rta"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
@@ -69,29 +94,8 @@ MACOS_SOURCE_PERMISSION_HELP = (
 def macos_screen_permission_help() -> str:
     return MACOS_PACKAGED_PERMISSION_HELP if getattr(sys, "frozen", False) else MACOS_SOURCE_PERMISSION_HELP
 
-# Windows installers commonly place Tesseract here without adding it to PATH.
-_tesseract_candidates = []
-if sys.platform == "darwin":
-    # Finder-launched apps do not inherit Homebrew's shell PATH.
-    _tesseract_candidates.extend((
-        "/opt/homebrew/bin/tesseract",  # Apple Silicon Homebrew
-        "/usr/local/bin/tesseract",     # Intel Homebrew
-        "/opt/local/bin/tesseract",     # MacPorts
-    ))
-elif sys.platform == "win32":
-    _tesseract_candidates.extend((
-        r"C:\Program Files\Tesseract-OCR\tesseract.exe",
-        r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
-    ))
-_tesseract_from_path = shutil.which("tesseract")
-if _tesseract_from_path:
-    _tesseract_candidates.insert(0, _tesseract_from_path)
-for _tesseract_path in _tesseract_candidates:
-    if os.path.isfile(_tesseract_path) and os.access(_tesseract_path, os.X_OK):
-        pytesseract.pytesseract.tesseract_cmd = _tesseract_path
-        break
-
-# Performance: one coordinate-aware Vision fast pass per scan; Tesseract handles focused fallbacks.
+# Performance: one coordinate-aware native fast OCR pass per scan (Apple
+# Vision on macOS, Windows OCR on Windows); Tesseract handles focused fallbacks.
 SCAN_INTERVAL = 0.25
 TASK_SCAN_INTERVAL = 0.35
 AFK_FULL_SCAN_INTERVAL = 0.9
@@ -108,7 +112,6 @@ E_PROMPT_CROP_INTERVAL = 0.45
 E_PROMPT_OCR_TIMEOUT = 1.8
 E_RETRY_DELAY_SECONDS = 1.25
 E_MAX_ATTEMPTS = 3
-OCR_TIMEOUT_SECONDS = 2.2
 LOG_THROTTLE_SECONDS = 3.0
 # Roblox drops a client after 20 minutes without any input. A one-pixel
 # pointer move every few minutes resets that timer without clicking anything.
@@ -119,14 +122,7 @@ IDLE_NUDGE_SECONDS = 240.0
 # leaves plenty of headroom before treating the scan as stalled.
 STALL_RECOVERY_SECONDS = 60.0
 
-# Restrict OCR to the central game area. This excludes the macOS menu bar,
-# most screen-edge HUD elements, and the bottom inventory strip.
-ROI_LEFT, ROI_TOP, ROI_RIGHT, ROI_BOTTOM = 0.12, 0.13, 0.88, 0.88
-PROMPT_ROI = (0.25, 0.25, 0.75, 0.75)
-RESPONSE_ROI = (0.08, 0.32, 0.92, 0.94)
-RESPONSE_FALLBACK_ROIS = ((0.40, 0.30, 0.995, 0.90), (0.40, 0.43, 0.995, 0.92))
-DIALOGUE_FALLBACK_ROI = (0.02, 0.04, 0.99, 0.96)
-MAX_OCR_WIDTH = 1450
+WINDOWS_MOUSE_HOVER_SECONDS = 0.06
 # Returned when an unreadable reply button is chosen from the surrounding task
 # and dismissal buttons instead of from its own text.
 INFERRED_POSITIVE_LABEL = "Positive reply (inferred)"
@@ -241,49 +237,7 @@ PROMPT_ACTION_VERBS = {
 PROMPT_FILLER_WORDS = {"a", "an", "the", "to", "your", "my", "this", "that", "at", "for", "with"}
 
 
-@dataclass
-class OCRWord:
-    text: str
-    x: int
-    y: int
-    w: int
-    h: int
-    conf: float
 
-    @property
-    def right(self): return self.x + self.w
-    @property
-    def bottom(self): return self.y + self.h
-    @property
-    def cx(self): return self.x + self.w / 2
-    @property
-    def cy(self): return self.y + self.h / 2
-
-
-@dataclass
-class OCRLine:
-    text: str
-    words: list[OCRWord]
-    x: int
-    y: int
-    w: int
-    h: int
-    confidence: float
-
-    @property
-    def cx(self): return self.x + self.w // 2
-    @property
-    def cy(self): return self.y + self.h // 2
-    @property
-    def bottom(self): return self.y + self.h
-
-
-@dataclass
-class OCRSnapshot:
-    text: str
-    words: list[OCRWord]
-    image: np.ndarray
-    roi: tuple[int, int, int, int]
 
 
 class ModernScrollbar(tk.Canvas):
@@ -373,298 +327,7 @@ class ModernScrollbar(tk.Canvas):
             self.command("scroll", -1 if event.delta > 0 else 1, "units")
 
 
-def norm(value: str) -> str:
-    value = value.lower().replace("’", "'").replace("–", "-").replace("—", "-")
-    value = re.sub(r"\bi'ii\b", "i'll", value)
-    value = value.replace("|", " ")
-    value = re.sub(r"[^a-z0-9+'% ]+", " ", value)
-    return re.sub(r"\s+", " ", value).strip()
 
-
-def capture_screen() -> np.ndarray:
-    if sys.platform == "darwin":
-        # Capture in-process so macOS evaluates Screen Recording access for the
-        # RTA app itself instead of a child `screencapture` command.
-        import Quartz
-
-        if not Quartz.CGPreflightScreenCaptureAccess():
-            Quartz.CGRequestScreenCaptureAccess()
-        if not Quartz.CGPreflightScreenCaptureAccess():
-            raise PermissionError(
-                "macOS reports that Radiant Task Assistant does not currently have Screen Recording access."
-            )
-
-        # The scanner thread has no NSAutoreleasePool draining it, so without
-        # one every capture's autoreleased objects (and their full-frame
-        # WindowServer IOSurfaces) accumulate until the app quits -- that
-        # grew WindowServer to tens of GB. Drain a pool per capture instead.
-        # Dropping the Python references below is what releases the CGImage
-        # (PyObjC owns it and CFReleases on dealloc); do not also call
-        # CGImageRelease manually, which double-frees and crashes.
-        from AppKit import NSBitmapImageRep
-        from Foundation import NSAutoreleasePool
-
-        cg_image = bitmap = pixels = rgba = None
-        pool = NSAutoreleasePool.alloc().init()
-        try:
-            cg_image = Quartz.CGDisplayCreateImage(Quartz.CGMainDisplayID())
-            if cg_image is None:
-                raise RuntimeError("CoreGraphics could not capture the main display.")
-            bitmap = NSBitmapImageRep.alloc().initWithCGImage_(cg_image)
-            width, height = bitmap.pixelsWide(), bitmap.pixelsHigh()
-            row_bytes = bitmap.bytesPerRow()
-            if width <= 0 or height <= 0 or bitmap.bitsPerPixel() != 32:
-                raise RuntimeError("CoreGraphics returned an unsupported screen image format.")
-            pixels = np.frombuffer(bitmap.bitmapData(), dtype=np.uint8)
-            pixels = pixels[:height * row_bytes].reshape(height, row_bytes)
-            rgba = pixels[:, :width * 4].reshape(height, width, 4)
-            # cvtColor returns an owning copy, so it stays valid after the
-            # bitmap, CGImage, and pool are released in the finally block.
-            return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
-        finally:
-            rgba = pixels = bitmap = cg_image = None
-            # Deallocating the pool drains it. Do not call pool.drain() too:
-            # PyObjC also releases the pool on dealloc, so that double-releases.
-            del pool
-
-    shot = pyautogui.screenshot()
-    return cv2.cvtColor(np.array(shot), cv2.COLOR_RGB2BGR)
-
-
-def read_screen(
-    image: np.ndarray, roi=None, timeout=OCR_TIMEOUT_SECONDS, psm=11,
-    max_width=MAX_OCR_WIDTH, min_confidence=18,
-) -> OCRSnapshot:
-    height, width = image.shape[:2]
-    left, top, right, bottom = roi or (ROI_LEFT, ROI_TOP, ROI_RIGHT, ROI_BOTTOM)
-    x0, y0 = int(width * left), int(height * top)
-    x1, y1 = int(width * right), int(height * bottom)
-    crop = image[y0:y1, x0:x1]
-    if crop.size == 0:
-        return OCRSnapshot("", [], image, (x0, y0, x1, y1))
-
-    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    # Downscale very large Retina captures before OCR; map OCR coordinates
-    # back to the original screenshot afterwards.
-    scale = min(1.0, max_width / max(1, gray.shape[1]))
-    if scale < 1.0:
-        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-    gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
-    gray = cv2.GaussianBlur(gray, (3, 3), 0)
-
-    data = pytesseract.image_to_data(
-        Image.fromarray(gray), output_type=Output.DICT,
-        config=f"--oem 3 --psm {psm}", timeout=timeout
-    )
-    words: list[OCRWord] = []
-    inv = 1.0 / scale
-    for i, raw in enumerate(data.get("text", [])):
-        token = raw.strip()
-        try:
-            conf = float(data["conf"][i])
-        except (ValueError, TypeError, KeyError):
-            conf = -1
-        if not token or conf < min_confidence:
-            continue
-        x = x0 + round(int(data["left"][i]) * inv)
-        y = y0 + round(int(data["top"][i]) * inv)
-        w = max(1, round(int(data["width"][i]) * inv))
-        h = max(1, round(int(data["height"][i]) * inv))
-        words.append(OCRWord(token, x, y, w, h, conf))
-    lines = group_words_into_lines(words, min_confidence=max(8, min_confidence))
-    return OCRSnapshot("\n".join(line.text for line in lines), words, image, (x0, y0, x1, y1))
-
-
-class VisionOCR:
-    """Use macOS Vision fast text recognition, falling back cleanly if unavailable."""
-
-    def __init__(self):
-        self.process = None
-        self.ready = False
-        self.error = ""
-        self.lock = threading.Lock()
-        self.helper_binary = ""
-        self.last_spawn = 0.0
-        threading.Thread(target=self._prepare, name="vision-ocr-setup", daemon=True).start()
-
-    def _prepare(self):
-        if sys.platform != "darwin":
-            self.error = "Apple Vision OCR is only available on macOS; using Tesseract."
-            return
-        # In a PyInstaller bundle the data files live under _MEIPASS (the
-        # Frameworks folder) and mirrored in Resources, neither of which is
-        # reliably the directory of this module file. Search all of them so
-        # the prebuilt helper is found wherever the bundle places it.
-        search_dirs = []
-        for candidate in (
-            getattr(sys, "_MEIPASS", ""),
-            os.path.dirname(os.path.abspath(__file__)),
-        ):
-            if candidate and candidate not in search_dirs:
-                search_dirs.append(candidate)
-        if getattr(sys, "frozen", False):
-            contents_dir = os.path.dirname(
-                os.path.dirname(os.path.abspath(sys.executable))
-            )
-            for subdir in ("Resources", "Frameworks"):
-                candidate = os.path.join(contents_dir, subdir)
-                if candidate not in search_dirs:
-                    search_dirs.append(candidate)
-        bundled = next(
-            (
-                path
-                for path in (
-                    os.path.join(directory, "vision-helper")
-                    for directory in search_dirs
-                )
-                if os.path.isfile(path) and os.access(path, os.X_OK)
-            ),
-            "",
-        )
-        source = next(
-            (
-                path
-                for path in (
-                    os.path.join(directory, "vision_ocr.swift")
-                    for directory in search_dirs
-                )
-                if os.path.isfile(path)
-            ),
-            os.path.join(search_dirs[0], "vision_ocr.swift") if search_dirs else "vision_ocr.swift",
-        )
-        binary = os.path.join(tempfile.gettempdir(), f"roblox_task_assistant_vision_{os.getuid()}")
-        try:
-            if os.path.isfile(bundled) and os.access(bundled, os.X_OK):
-                # Packaged builds ship a prebuilt helper inside the signed app
-                # bundle, so first run does not need the Swift command line
-                # tools. Source runs fall through to compiling from source.
-                binary = bundled
-            else:
-                if not os.path.isfile(source) or not shutil.which("swiftc"):
-                    raise RuntimeError("Swift/Vision helper unavailable")
-                if not os.path.isfile(binary) or os.path.getmtime(source) > os.path.getmtime(binary):
-                    build = binary + ".building"
-                    subprocess.run(
-                        ["swiftc", "-O", "-target", "arm64-apple-macosx15.0", "-framework", "AppKit", "-framework", "Vision", source, "-o", build],
-                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60,
-                    )
-                    os.replace(build, binary)
-            with self.lock:
-                self.helper_binary = binary
-                self._spawn_helper()
-        except Exception as exc:
-            self.error = str(exc)
-            self.ready = False
-
-    def _spawn_helper(self):
-        """Start the Vision helper. The caller must hold self.lock."""
-        self.last_spawn = time.monotonic()
-        self.process = subprocess.Popen(
-            [self.helper_binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, bufsize=0,
-        )
-        self.ready = True
-        self.error = ""
-
-    def _restart_helper_if_needed(self):
-        """Relaunch a helper that exited. The caller must hold self.lock."""
-        process = self.process
-        if process is not None and process.poll() is None:
-            return True
-        if time.monotonic() - self.last_spawn < 5.0:
-            self.ready = False
-            return False
-        if not self.helper_binary or not os.path.isfile(self.helper_binary):
-            self.ready = False
-            return False
-        try:
-            self._spawn_helper()
-            return True
-        except Exception as exc:
-            self.error = str(exc)
-            self.ready = False
-            self.last_spawn = time.monotonic()
-            return False
-
-    def read(self, image: np.ndarray, roi=None) -> OCRSnapshot:
-        if not self.ready and not self.helper_binary:
-            raise RuntimeError(self.error or "Vision OCR is not ready")
-        height, width = image.shape[:2]
-        # Default to the same HUD-free area used by Vision before AFK crops
-        # were added. Explicit AFK ROIs are normalized to the full screenshot.
-        crop_roi = roi or (0.01, 0.16, 0.99, 0.98)
-        left, top, right, bottom = crop_roi
-        x0, y0 = max(0, int(width * left)), max(0, int(height * top))
-        x1, y1 = min(width, int(width * right)), min(height, int(height * bottom))
-        crop = image[y0:y1, x0:x1]
-        if crop.size == 0:
-            return OCRSnapshot("", [], image, (x0, y0, x1, y1))
-        ok, encoded = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, 94])
-        if not ok:
-            raise RuntimeError("Could not encode screenshot for Vision OCR")
-        payload = encoded.tobytes()
-        with self.lock:
-            if not self._restart_helper_if_needed():
-                raise RuntimeError(self.error or "Vision OCR helper stopped")
-            process = self.process
-            try:
-                process.stdin.write(struct.pack(">I", len(payload)))
-                process.stdin.write(payload)
-                process.stdin.flush()
-                ready, _, _ = select.select([process.stdout], [], [], 1.5)
-                if not ready:
-                    # A hung helper would otherwise stay alive and time out on
-                    # every scan; kill it so the next scan restarts a fresh one.
-                    process.kill()
-                    process.wait(timeout=1.0)
-                    self.ready = False
-                    raise RuntimeError("Vision OCR timed out")
-                result = json.loads(process.stdout.readline().decode("utf-8"))
-            except Exception as exc:
-                self.ready = False
-                raise RuntimeError(f"Vision OCR failed: {exc}") from exc
-        crop_height, crop_width = crop.shape[:2]
-        words = []
-        rows = result.get("rows", [])
-        for row in rows:
-            text = str(row.get("text", "")).strip()
-            if not text:
-                continue
-            # Vision coordinates are relative to the supplied crop; map them
-            # back to the original screenshot for response clicks and caching.
-            x = x0 + round(float(row.get("x", 0)) * crop_width)
-            y = y0 + round(float(row.get("y", 0)) * crop_height)
-            w = max(1, round(float(row.get("w", 0)) * crop_width))
-            h = max(1, round(float(row.get("h", 0)) * crop_height))
-            confidence = max(15.0, float(row.get("confidence", 0.5)) * 100)
-            words.append(OCRWord(text, x, y, w, h, confidence))
-        lines = group_words_into_lines(words)
-        return OCRSnapshot("\n".join(line.text for line in lines), words, image, (x0, y0, x1, y1))
-
-
-def group_words_into_lines(words: list[OCRWord], min_confidence=15) -> list[OCRLine]:
-    usable = [w for w in words if norm(w.text) and w.conf >= min_confidence]
-    usable.sort(key=lambda w: (w.cy, w.x))
-    groups: list[list[OCRWord]] = []
-    for word in usable:
-        for group in groups:
-            cy = sum(w.cy for w in group) / len(group)
-            typical_h = max(10, sum(w.h for w in group) / len(group))
-            if abs(word.cy - cy) <= max(9, typical_h * 0.72):
-                group.append(word)
-                break
-        else:
-            groups.append([word])
-    result = []
-    for group in groups:
-        group.sort(key=lambda w: w.x)
-        x0, y0 = min(w.x for w in group), min(w.y for w in group)
-        x1, y1 = max(w.right for w in group), max(w.bottom for w in group)
-        result.append(OCRLine(
-            " ".join(w.text for w in group), group, x0, y0, x1-x0, y1-y0,
-            sum(w.conf for w in group) / len(group)
-        ))
-    return sorted(result, key=lambda line: (line.y, line.x))
 
 
 def fuzzy_phrase(text: str, phrase: str, threshold: float = 0.86) -> bool:
@@ -1543,23 +1206,12 @@ def dialogue_visible(snapshot: OCRSnapshot, category: str) -> bool:
 def frontmost_app_is_roblox() -> bool:
     """Check whether Roblox is foregrounded on macOS or Windows."""
     if sys.platform == "win32":
-        try:
-            import ctypes
-            from ctypes import wintypes
-            user32 = ctypes.windll.user32
-            user32.GetForegroundWindow.restype = wintypes.HWND
-            user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-            user32.GetWindowTextLengthW.restype = ctypes.c_int
-            user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-            user32.GetWindowTextW.restype = ctypes.c_int
-            handle = user32.GetForegroundWindow()
-            length = user32.GetWindowTextLengthW(handle)
-            title_buffer = ctypes.create_unicode_buffer(length + 1)
-            user32.GetWindowTextW(handle, title_buffer, length + 1)
-            title = title_buffer.value
-            return "roblox" in title.lower()
-        except Exception:
-            return False
+        # Prefer the foreground process image name (RobloxPlayerBeta.exe), and
+        # only use the window title when process details are unavailable.
+        process_name = windows_foreground_process_name().lower()
+        if process_name:
+            return "roblox" in process_name
+        return "roblox" in windows_foreground_window_title().lower()
     try:
         app = NSWorkspace.sharedWorkspace().frontmostApplication() if NSWorkspace else None
         if app is not None:
@@ -1687,6 +1339,11 @@ def set_e_key(down: bool, process_id: Optional[int] = None):
         )
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
         return
+    if sys.platform == "win32":
+        if down and not frontmost_app_is_roblox():
+            raise RuntimeError("Roblox is no longer the foreground app; E was not sent.")
+        windows_send_e_key(down)
+        return
     if down:
         pyautogui.keyDown("e", _pause=False)
     else:
@@ -1694,9 +1351,14 @@ def set_e_key(down: bool, process_id: Optional[int] = None):
 
 
 class TaskAssistant:
-    def __init__(self, emit, get_automatic):
+    def __init__(
+        self, emit, get_automatic, capture_backend: Optional[CaptureBackend] = None,
+        input_backend: Optional[InputBackend] = None, fast_ocr=None,
+    ):
         self.emit = emit
         self.get_automatic = get_automatic
+        self.capture_backend = capture_backend or create_capture_backend()
+        self.input_backend = input_backend or create_input_backend()
         self.stop_event = threading.Event()
         self.thread: Optional[threading.Thread] = None
         self.last_action = 0.0
@@ -1714,6 +1376,10 @@ class TaskAssistant:
         self.last_prompt_roi = None
         self.cached_monitor_roi = None
         self.cached_phone_roi = None
+        self.capture_rect: Optional[tuple[int, int, int, int]] = None
+        self._scan_refresh_lock = threading.Lock()
+        self._scan_refresh_requested = False
+        self._scan_refresh_reason = ""
         self.afk_mode = False
         self.last_afk_full_scan = 0.0
         self.e_retry_signature = ""
@@ -1730,8 +1396,9 @@ class TaskAssistant:
         self.last_task_scan = 0.0
         self.last_prompt_crop_scan = 0.0
         self.last_capture_time = 0.0
-        self.vision_ocr = VisionOCR()
-        self.vision_ready_reported = False
+        self.fast_ocr = fast_ocr or create_fast_ocr()
+        self.ocr_name = fast_ocr_name()
+        self.fast_ocr_ready_reported = False
         self.last_idle_nudge = time.monotonic()
         self.idle_nudge_logged = False
         self.last_progress_time = time.monotonic()
@@ -1744,8 +1411,7 @@ class TaskAssistant:
         self.stop_reported = False
         self._foreground_wait_logged = False
         self.last_idle_nudge = time.monotonic()
-        self.last_progress_time = time.monotonic()
-        self.last_progress_key = ""
+        self.clear_scan_caches()
         self.thread = threading.Thread(target=self.loop, daemon=True)
         self.thread.start()
         self.emit("Started. Scanning the central task area…")
@@ -1797,6 +1463,60 @@ class TaskAssistant:
             self._foreground_wait_logged = True
             self.emit(message)
 
+    def clear_scan_caches(self):
+        """Drop cached crops and retry/stall state.
+
+        Keeps the E-prompt latch and pending-interaction flags so refreshing
+        never repeats an interaction that is still in flight.
+        """
+        self.cached_monitor_roi = None
+        self.cached_phone_roi = None
+        self.last_prompt_roi = None
+        self.capture_rect = None
+        self.stable_text = ""
+        self.stable_category = ""
+        self.stable_count = 0
+        self.last_signature = ""
+        self.response_attempts = 0
+        self.response_stuck_signature = ""
+        self.last_response_click = 0.0
+        self.e_retry_signature = ""
+        self.e_retry_count = 0
+        self.e_retry_time = 0.0
+        self.last_afk_full_scan = 0.0
+        self.last_task_scan = 0.0
+        self.last_prompt_crop_scan = 0.0
+        self.last_progress_key = ""
+        self.last_progress_time = time.monotonic()
+
+    def request_scan_refresh(self, reason: str = "Switched tabs"):
+        """Ask the scanner to clear its caches and rescan fresh on its next cycle."""
+        with self._scan_refresh_lock:
+            self._scan_refresh_reason = reason
+            self._scan_refresh_requested = True
+
+    def apply_scan_refresh(self) -> bool:
+        """Apply a pending tab-switch refresh at a safe point in the scan loop."""
+        with self._scan_refresh_lock:
+            if not self._scan_refresh_requested:
+                return False
+            reason = self._scan_refresh_reason or "Scan refresh requested"
+            self._scan_refresh_requested = False
+            self._scan_refresh_reason = ""
+        self.clear_scan_caches()
+        self.log_throttled(
+            "scan_refresh",
+            f"{reason}; cleared cached scan regions and retry state, rescanning fresh.",
+        )
+        return True
+
+    def capture_frame(self) -> np.ndarray:
+        """Capture the active display and remember its screen rect for clicks."""
+        image, rect = self.capture_backend.capture()
+        if rect is not None:
+            self.capture_rect = rect
+        return image
+
     def maybe_nudge_idle(self):
         """Reset Roblox's idle timer with a one-pixel pointer move."""
         if not self.get_automatic():
@@ -1809,38 +1529,21 @@ class TaskAssistant:
             self.idle_nudge_logged = True
             self.emit("Anti-idle enabled: nudging the pointer every 4 minutes while scanning.")
         try:
-            x, y = pyautogui.position()
-            width, _ = pyautogui.size()
-            target_x = x + 1 if x + 1 < width else x - 1
-            if target_x != x and self.move_pointer(target_x, y):
+            x, y = self.input_backend.pointer_position()
+            bounds = self.input_backend.bounds()
+            target_x = nudge_pointer_target(x, y, bounds)
+            if target_x is not None and self.move_pointer(target_x, y):
                 self.move_pointer(x, y)
         except Exception:
             pass
 
     def reset_scan_state(self, message: str):
         """Drop cached crops and retry state after a long unproductive stretch."""
-        self.cached_monitor_roi = None
-        self.cached_phone_roi = None
-        self.last_prompt_roi = None
-        self.stable_text = ""
-        self.stable_category = ""
-        self.stable_count = 0
-        self.last_signature = ""
-        self.response_attempts = 0
-        self.response_stuck_signature = ""
-        self.last_response_click = 0.0
+        self.clear_scan_caches()
         self.pending_monitor_interaction = False
         self.copy_task_completed = False
         self.e_prompt_latched = False
         self.last_e_prompt = ""
-        self.e_retry_signature = ""
-        self.e_retry_count = 0
-        self.e_retry_time = 0.0
-        self.last_afk_full_scan = 0.0
-        self.last_task_scan = 0.0
-        self.last_prompt_crop_scan = 0.0
-        self.last_progress_key = ""
-        self.last_progress_time = time.monotonic()
         self.emit(message)
 
     def maybe_recover_stalled_scan(self, now: float):
@@ -1899,8 +1602,8 @@ class TaskAssistant:
             if not roi:
                 continue
             try:
-                if self.vision_ocr.ready:
-                    snapshot = self.vision_ocr.read(image, roi=roi)
+                if self.fast_ocr.ready:
+                    snapshot = self.fast_ocr.read(image, roi=roi)
                 else:
                     snapshot = read_screen(image, roi=roi, timeout=0.55, psm=6, max_width=1500)
             except Exception:
@@ -1927,9 +1630,9 @@ class TaskAssistant:
         return None
 
     def scan_e_prompt(self, image: np.ndarray, timeout=E_PROMPT_OCR_TIMEOUT):
-        """Use full-frame Vision text, then focused Tesseract when not ready."""
-        if self.vision_ocr.ready:
-            snapshot = self.vision_ocr.read(image)
+        """Use full-frame fast OCR text, then focused Tesseract when not ready."""
+        if self.fast_ocr.ready:
+            snapshot = self.fast_ocr.read(image)
             prompt = find_e_prompt(snapshot)
             if prompt:
                 self.cache_e_prompt_roi(snapshot, prompt)
@@ -1981,13 +1684,28 @@ class TaskAssistant:
             )
             return False
         x, y, _ = point
-        sw, sh = pyautogui.size()
         ih, iw = snapshot.image.shape[:2]
-        screen_x, screen_y = round(x*sw/iw), round(y*sh/ih)
-        if not (0 <= screen_x < sw and 0 <= screen_y < sh):
+        if self.capture_rect is not None:
+            # Use the captured monitor's screen rect so secondary monitors,
+            # negative origins, and mixed DPI scaling map correctly.
+            screen_x, screen_y, bounds = map_image_point_to_screen(
+                x, y, iw, ih, capture_rect=self.capture_rect,
+            )
+        else:
+            left, top, right, bottom = self.input_backend.bounds()
+            screen_x, screen_y, _ = map_image_point_to_screen(
+                x, y, iw, ih,
+                fallback_size=(right - left, bottom - top),
+            )
+            screen_x += left
+            screen_y += top
+            bounds = (left, top, right, bottom)
+        left, top, right, bottom = bounds
+        if not (left <= screen_x < right and top <= screen_y < bottom):
             self.log_throttled(
                 "click_coordinates",
-                f"Could not click {label}: detected screen position was outside the display bounds.",
+                f"Could not click {label}: detected screen position ({screen_x}, {screen_y}) "
+                "was outside the active display bounds.",
             )
             return False
         if sys.platform == "darwin" and macos_accessibility_granted() is False:
@@ -1998,16 +1716,45 @@ class TaskAssistant:
             )
             return False
         if not self.move_pointer(screen_x, screen_y):
-            # macOS drops posted mouse events when the process is not trusted,
-            # so the click never happens. Say that instead of claiming success.
-            self.log_throttled(
-                "click_dropped",
-                "macOS did not apply the click; the pointer never moved. Accessibility is "
-                "probably not trusted for this launch, so quit and reopen RTA.",
-            )
+            if sys.platform == "win32":
+                self.log_throttled(
+                    "click_dropped",
+                    "Windows did not apply the click; the pointer never reached "
+                    f"({screen_x}, {screen_y}). See the pointer input details above.",
+                )
+            else:
+                # macOS drops posted mouse events when the process is not
+                # trusted, so the click never happens. Say that instead of
+                # claiming success.
+                self.log_throttled(
+                    "click_dropped",
+                    "macOS did not apply the click; the pointer never moved. Accessibility is "
+                    "probably not trusted for this launch, so quit and reopen RTA.",
+                )
             return False
+        if sys.platform == "win32":
+            # Hover briefly after the verified move, confirm the cursor stayed
+            # on the reply, then send separate down/up events via SendInput.
+            try:
+                time.sleep(WINDOWS_MOUSE_HOVER_SECONDS)
+                self.input_backend.confirm_pointer(screen_x, screen_y)
+            except Exception as exc:
+                self.log_throttled(
+                    "click_pointer_lost",
+                    f"Windows pointer check failed before clicking {label}: {exc}",
+                )
+                return False
         self.emit(f"Selecting response: {label} at ({screen_x}, {screen_y}).")
-        pyautogui.click(_pause=False)
+        try:
+            self.input_backend.click()
+        except Exception as exc:
+            if sys.platform == "win32":
+                self.log_throttled(
+                    "click_input",
+                    f"Windows did not send the click for {label}: {exc}",
+                )
+                return False
+            raise
         self.last_action = time.time()
         return True
 
@@ -2015,22 +1762,20 @@ class TaskAssistant:
         """Move the pointer and confirm the system applied it.
 
         CGEvent posts are dropped silently when Accessibility trust is missing,
-        which used to look like a successful click in the Activity Log.
+        which used to look like a successful click in the Activity Log. On
+        Windows, SendInput uses absolute virtual-desktop coordinates and checks
+        GetCursorPos so multi-monitor and DPI scaling clicks land correctly.
         """
-        for _ in range(2):
-            try:
-                pyautogui.moveTo(x, y, _pause=False)
-            except Exception:
-                return False
-            deadline = time.monotonic() + 0.2
-            while True:
-                px, py = pyautogui.position()
-                if abs(px - x) <= 1 and abs(py - y) <= 1:
-                    return True
-                if time.monotonic() >= deadline:
-                    break
-                time.sleep(0.02)
-        return False
+        try:
+            self.input_backend.move_pointer(x, y)
+            return True
+        except Exception as exc:
+            if sys.platform == "win32":
+                self.log_throttled(
+                    "pointer_input",
+                    f"Windows could not move the pointer to ({x}, {y}): {exc}",
+                )
+            return False
 
     def _response_matches(
         self, point, label: str, category: str, snapshot: OCRSnapshot,
@@ -2064,20 +1809,30 @@ class TaskAssistant:
     def response_still_visible(self, point, label: str, category: str) -> bool:
         """Recheck a response found in an older frame before clicking it.
 
-        Falls back to trusting the earlier detection if Vision is unavailable,
+        Falls back to trusting the earlier detection if fast OCR is unavailable,
         so platforms using Tesseract keep their existing behaviour.
         """
-        if not self.vision_ocr.ready:
+        if not self.fast_ocr.ready:
             return True
         try:
-            image = capture_screen()
-            fresh = self.vision_ocr.read(image)
+            image, fresh_rect = self.capture_backend.capture()
+        except Exception:
+            return True
+        if (
+            fresh_rect is not None and self.capture_rect is not None
+            and tuple(fresh_rect) != tuple(self.capture_rect)
+        ):
+            # The active monitor changed between the scan and this recheck;
+            # skip the click and let the next full scan remap the coordinates.
+            return False
+        try:
+            fresh = self.fast_ocr.read(image)
         except Exception:
             return True
         if self._response_matches(point, label, category, fresh, image.shape):
             return True
         # Points found by the focused Tesseract fallback are exactly the ones
-        # Vision's full-frame pass tends to miss, so a Vision-only recheck
+        # the fast full-frame pass tends to miss, so a fast-OCR-only recheck
         # would veto valid clicks forever. Verify with the same focused
         # scans on this fresh frame before deciding the response is gone.
         if category == "copy":
@@ -2252,12 +2007,12 @@ class TaskAssistant:
             point = find_response(snapshot, "desk")
             if not point:
                 # Short italic replies ("Will do.") are the ones both engines
-                # lose most often: cropping makes them larger for Vision, and
+                # lose most often: cropping makes them larger for fast OCR, and
                 # the low confidence floor keeps faint italic text instead of
                 # dropping it before the positive-reply check.
-                if self.vision_ocr.ready:
+                if self.fast_ocr.ready:
                     try:
-                        response_snapshot = self.vision_ocr.read(
+                        response_snapshot = self.fast_ocr.read(
                             snapshot.image, roi=RESPONSE_ROI
                         )
                         point = find_response(
@@ -2265,7 +2020,10 @@ class TaskAssistant:
                         )
                         if point:
                             snapshot = response_snapshot
-                            self.emit("Found a short positive reply in the focused Vision scan.")
+                            self.emit(
+                                f"Found a short positive reply in the focused "
+                                f"{self.ocr_name} scan."
+                            )
                     except RuntimeError:
                         pass
             if not point:
@@ -2320,9 +2078,9 @@ class TaskAssistant:
                 prompt = None
                 followup_snapshot = None
                 try:
-                    followup_image = capture_screen()
-                    if self.vision_ocr.ready:
-                        followup_snapshot = self.vision_ocr.read(followup_image)
+                    followup_image = self.capture_frame()
+                    if self.fast_ocr.ready:
+                        followup_snapshot = self.fast_ocr.read(followup_image)
                     else:
                         followup_snapshot = read_screen(
                             followup_image, roi=PROMPT_ROI, timeout=0.55,
@@ -2340,8 +2098,8 @@ class TaskAssistant:
                 followup_crop_text = ""
                 if followup_snapshot is not None:
                     try:
-                        if self.vision_ocr.ready:
-                            crop_snapshot = self.vision_ocr.read(
+                        if self.fast_ocr.ready:
+                            crop_snapshot = self.fast_ocr.read(
                                 followup_image, roi=prompt_roi
                             )
                         else:
@@ -2439,6 +2197,15 @@ class TaskAssistant:
             else ""
         )
         retry_limit = E_MAX_ATTEMPTS
+
+        def lost_roblox_focus() -> bool:
+            if sys.platform == "win32":
+                return not frontmost_app_is_roblox()
+            return (
+                target_process_id is not None
+                and frontmost_roblox_process_id() != target_process_id
+            )
+
         while attempt < retry_limit and not self.stop_event.is_set():
             attempt += 1
             started = time.monotonic()
@@ -2460,7 +2227,7 @@ class TaskAssistant:
                     while time.monotonic() - started < hold_seconds:
                         if self.stop_event.is_set():
                             break
-                        if target_process_id is not None and frontmost_roblox_process_id() != target_process_id:
+                        if lost_roblox_focus():
                             self.emit("Roblox lost foreground focus; releasing E immediately.")
                             break
                         time.sleep(min(0.10, hold_seconds - (time.monotonic() - started)))
@@ -2468,7 +2235,7 @@ class TaskAssistant:
                     while time.monotonic() - started < E_HOLD_MIN_SECONDS:
                         if self.stop_event.is_set():
                             break
-                        if target_process_id is not None and frontmost_roblox_process_id() != target_process_id:
+                        if lost_roblox_focus():
                             self.emit("Roblox lost foreground focus; releasing E immediately.")
                             break
                         time.sleep(min(0.10, E_HOLD_MIN_SECONDS - (time.monotonic() - started)))
@@ -2479,7 +2246,13 @@ class TaskAssistant:
                     # Send a best-effort system key-up too, so an input backend
                     # error cannot leave E logically held after the attempt.
                     try:
-                        pyautogui.keyUp("e", _pause=False)
+                        key_e = getattr(self.input_backend, "key_e", None)
+                        if key_e is not None:
+                            key_e(False)
+                        elif sys.platform == "win32":
+                            windows_send_e_key(False)
+                        else:
+                            pyautogui.keyUp("e", _pause=False)
                     except Exception:
                         pass
                     self.emit(f"E release needed a fallback key-up: {exc}")
@@ -2494,9 +2267,9 @@ class TaskAssistant:
             # that the follow-up scan uses, never a new full-screen scan.
             prompt_roi = expected_roi or self.last_prompt_roi or PROMPT_ROI
             try:
-                probe_image = capture_screen()
-                if self.vision_ocr.ready:
-                    probe = self.vision_ocr.read(probe_image, roi=prompt_roi)
+                probe_image = self.capture_frame()
+                if self.fast_ocr.ready:
+                    probe = self.fast_ocr.read(probe_image, roi=prompt_roi)
                 else:
                     probe = read_screen(
                         probe_image, roi=prompt_roi, timeout=E_PROMPT_OCR_TIMEOUT,
@@ -2539,9 +2312,9 @@ class TaskAssistant:
                 # transition is not mistaken for a missed key press.
                 time.sleep(0.25)
                 try:
-                    confirm_image = capture_screen()
-                    if self.vision_ocr.ready:
-                        confirm = self.vision_ocr.read(confirm_image, roi=prompt_roi)
+                    confirm_image = self.capture_frame()
+                    if self.fast_ocr.ready:
+                        confirm = self.fast_ocr.read(confirm_image, roi=prompt_roi)
                     else:
                         confirm = read_screen(
                             confirm_image, roi=prompt_roi,
@@ -2598,6 +2371,7 @@ class TaskAssistant:
         while not self.stop_event.is_set():
             cycle_started = time.monotonic()
             try:
+                self.apply_scan_refresh()
                 if not self.check_frontmost():
                     self.stable_text, self.stable_category, self.stable_count = "", "", 0
                     self.last_signature = ""
@@ -2607,15 +2381,15 @@ class TaskAssistant:
                     self.wait_for_next_scan(cycle_started)
                     continue
                 self.maybe_nudge_idle()
-                image = capture_screen()
+                ensure_ready = getattr(self.fast_ocr, "ensure_ready", None)
+                if ensure_ready is not None:
+                    ensure_ready()
+                image = self.capture_frame()
                 self.last_capture_time = time.monotonic()
-                if self.vision_ocr.ready and not self.vision_ready_reported:
-                    self.emit("Apple Vision fast OCR ready; using full-frame detection.")
-                    self.vision_ready_reported = True
-                prompt = None
-                snapshot = None
-                prompt_region_checked = False
-                vision_used = False
+                if self.fast_ocr.ready and not self.fast_ocr_ready_reported:
+                    self.emit(f"{self.ocr_name} fast OCR ready; using full-frame detection.")
+                    self.fast_ocr_ready_reported = True
+                scan = ScanResult()
                 cached_result = self.scan_cached_prompt_regions(image) if self.afk_mode else None
                 if self.afk_mode and cached_result is None:
                     now = time.monotonic()
@@ -2624,23 +2398,23 @@ class TaskAssistant:
                         continue
                     self.last_afk_full_scan = now
                 if cached_result is not None:
-                    snapshot, category, visible, prompt = cached_result
-                    prompt_region_checked = True
-                # If both AFK crops miss, use the normal full-area Vision/Tesseract scan.
-                elif self.vision_ocr.ready:
+                    scan.snapshot, scan.category, scan.visible, scan.prompt = cached_result
+                    scan.prompt_region_checked = True
+                # If both AFK crops miss, use the normal full-area fast OCR/Tesseract scan.
+                elif self.fast_ocr.ready:
                     try:
-                        snapshot = self.vision_ocr.read(image)
-                        vision_used = True
-                        prompt_region_checked = True
-                        prompt = find_e_prompt(snapshot)
-                        category = classify_task(snapshot.text)
-                        visible = dialogue_visible(snapshot, category)
-                        if prompt:
-                            category, visible = "desk", False
-                        elif category == "unknown":
-                            snapshot = None
-                            vision_used = False
-                        elif category == "desk" and not visible:
+                        scan.snapshot = self.fast_ocr.read(image)
+                        scan.fast_ocr_used = True
+                        scan.prompt_region_checked = True
+                        scan.prompt = find_e_prompt(scan.snapshot)
+                        scan.category = classify_task(scan.snapshot.text)
+                        scan.visible = dialogue_visible(scan.snapshot, scan.category)
+                        if scan.prompt:
+                            scan.category, scan.visible = "desk", False
+                        elif scan.category == "unknown":
+                            scan.snapshot = None
+                            scan.fast_ocr_used = False
+                        elif scan.category == "desk" and not scan.visible:
                             # Task-step HUD text can identify the work before
                             # its reply card is readable; check the lower card.
                             now = time.monotonic()
@@ -2655,32 +2429,32 @@ class TaskAssistant:
                                     except RuntimeError:
                                         continue
                                     if dialogue_visible(reply_scan, "desk"):
-                                        snapshot, visible = reply_scan, True
+                                        scan.snapshot, scan.visible = reply_scan, True
                                         break
                     except RuntimeError as exc:
                         self.log_throttled(
-                            "vision_ocr", f"Vision OCR unavailable; using Tesseract fallback: {exc}",
+                            "fast_ocr",
+                            f"{self.ocr_name} unavailable; using Tesseract fallback: {exc}",
                         )
-                        snapshot = None
-                        vision_used = False
-                        self.vision_ocr.ready = False
+                        scan.snapshot = None
+                        scan.fast_ocr_used = False
                 else:
-                    # Tesseract remains the fallback while Vision is building
-                    # or if the native helper cannot start on this Mac.
+                    # Tesseract remains the fallback while fast OCR is building
+                    # or if its native backend cannot start on this system.
                     try:
-                        prompt_snapshot, prompt = self.scan_e_prompt(image)
-                        prompt_region_checked = True
-                        if prompt:
-                            snapshot = prompt_snapshot
-                            category, visible = "desk", False
+                        prompt_snapshot, scan.prompt = self.scan_e_prompt(image)
+                        scan.prompt_region_checked = True
+                        if scan.prompt:
+                            scan.snapshot = prompt_snapshot
+                            scan.category, scan.visible = "desk", False
                     except RuntimeError as exc:
                         self.log_throttled(
                             "prompt_ocr_timeout",
                             f"Prompt scan timed out; trying the wider task area: {exc}",
                         )
-                if snapshot is None:
+                if scan.snapshot is None:
                     # Full-frame OCR can miss the small E badge. Crop the badge
-                    # area first so Vision sees it larger, then let Tesseract
+                    # area first so fast OCR sees it larger, then let Tesseract
                     # read the crop before the throttled full-frame scan.
                     now = time.monotonic()
                     if now - self.last_prompt_crop_scan >= E_PROMPT_CROP_INTERVAL:
@@ -2688,9 +2462,9 @@ class TaskAssistant:
                         prompt_roi = self.last_prompt_roi or PROMPT_ROI
                         crop_snapshot = None
                         crop_prompt = None
-                        if self.vision_ocr.ready:
+                        if self.fast_ocr.ready:
                             try:
-                                crop_snapshot = self.vision_ocr.read(image, roi=prompt_roi)
+                                crop_snapshot = self.fast_ocr.read(image, roi=prompt_roi)
                                 crop_prompt = find_e_prompt(crop_snapshot)
                             except RuntimeError:
                                 crop_snapshot = None
@@ -2705,31 +2479,31 @@ class TaskAssistant:
                             except RuntimeError:
                                 crop_prompt = None
                         if crop_prompt:
-                            snapshot = crop_snapshot
-                            prompt = crop_prompt
-                            category, visible = "desk", False
+                            scan.snapshot = crop_snapshot
+                            scan.prompt = crop_prompt
+                            scan.category, scan.visible = "desk", False
                             self.cache_e_prompt_roi(crop_snapshot, crop_prompt)
-                    if snapshot is None:
+                    if scan.snapshot is None:
                         if now - self.last_task_scan < TASK_SCAN_INTERVAL:
                             self.wait_for_next_scan(cycle_started)
                             continue
                         self.last_task_scan = now
-                        snapshot = read_screen(image)
+                        scan.snapshot = read_screen(image)
                     if self.stop_event.is_set():
                         break
-                    category = classify_task(snapshot.text)
-                    if category == "unknown":
+                    scan.category = classify_task(scan.snapshot.text)
+                    if scan.category == "unknown":
                         try:
                             task_step = read_screen(
                                 image, roi=TASK_STEP_ROI, timeout=1.2,
                                 psm=7, max_width=1100,
                             )
-                            category = classify_task(task_step.text)
+                            scan.category = classify_task(task_step.text)
                         except RuntimeError as exc:
                             self.log_throttled(
                                 "task_step_ocr", f"Task-step OCR timed out; using the wider scan only: {exc}"
                             )
-                    if category == "unknown":
+                    if scan.category == "unknown":
                         # Dialogue cards can sit on either side of the avatar.
                         # A wider block-oriented pass recovers text outside the
                         # central sparse OCR crop without affecting known tasks.
@@ -2740,26 +2514,30 @@ class TaskAssistant:
                             )
                             dialogue_category = classify_task(dialogue_scan.text)
                             if dialogue_category != "unknown":
-                                snapshot = dialogue_scan
-                                category = dialogue_category
+                                scan.snapshot = dialogue_scan
+                                scan.category = dialogue_category
                         except RuntimeError as exc:
                             self.log_throttled(
                                 "dialogue_ocr", f"Focused dialogue scan timed out; retrying the usual scan: {exc}"
                             )
-                    visible = dialogue_visible(snapshot, category)
-                    if not prompt and not vision_used:
-                        prompt = find_e_prompt(snapshot)
-                    if prompt:
-                        self.cache_e_prompt_roi(snapshot, prompt)
-                    if not prompt and not visible and not prompt_region_checked:
+                    scan.visible = dialogue_visible(scan.snapshot, scan.category)
+                    if not scan.prompt and not scan.fast_ocr_used:
+                        scan.prompt = find_e_prompt(scan.snapshot)
+                    if scan.prompt:
+                        self.cache_e_prompt_roi(scan.snapshot, scan.prompt)
+                    if not scan.prompt and not scan.visible and not scan.prompt_region_checked:
                         # Retry the center after a transient prompt OCR timeout.
                         try:
                             prompt_snapshot, prompt = self.scan_e_prompt(image)
                             if prompt:
-                                snapshot = prompt_snapshot
-                                category, visible = "desk", False
+                                scan.snapshot = prompt_snapshot
+                                scan.category, scan.visible = "desk", False
+                                scan.prompt = prompt
                         except RuntimeError:
                             pass
+                snapshot, category, visible, prompt = (
+                    scan.snapshot, scan.category, scan.visible, scan.prompt
+                )
                 self.report_scan_state(snapshot, category, visible, prompt)
                 now = time.monotonic()
                 if prompt:

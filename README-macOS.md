@@ -1,6 +1,6 @@
 # Radiant Task Assistant
 
-**Radiant Task Assistant (RTA)** is a desktop helper for the E prompts and desk tasks in the Roblox game **Southwest Florida**. Those detection and task-response features are specific to that game. The Autoclicker is a separate configurable tool, and the Macro Recorder is its own feature area. On macOS, RTA uses Apple Vision fast OCR with Tesseract for focused checks and fallback; on Windows, it uses Tesseract. Text positions and task rules locate dialogue, choices, and labelled action prompts. The scanner is experimental; use monitor-only mode first and supervise it while it runs. RTA is an unofficial helper and is not affiliated with Roblox Corporation; automation may violate the game's rules and risk your account. Screen reading happens locally on your Mac; the only network activity is optional update checks against GitHub releases.
+**Radiant Task Assistant (RTA)** is a desktop helper for the E prompts and desk tasks in the Roblox game **Southwest Florida**. Those detection and task-response features are specific to that game. The Autoclicker is a separate configurable tool, and the Macro Recorder is its own feature area. On macOS, RTA uses Apple Vision fast OCR with Tesseract for focused checks and fallback; on Windows, it uses built-in Windows OCR with Tesseract as fallback. Text positions and task rules locate dialogue, choices, and labelled action prompts. The scanner is experimental; use monitor-only mode first and supervise it while it runs. RTA is an unofficial helper and is not affiliated with Roblox Corporation; automation may violate the game's rules and risk your account. Screen reading happens locally on your Mac; the only network activity is optional update checks against GitHub releases.
 
 ## Requirements
 
@@ -93,7 +93,7 @@ The app includes a **Changelog** button at the bottom of the main window. The fu
 
 ## Updating
 
-The main scanner and version are in `roblox_task_assistant.py`; the Qt interface is in `roblox_task_assistant_qt.py`. When preparing a new release, update `APP_VERSION` in the scanner module, the Inno Setup fallback version in `Radiant Task Assistant.iss`, and add a matching `## <version>` section to `CHANGELOG.md` — the release workflow checks that they agree with the release tag. The launcher runs the project-local `.venv` when it exists.
+The main scanner and version are in `roblox_task_assistant.py`; Windows capture/input adapters are in `rta_platform.py`, the OCR data model and scan state are in `rta_model.py`, OCR engines are in `rta_ocr.py`, and the Qt interface is in `roblox_task_assistant_qt.py`. When preparing a new release, update `APP_VERSION` in the scanner module, the Inno Setup fallback version in `Radiant Task Assistant.iss`, and add a matching `## <version>` section to `CHANGELOG.md` — the release workflow checks that they agree with the release tag. The launcher runs the project-local `.venv` when it exists.
 
 ## License
 

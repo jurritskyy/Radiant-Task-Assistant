@@ -1901,7 +1901,7 @@ class TaskAssistantWindow(QMainWindow):
         guide_layout.setSpacing(10)
         if sys.platform == "win32":
             quick_start = "1. Open Roblox and leave it visible in your normal desktop session. 2. Turn on Developer tools to show Automatic actions and shortcut settings. 3. Turn Automatic actions off to monitor without input, or on to allow clicks and key presses. 4. Start scanning and keep Roblox in front."
-            screen_reading = "Windows scans the screen with Tesseract OCR. RTA searches common install locations automatically. If it is missing, choose Install when prompted to install it with winget, or use the linked installer page if winget is unavailable."
+            screen_reading = "Windows reads the screen with built-in Windows OCR for fast full-frame scans, with Tesseract for focused checks and fallback. RTA searches common Tesseract install locations automatically. If it is missing, choose Install when prompted to install it with winget, or use the linked installer page if winget is unavailable."
         else:
             quick_start = "1. Open Roblox and leave it visible. 2. Allow screen capture and input access for RTA in System Settings > Privacy & Security: Screen Recording, Accessibility, and Input Monitoring for global shortcuts. Quit and reopen RTA after changing permissions. 3. Turn on Developer tools to show Automatic actions and shortcut settings. 4. Turn Automatic actions off to monitor without input, or on to allow clicks and key presses. 5. Start scanning and keep Roblox in front."
             screen_reading = "Apple Vision reads the full screen, with Tesseract for focused checks and fallback. RTA searches common Homebrew locations automatically, including when launched from Finder. If Tesseract is missing, choose Install when prompted to install it with Homebrew."
@@ -2456,7 +2456,17 @@ class TaskAssistantWindow(QMainWindow):
         layout.addLayout(row)
 
     def open_tab(self, tab_name):
+        previous_tab = getattr(self, "active_tab_name", "")
         self.active_tab_name = tab_name
+        if previous_tab and previous_tab != tab_name:
+            # Drop cached OCR crops, retry counters, and stall state so the
+            # scanner rescans fresh after a tab switch instead of reusing
+            # stale regions from before.
+            assistant = getattr(self, "assistant", None)
+            if assistant is not None:
+                assistant.request_scan_refresh(
+                    f"Switched to {tab_name}; refreshing scan cache"
+                )
         self._refresh_uptime_labels()
         for name, button in self.tab_buttons.items():
             button.setObjectName("activeTab" if name == tab_name else "tabButton")
