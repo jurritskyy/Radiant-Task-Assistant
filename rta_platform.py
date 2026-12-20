@@ -37,7 +37,6 @@ INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
 VK_E = 0x45
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-MONITOR_DEFAULTTOPRIMARY = 1
 MONITOR_DEFAULTTONEAREST = 2
 WINDOWS_CLICK_HOLD_SECONDS = 0.045
 
@@ -200,26 +199,25 @@ def windows_monitor_rect() -> tuple[int, int, int, int]:
     try:
         user32 = _windows_user32()
         hwnd = user32.GetForegroundWindow()
-        monitor = user32.MonitorFromWindow(
-            hwnd, MONITOR_DEFAULTTONEAREST if hwnd else MONITOR_DEFAULTTOPRIMARY
-        )
-        if monitor:
-            info = _WinMonitorInfo()
-            info.cbSize = ctypes.sizeof(_WinMonitorInfo)
-            if user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
-                rect = info.rcMonitor
-                width = int(rect.right - rect.left)
-                height = int(rect.bottom - rect.top)
-                if width > 0 and height > 0:
-                    return int(rect.left), int(rect.top), width, height
-    except Exception:
-        pass
-    user32 = _windows_user32()
-    return (
-        0, 0,
-        max(1, int(user32.GetSystemMetrics(0))),
-        max(1, int(user32.GetSystemMetrics(1))),
-    )
+        if not hwnd:
+            raise RuntimeError("Windows returned no foreground window.")
+        monitor = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        if not monitor:
+            raise RuntimeError("Windows could not identify the foreground window's monitor.")
+        info = _WinMonitorInfo()
+        info.cbSize = ctypes.sizeof(_WinMonitorInfo)
+        if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            raise RuntimeError("Windows could not read the foreground monitor information.")
+        rect = info.rcMonitor
+        width = int(rect.right - rect.left)
+        height = int(rect.bottom - rect.top)
+        if width <= 0 or height <= 0:
+            raise RuntimeError("Windows returned an invalid foreground monitor rectangle.")
+        return int(rect.left), int(rect.top), width, height
+    except Exception as exc:
+        raise RuntimeError(
+            f"Windows could not determine the foreground monitor; scanning was skipped: {exc}"
+        ) from exc
 
 
 def windows_absolute_mouse_coords(

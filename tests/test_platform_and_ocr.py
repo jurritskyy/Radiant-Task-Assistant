@@ -291,6 +291,18 @@ class GeometryTests(unittest.TestCase):
         self.assertEqual(ctypes.sizeof(rta_platform._WinMonitorInfo), 40)
 
 
+class WindowsMonitorSelectionTests(unittest.TestCase):
+    def test_monitor_lookup_failure_does_not_silently_use_primary_display(self):
+        user32 = SimpleNamespace(
+            GetForegroundWindow=lambda: 1,
+            MonitorFromWindow=lambda *_args: None,
+            GetSystemMetrics=lambda *_args: self.fail("primary-display fallback used"),
+        )
+        with patch.object(rta_platform, "_windows_user32", return_value=user32):
+            with self.assertRaisesRegex(RuntimeError, "foreground monitor"):
+                rta_platform.windows_monitor_rect()
+
+
 class WindowsOcrHelperTests(unittest.TestCase):
     def test_windows_ocr_scale_upscales_small_crops(self):
         self.assertEqual(rta.windows_ocr_scale(1000, 500, 0), 2.0)
@@ -1163,6 +1175,147 @@ class WindowsOcrLifecycleTests(unittest.TestCase):
             second = backend.read(RESPONSE_IMAGE)
             self.assertEqual([word.text for word in second.words], ["Fresh"])
         self._cleanup(backend, created)
+
+
+class WindowsOcrRecoveryTests(unittest.TestCase):
+    def _new_backend(self):
+        with patch.object(rta_ocr.WindowsOCR, "_schedule_prepare", lambda self: None):
+            return rta_ocr.WindowsOCR()
+
+    def _cleanup(self, backend, workers):
+        for worker in workers:
+            worker.alive = False
+        backend.close(timeout=0.05)
+
+    def test_recognition_error_retires_worker_and_recovers(self):
+        created = []
+        fresh_words = [rta.OCRWord("Recovered", 10, 10, 80, 20, 100)]
+
+        def fail(item):
+            done = item[3]
+            done["error"] = "injected recognition error"
+            done["event"].set()
+
+        def succeed(item):
+            done = item[3]
+            done["result"] = list(fresh_words)
+            done["event"].set()
+
+        def factory():
+            handler = fail if not created else succeed
+            worker = FakeWindowsWorker(handler=handler)
+            created.append(worker)
+            return worker
+
+        with patch("rta_ocr.sys.platform", "win32"), patch(
+            "rta_ocr._WindowsOCRWorker", factory
+        ):
+            backend = self._new_backend()
+            try:
+                self.assertTrue(backend._start_worker_locked(force=True))
+                failed_worker = created[0]
+                with self.assertRaisesRegex(RuntimeError, "recognition failed"):
+                    backend.read(RESPONSE_IMAGE)
+                self.assertFalse(backend.ready)
+                self.assertIsNone(backend._worker)
+                self.assertIn("injected recognition error", backend.error)
+                self.assertIn(failed_worker, backend._retired_workers)
+
+                backend._last_prepare_attempt = 0.0
+                backend._last_worker_attempt = 0.0
+                backend.ensure_ready()
+                self.assertTrue(wait_until(lambda: backend.ready))
+                snapshot = backend.read(RESPONSE_IMAGE)
+                self.assertEqual([word.text for word in snapshot.words], ["Recovered"])
+                self.assertEqual(len(created), 2)
+            finally:
+                self._cleanup(backend, created)
+
+    def test_close_during_initialization_prevents_worker_install(self):
+        started = threading.Event()
+        created = []
+
+        def factory():
+            worker = FakeWindowsWorker(auto_init=False, started_event=started)
+            created.append(worker)
+            return worker
+
+        with patch("rta_ocr.sys.platform", "win32"), patch(
+            "rta_ocr._WindowsOCRWorker", factory
+        ), patch.object(rta_ocr, "WINDOWS_OCR_INIT_TIMEOUT_SECONDS", 2.0):
+            backend = self._new_backend()
+            backend._schedule_prepare()
+            self.assertTrue(started.wait(1.0))
+            worker = created[0]
+            backend.close(timeout=0.05)
+            self.assertTrue(backend._closed)
+            self.assertIn(None, list(worker.requests.queue))
+
+            worker.init_event.set()
+            self.assertTrue(wait_until(lambda: not backend._preparing))
+            self.assertFalse(backend.ready)
+            self.assertIsNone(backend._worker)
+            self.assertFalse(backend.ensure_ready())
+            self.assertEqual(len(created), 1)
+            self._cleanup(backend, created)
+
+    def test_close_is_not_blocked_by_recognition_wait(self):
+        created = []
+        factory = lambda: created.append(FakeWindowsWorker()) or created[-1]
+        errors = []
+        with patch("rta_ocr.sys.platform", "win32"), patch(
+            "rta_ocr._WindowsOCRWorker", factory
+        ), patch.object(rta_ocr, "WINDOWS_OCR_TIMEOUT_SECONDS", 0.6):
+            backend = self._new_backend()
+            try:
+                self.assertTrue(backend._start_worker_locked(force=True))
+                worker = created[0]
+
+                def read():
+                    try:
+                        backend.read(RESPONSE_IMAGE)
+                    except Exception as exc:
+                        errors.append(exc)
+
+                reader = threading.Thread(target=read)
+                reader.start()
+                self.assertTrue(wait_until(lambda: worker.requests.qsize() == 1))
+                started = time.monotonic()
+                backend.close(timeout=0.05)
+                self.assertLess(time.monotonic() - started, 0.35)
+                reader.join(1.0)
+                self.assertFalse(reader.is_alive())
+                self.assertTrue(errors)
+                self.assertIn("closed", str(errors[0]).lower())
+            finally:
+                self._cleanup(backend, created)
+
+    def test_english_ocr_is_preferred_when_available(self):
+        calls = []
+        english_engine = object()
+
+        class Language:
+            def __init__(self, language_tag):
+                self.language_tag = language_tag
+
+        class OcrEngine:
+            available_recognizer_languages = [Language("fr-FR")]
+
+            @staticmethod
+            def try_create_from_language(language):
+                calls.append(language.language_tag)
+                return english_engine if language.language_tag == "en-US" else None
+
+            @staticmethod
+            def try_create_from_user_profile_languages():
+                calls.append("profile")
+                return None
+
+        engine = rta_ocr._create_windows_ocr_engine(
+            SimpleNamespace(OcrEngine=OcrEngine), SimpleNamespace(Language=Language)
+        )
+        self.assertIs(engine, english_engine)
+        self.assertEqual(calls, ["en-US"])
 
 
 class WindowsOcrScalingTests(unittest.TestCase):

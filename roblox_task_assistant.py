@@ -69,7 +69,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Radiant Task Assistant"
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 MACOS_BUNDLE_ID = "com.robloxtaskassistant.rta"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
@@ -2350,8 +2350,8 @@ class TaskAssistant:
         else:
             self.emit(f"Valid labelled E prompt detected: {prompt}.")
         self.e_prompt_latched = True
-        missing_frames = 0
         attempt = 0
+        verification_outcome = "unverified"
         baseline_prompt = (
             norm(prompt)
             if norm(prompt) != "e follow-up action"
@@ -2372,7 +2372,12 @@ class TaskAssistant:
             started = time.monotonic()
             try:
                 set_e_key(True, target_process_id)
-                self.emit("Sent E key-down to Roblox; holding it for the interaction.")
+                if sys.platform == "win32":
+                    self.emit(
+                        "Windows accepted the E key-down event; holding E and checking for a prompt change."
+                    )
+                else:
+                    self.emit("Sent E key-down to Roblox; holding it for the interaction.")
             except Exception as exc:
                 self.e_prompt_latched = False
                 self.emit(f"Could not send E to Roblox: {exc}")
@@ -2462,6 +2467,7 @@ class TaskAssistant:
                 unchanged = difflib.SequenceMatcher(
                     None, baseline_prompt, current_signature
                 ).ratio() >= 0.72
+                verification_outcome = "same_prompt" if unchanged else "prompt_changed"
             else:
                 unchanged = bool(
                     expected_baseline_text
@@ -2471,12 +2477,22 @@ class TaskAssistant:
                         None, expected_baseline_text, current_crop_text
                     ).ratio() >= 0.88
                 )
+                if unchanged:
+                    verification_outcome = "same_text"
+                elif current_prompt:
+                    verification_outcome = "prompt_changed"
+                elif current_crop_text:
+                    verification_outcome = "prompt_not_recognized"
+                else:
+                    verification_outcome = "unverified"
             if not unchanged:
                 break
             if attempt < retry_limit:
                 # Confirm once more after a short pause so a normal UI
                 # transition is not mistaken for a missed key press.
                 time.sleep(0.25)
+                confirm_prompt = None
+                confirm_text = ""
                 try:
                     confirm_image = self.capture_frame()
                     confirm = self._fast_read(confirm_image, roi=prompt_roi)
@@ -2504,6 +2520,16 @@ class TaskAssistant:
                     still_unchanged = None
                 except Exception:
                     still_unchanged = None
+                if still_unchanged:
+                    verification_outcome = "same_prompt" if confirm_prompt else "same_text"
+                elif still_unchanged is False:
+                    verification_outcome = (
+                        "prompt_changed" if confirm_prompt else
+                        "prompt_not_recognized" if confirm_text else
+                        "unverified"
+                    )
+                else:
+                    verification_outcome = "unverified"
                 if still_unchanged is False:
                     break
                 if still_unchanged:
@@ -2524,7 +2550,29 @@ class TaskAssistant:
         # Do not wait out the normal task-scan interval after a phone/desk
         # interaction; the next dialogue can appear as soon as E is released.
         self.last_task_scan = 0.0
-        if self.pending_monitor_interaction:
+        if sys.platform == "win32":
+            if verification_outcome == "prompt_changed":
+                message = (
+                    "The E prompt changed after Windows accepted the key event; "
+                    "the interaction appears to have advanced."
+                )
+            elif verification_outcome in {"same_prompt", "same_text"}:
+                message = (
+                    "Windows accepted the E key event, but the original prompt "
+                    "or its crop text remained after retries; interaction was not confirmed."
+                )
+            elif verification_outcome == "prompt_not_recognized":
+                message = (
+                    "Windows accepted the E key event, but OCR no longer recognized "
+                    "the original prompt; interaction was not confirmed."
+                )
+            else:
+                message = (
+                    "Windows accepted the E key event, but OCR could not confirm "
+                    "whether Roblox responded."
+                )
+            self.emit(message)
+        elif self.pending_monitor_interaction:
             self.emit("Monitor interaction sent. Waiting for the prompt to disappear.")
         else:
             self.emit("Task/phone interaction sent. Waiting for the task dialogue.")
@@ -2555,7 +2603,11 @@ class TaskAssistant:
                 image = self.capture_frame()
                 self.last_capture_time = time.monotonic()
                 if self.fast_ocr.ready and not self.fast_ocr_ready_reported:
-                    self.emit(f"{self.ocr_name} fast OCR ready; using full-frame detection.")
+                    language = getattr(self.fast_ocr, "language_tag", "")
+                    language_note = f" ({language})" if language else ""
+                    self.emit(
+                        f"{self.ocr_name}{language_note} fast OCR ready; using full-frame detection."
+                    )
                     self.fast_ocr_ready_reported = True
                 scan = ScanResult()
                 cached_result = self.scan_cached_prompt_regions(image) if self.afk_mode else None
@@ -2792,7 +2844,7 @@ class TaskAssistant:
                 self.log_tesseract_missing()
                 self.stop_event.wait(2)
             except RuntimeError as exc:
-                self.log_throttled("ocr_timeout", f"OCR timed out; skipping this scan and retrying: {exc}")
+                self.log_throttled("scan_runtime_error", f"Scan failed; retrying: {exc}")
             except Exception as exc:
                 self.log_throttled("scan_error", f"Error while scanning: {exc}")
                 self.stop_event.wait(0.7)

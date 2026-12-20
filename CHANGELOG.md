@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.6 — Windows OCR recovery and diagnostics (2026-12-20)
+
+- Retire the Windows OCR worker after recognition failures, prevent initialization from reinstalling a worker after shutdown, and keep the backend state lock available while recognition waits. Prefer English OCR when installed and report the selected language in the scanner log.
+- Skip Windows scanning with a clear diagnostic when the foreground monitor cannot be identified instead of silently capturing the primary display.
+- Distinguish Windows accepting an E key event from OCR confirming that the in-game prompt advanced.
+
 ## 1.0.5 — Windows native OCR, multi-monitor input, and a modular scanner backend (2026-12-19)
 
 - Add built-in Windows OCR (`Windows.Media.Ocr`) as the fast full-frame scanner backend on Windows, with Tesseract for focused checks and fallback. OCR runs on a dedicated worker thread, reads a game-area crop, upscales small captures within `OcrEngine.max_image_dimension`, maps word rectangles back to screenshot pixels, and retries after transient startup failures or timeouts instead of disabling OCR permanently.

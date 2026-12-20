@@ -466,6 +466,38 @@ def windows_ocr_words_from_result(
     return words
 
 
+def _create_windows_ocr_engine(ocr, globalization):
+    """Prefer English for RTA's task dialogue, then use installed alternatives."""
+    try:
+        engine = ocr.OcrEngine.try_create_from_language(
+            globalization.Language("en-US")
+        )
+    except Exception:
+        engine = None
+    if engine is not None:
+        return engine
+
+    try:
+        engine = ocr.OcrEngine.try_create_from_user_profile_languages()
+    except Exception:
+        engine = None
+    if engine is not None:
+        return engine
+
+    try:
+        languages = ocr.OcrEngine.available_recognizer_languages
+    except Exception:
+        return None
+    for language in languages:
+        try:
+            engine = ocr.OcrEngine.try_create_from_language(language)
+        except Exception:
+            continue
+        if engine is not None:
+            return engine
+    return None
+
+
 class _WindowsOCRWorker(threading.Thread):
     """Own all WinRT OCR calls on one thread to avoid thread-mode errors."""
 
@@ -476,6 +508,7 @@ class _WindowsOCRWorker(threading.Thread):
         self.init_error = ""
         self.init_error_kind = ""
         self.engine = None
+        self.language_tag = ""
         self.max_dimension = 0
 
     def run(self):
@@ -496,16 +529,7 @@ class _WindowsOCRWorker(threading.Thread):
                 self.init_error = f"Windows OCR could not start: {exc}"
                 return
             try:
-                engine = ocr.OcrEngine.try_create_from_user_profile_languages()
-                if engine is None:
-                    for language in ocr.OcrEngine.available_recognizer_languages:
-                        engine = ocr.OcrEngine.try_create_from_language(language)
-                        if engine is not None:
-                            break
-                if engine is None:
-                    engine = ocr.OcrEngine.try_create_from_language(
-                        globalization.Language("en-US")
-                    )
+                engine = _create_windows_ocr_engine(ocr, globalization)
                 if engine is None:
                     self.init_error_kind = "language"
                     self.init_error = (
@@ -515,6 +539,10 @@ class _WindowsOCRWorker(threading.Thread):
                     )
                     return
                 self.engine = engine
+                try:
+                    self.language_tag = str(engine.language.language_tag)
+                except Exception:
+                    self.language_tag = ""
                 self.max_dimension = int(ocr.OcrEngine.max_image_dimension) or 0
                 modules = (imaging, streams)
             except Exception as exc:
@@ -593,13 +621,17 @@ class WindowsOCR:
         self.ready = False
         self.error = ""
         self.init_error_kind = ""
+        self.language_tag = ""
         self.lock = threading.Lock()
+        self._read_lock = threading.Lock()
         self._worker = None
+        self._starting_worker = None
         self._retired_workers = []
         self._last_worker_attempt = 0.0
         self._prepare_lock = threading.Lock()
         self._preparing = False
         self._last_prepare_attempt = 0.0
+        self._closed = False
         if sys.platform != "win32":
             self.error = "Windows OCR is only available on Windows; using Tesseract."
             self.init_error_kind = "platform"
@@ -660,8 +692,10 @@ class WindowsOCR:
         return worker
 
     def _schedule_prepare(self):
+        if self._closed:
+            return
         with self._prepare_lock:
-            if self._preparing:
+            if self._preparing or self._closed:
                 return
             self._preparing = True
         threading.Thread(
@@ -675,6 +709,8 @@ class WindowsOCR:
         now = time.monotonic()
         should_prepare = False
         with self.lock:
+            if self._closed:
+                return False
             self._reap_retired_locked()
             if self.ready:
                 if self._worker_alive(self._worker):
@@ -718,6 +754,8 @@ class WindowsOCR:
     def _start_worker_locked(self, force: bool = False) -> bool:
         """Start a fresh worker; never called from the scanner read path."""
         with self.lock:
+            if self._closed:
+                return False
             self._reap_retired_locked()
             if self.ready and self._worker_alive(self._worker):
                 return True
@@ -738,9 +776,11 @@ class WindowsOCR:
                 return False
             self._last_worker_attempt = now
             worker = _WindowsOCRWorker()
+            self._starting_worker = worker
             try:
                 worker.start()
             except Exception as exc:
+                self._starting_worker = None
                 self.ready = False
                 self.init_error_kind = "startup"
                 self.error = f"Windows OCR could not start: {exc}"
@@ -749,12 +789,20 @@ class WindowsOCR:
             initialized = worker.init_event.wait(WINDOWS_OCR_INIT_TIMEOUT_SECONDS)
         except Exception as exc:
             with self.lock:
+                if self._starting_worker is worker:
+                    self._starting_worker = None
                 self._retire_worker_locked(worker)
                 self.ready = False
                 self.init_error_kind = "startup"
                 self.error = f"Windows OCR could not start: {exc}"
             return False
         with self.lock:
+            if self._starting_worker is worker:
+                self._starting_worker = None
+            if self._closed or worker in self._retired_workers:
+                if worker not in self._retired_workers:
+                    self._retire_worker_locked(worker)
+                return False
             if not initialized:
                 self._retire_worker_locked(worker)
                 self.ready = False
@@ -785,6 +833,7 @@ class WindowsOCR:
             self.ready = True
             self.error = ""
             self.init_error_kind = ""
+            self.language_tag = getattr(worker, "language_tag", "")
             return True
 
     def read(self, image: np.ndarray, roi=None) -> OCRSnapshot:
@@ -794,72 +843,93 @@ class WindowsOCR:
         x0, y0 = max(0, int(width * left)), max(0, int(height * top))
         x1, y1 = min(width, int(width * right)), min(height, int(height * bottom))
         crop = image[y0:y1, x0:x1]
-        with self.lock:
-            self._reap_retired_locked()
-            worker = self._worker
-            if worker is not None and not self._worker_alive(worker):
-                self._retire_active_worker_locked(
-                    self.error or "Windows OCR worker stopped; restarting."
-                )
-                worker = None
-            if worker is None or not self.ready:
-                if worker is not None:
+        with self._read_lock:
+            with self.lock:
+                self._reap_retired_locked()
+                if self._closed:
+                    raise RuntimeError(self.error or "Windows OCR backend is closed.")
+                worker = self._worker
+                if worker is not None and not self._worker_alive(worker):
                     self._retire_active_worker_locked(
+                        self.error or "Windows OCR worker stopped; restarting."
+                    )
+                    worker = None
+                if worker is None or not self.ready:
+                    if worker is not None:
+                        self._retire_active_worker_locked(
+                            self.error or "Windows OCR is not ready; using Tesseract for this scan."
+                        )
+                    self.ready = False
+                    raise RuntimeError(
                         self.error or "Windows OCR is not ready; using Tesseract for this scan."
                     )
-                self.ready = False
-                raise RuntimeError(
-                    self.error or "Windows OCR is not ready; using Tesseract for this scan."
-                )
-            if crop.size == 0:
-                return OCRSnapshot("", [], image, (x0, y0, x1, y1))
-            done = {"event": threading.Event(), "result": None, "error": ""}
-            try:
-                worker.requests.put((crop, x0, y0, done))
-            except Exception as exc:
-                self._retire_active_worker_locked(
-                    f"Windows OCR could not queue a scan: {exc}"
-                )
-                raise RuntimeError(self.error) from exc
-            if not done["event"].wait(WINDOWS_OCR_TIMEOUT_SECONDS):
-                # WinRT's async call can stall on a driver/game hitch. Retire the
-                # worker so the next asynchronous prepare starts a fresh one; the
-                # old daemon thread exits when its native call returns. Mark
-                # unavailable so the scanner uses Tesseract meanwhile.
-                if self._worker is worker:
+                if crop.size == 0:
+                    return OCRSnapshot("", [], image, (x0, y0, x1, y1))
+                done = {"event": threading.Event(), "result": None, "error": ""}
+                try:
+                    worker.requests.put((crop, x0, y0, done))
+                except Exception as exc:
                     self._retire_active_worker_locked(
-                        "Windows OCR timed out; replacing the OCR worker."
+                        f"Windows OCR could not queue a scan: {exc}"
                     )
-                raise RuntimeError(
-                    self.error or "Windows OCR timed out; replacing the OCR worker."
-                )
-            if done["error"]:
-                raise RuntimeError(f"Windows OCR failed: {done['error']}")
-            words = done["result"] or []
-            done["result"] = None
+                    raise RuntimeError(self.error) from exc
+
+            # Do not hold the state lock while WinRT recognizes the image. close()
+            # must be able to retire the worker even if recognition stalls.
+            completed = done["event"].wait(WINDOWS_OCR_TIMEOUT_SECONDS)
+            with self.lock:
+                if not completed:
+                    if self._worker is worker:
+                        self._retire_active_worker_locked(
+                            "Windows OCR timed out; replacing the OCR worker."
+                        )
+                    raise RuntimeError(
+                        self.error or "Windows OCR timed out; replacing the OCR worker."
+                    )
+                if self._closed or self._worker is not worker or not self.ready:
+                    raise RuntimeError(
+                        self.error or "Windows OCR worker stopped during recognition."
+                    )
+                if done["error"]:
+                    error = (
+                        "Windows OCR recognition failed; replacing the worker: "
+                        f"{done['error']}"
+                    )
+                    self._retire_active_worker_locked(error)
+                    raise RuntimeError(error)
+                words = done["result"] or []
+                done["result"] = None
         lines = group_words_into_lines(words)
         return OCRSnapshot(
             "\n".join(line.text for line in lines), words, image, (x0, y0, x1, y1)
         )
 
     def close(self, timeout: float = 1.0):
-        """Ask the active worker to exit and join it briefly when possible."""
+        """Close the backend and briefly join its active or initializing worker."""
         with self.lock:
+            self._closed = True
             self._reap_retired_locked()
-            worker = self._worker
+            workers = []
+            for worker in (self._worker, self._starting_worker):
+                if worker is not None and worker not in workers:
+                    workers.append(worker)
             self._worker = None
+            self._starting_worker = None
             self.ready = False
-            if worker is not None:
+            self.error = "Windows OCR backend is closed."
+            for worker in workers:
                 self._retire_worker_locked(worker)
-        if worker is not None:
+
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        for worker in workers:
             join = getattr(worker, "join", None)
             if join is not None:
                 try:
-                    join(max(0.0, float(timeout)))
+                    join(max(0.0, deadline - time.monotonic()))
                 except Exception:
                     pass
-            with self.lock:
-                self._reap_retired_locked()
+        with self.lock:
+            self._reap_retired_locked()
 
 
 def fast_ocr_name() -> str:
