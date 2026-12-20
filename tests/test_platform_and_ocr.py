@@ -658,6 +658,78 @@ class ResponseRecheckTests(unittest.TestCase):
         self.assertEqual(assistant.capture_rect, (0, 0, 2000, 1000))
 
 
+class EHoldCancellationTests(unittest.TestCase):
+    def _assistant(self, automatic):
+        assistant = make_assistant(automatic=automatic)
+        assistant.last_prompt_roi = (0.25, 0.25, 0.75, 0.75)
+        assistant._fast_read = lambda image, roi=None: rta.OCRSnapshot(
+            "", [], image, (0, 0, image.shape[1], image.shape[0])
+        )
+        assistant.capture_frame = lambda: RESPONSE_IMAGE
+        return assistant
+
+    def _run_handle_e(self, assistant, during_hold):
+        events = []
+        started = time.monotonic()
+        real_sleep = time.sleep
+
+        def fake_sleep(_seconds):
+            during_hold()
+            return real_sleep(0.02)
+
+        with patch("roblox_task_assistant.sys.platform", "linux"), patch.object(
+            assistant, "check_frontmost", lambda: True
+        ), patch.object(
+            rta, "set_e_key", lambda down, process_id=None: events.append(
+                (down, round(time.monotonic() - started, 2))
+            )
+        ), patch.object(rta, "macos_secure_input_pid", lambda: 0), patch.object(
+            rta, "E_HOLD_MIN_SECONDS", 0.5
+        ), patch.object(rta.time, "sleep", fake_sleep):
+            assistant.handle_e("E answer call")
+        return events, time.monotonic() - started
+
+    def test_turning_off_automatic_actions_releases_e_immediately(self):
+        flags = {"automatic": True}
+        assistant = rta.TaskAssistant(
+            lambda _message: None,
+            lambda: flags["automatic"],
+            capture_backend=FakeCaptureBackend(),
+            input_backend=FakeInputBackend(),
+            fast_ocr=FakeFastOCR(ready=True),
+        )
+        assistant.last_prompt_roi = (0.25, 0.25, 0.75, 0.75)
+        assistant._fast_read = lambda image, roi=None: rta.OCRSnapshot(
+            "", [], image, (0, 0, image.shape[1], image.shape[0])
+        )
+        assistant.capture_frame = lambda: RESPONSE_IMAGE
+
+        events, elapsed = self._run_handle_e(
+            assistant, lambda: flags.__setitem__("automatic", False)
+        )
+        self.assertEqual([down for down, _t in events], [True, False])
+        self.assertLess(elapsed, 0.4)
+        self.assertFalse(assistant.e_prompt_latched)
+        self.assertEqual(assistant.e_retry_count, 0)
+
+    def test_stop_during_hold_releases_e_without_counting_a_retry(self):
+        assistant = self._assistant(automatic=True)
+        events, elapsed = self._run_handle_e(
+            assistant, assistant.stop_event.set
+        )
+        self.assertEqual([down for down, _t in events], [True, False])
+        self.assertLess(elapsed, 0.4)
+        self.assertEqual(assistant.e_retry_count, 0)
+
+    def test_followup_e_is_not_sent_after_automatic_actions_are_turned_off(self):
+        assistant = self._assistant(automatic=False)
+        sent = []
+        with patch.object(rta, "set_e_key", lambda *args, **kwargs: sent.append(args)):
+            assistant.handle_e("E follow-up action", expected_followup=True)
+        self.assertEqual(sent, [])
+        self.assertFalse(assistant.e_prompt_latched)
+
+
 class WindowsHoverRecheckTests(unittest.TestCase):
     def _windows_click(self, assistant, input_backend, snapshot, during_hover):
         assistant.capture_rect = (0, 0, 2000, 1000)

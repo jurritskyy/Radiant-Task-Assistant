@@ -69,7 +69,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Radiant Task Assistant"
-APP_VERSION = "1.0.6"
+APP_VERSION = "1.0.7"
 MACOS_BUNDLE_ID = "com.robloxtaskassistant.rta"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
@@ -445,9 +445,30 @@ def classify_task(text: str) -> str:
     return "unknown"
 
 
+def has_explicit_negation(text: str) -> bool:
+    """Return True when a short reply contains a standalone negation word.
+
+    Button labels such as "Absolutely not" or "Of course not" begin with a
+    known positive phrase, so the prefix and fuzzy checks would otherwise
+    accept them as task-accepting replies. The affirmative "No problem" is
+    the one known positive reply that contains a negation word.
+    """
+    t = norm(text)
+    if t == "no problem" or t.startswith("no problem "):
+        return False
+    tokens = t.split()
+    return any(
+        token in {
+            "not", "never", "nope", "no", "none", "nothing", "dont", "don't",
+            "cant", "can't", "cannot", "wont", "won't",
+        }
+        for token in tokens
+    )
+
+
 def is_positive(text: str) -> bool:
     t = norm(text)
-    if not t or any(marker in t for marker in NEGATIVE_MARKERS):
+    if not t or any(marker in t for marker in NEGATIVE_MARKERS) or has_explicit_negation(t):
         return False
     # OCR occasionally attaches a stray tiny glyph to the beginning of a button
     # label (e.g. "A Sure thing"). Ignore only isolated one-character noise.
@@ -1146,6 +1167,8 @@ def locate_e_prompt_roi(snapshot: OCRSnapshot):
 def locate_dialogue_roi(snapshot: OCRSnapshot, category: str):
     """Estimate the normalized bounds of the visible task card and its replies."""
     image_height, image_width = snapshot.image.shape[:2]
+    if image_width <= 0 or image_height <= 0:
+        return None
     lines = group_words_into_lines(snapshot.words)
     relevant = []
     for line in lines:
@@ -2296,6 +2319,9 @@ class TaskAssistant:
         if not expected_followup and not self.can_act():
             self.log_throttled("e_cooldown", "Answer prompt detected; waiting for the action cooldown before pressing E.")
             return
+        if expected_followup and not self.get_automatic():
+            self.emit("Automatic actions were turned off before the task's E action; E was not sent.")
+            return
         if not expected_followup:
             if signature != self.e_retry_signature:
                 self.e_retry_signature = signature
@@ -2352,6 +2378,7 @@ class TaskAssistant:
         self.e_prompt_latched = True
         attempt = 0
         verification_outcome = "unverified"
+        cancelled = False
         baseline_prompt = (
             norm(prompt)
             if norm(prompt) != "e follow-up action"
@@ -2383,28 +2410,23 @@ class TaskAssistant:
                 self.emit(f"Could not send E to Roblox: {exc}")
                 return
             try:
-                if expected_followup:
-                    # The accepted desk reply always needs E. After sending it,
-                    # re-read the same prompt crop and retry only if that label
-                    # is still present there.
-                    # This is an actual in-game interaction, not a tap. Keep E
-                    # held long enough for Roblox's hold-to-interact prompts.
-                    hold_seconds = E_HOLD_MIN_SECONDS
-                    while time.monotonic() - started < hold_seconds:
-                        if self.stop_event.is_set():
-                            break
-                        if lost_roblox_focus():
-                            self.emit("Roblox lost foreground focus; releasing E immediately.")
-                            break
-                        time.sleep(min(0.10, hold_seconds - (time.monotonic() - started)))
-                if not expected_followup:
-                    while time.monotonic() - started < E_HOLD_MIN_SECONDS:
-                        if self.stop_event.is_set():
-                            break
-                        if lost_roblox_focus():
-                            self.emit("Roblox lost foreground focus; releasing E immediately.")
-                            break
-                        time.sleep(min(0.10, E_HOLD_MIN_SECONDS - (time.monotonic() - started)))
+                # This is an actual in-game interaction, not a tap. Keep E
+                # held long enough for Roblox's hold-to-interact prompts, and
+                # release it early if the user stops the scanner, turns off
+                # Automatic actions, or moves focus away from Roblox.
+                while time.monotonic() - started < E_HOLD_MIN_SECONDS:
+                    if self.stop_event.is_set():
+                        break
+                    if not self.get_automatic():
+                        cancelled = True
+                        self.emit(
+                            "Automatic actions were turned off while E was held; releasing E immediately."
+                        )
+                        break
+                    if lost_roblox_focus():
+                        self.emit("Roblox lost foreground focus; releasing E immediately.")
+                        break
+                    time.sleep(min(0.10, E_HOLD_MIN_SECONDS - (time.monotonic() - started)))
             finally:
                 try:
                     set_e_key(False, target_process_id)
@@ -2424,6 +2446,9 @@ class TaskAssistant:
                     self.emit(f"E release needed a fallback key-up: {exc}")
 
             if self.stop_event.is_set():
+                cancelled = True
+                break
+            if cancelled:
                 break
 
             # Give the UI a short moment to react before checking the prompt.
@@ -2541,6 +2566,12 @@ class TaskAssistant:
                 time.sleep(0.10)
             else:
                 self.emit("The same E prompt remained after three E attempts; waiting for the prompt to change.")
+        if cancelled:
+            # Do not count a user-cancelled hold as a completed E interaction
+            # or leave the retry counters saying the prompt was attempted.
+            self.e_prompt_latched = False
+            self.last_task_scan = 0.0
+            return
         self.e_prompt_latched = False
         if not expected_followup:
             self.e_retry_signature = signature

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.7 — Safer reply matching and E-hold cancellation (2026-12-20)
+
+- Reject negated reply labels. Buttons such as “Absolutely not” and “Of course not” start with a known positive phrase, so the prefix match used to accept them as task-accepting replies; a desk task could then be accepted with a decline and still send E. The affirmatives “No problem” and “No problem at all” still count as positive.
+- Release E as soon as scanning stops or Automatic actions is turned off while E is held, instead of finishing the full three-second hold. The desk follow-up E is skipped when Automatic actions is off, and a cancelled hold no longer counts against the three-attempt limit.
+- Show the Macro Recorder activity log when Developer tools is switched on after that tab was opened; the log stayed hidden because it was missing from the Developer tools visibility list.
+- Fix macro duration labels: a 59.6-second recording read “1:60” and a 59-minute one read “59:60”, and recordings longer than an hour had no hour field.
+- Guard the dialogue-region estimate against a zero-size capture instead of failing with a division by zero.
+
 ## 1.0.6 — Windows OCR recovery and diagnostics (2026-12-20)
 
 - Retire the Windows OCR worker after recognition failures, prevent initialization from reinstalling a worker after shutdown, and keep the backend state lock available while recognition waits. Prefer English OCR when installed and report the selected language in the scanner log.

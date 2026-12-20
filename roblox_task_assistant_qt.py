@@ -194,9 +194,14 @@ def macro_time_label(seconds):
     if not math.isfinite(seconds):
         seconds = 0.0
     seconds = max(0.0, seconds)
-    if seconds < 60:
+    if seconds < 59.95:
         return f"{seconds:.1f}s"
-    return f"{int(seconds // 60)}:{int(round(seconds % 60)):02d}"
+    total = int(round(seconds))
+    minutes, secs = divmod(total, 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
 
 
 def uptime_clock_text(seconds):
@@ -5321,8 +5326,10 @@ class TaskAssistantWindow(QMainWindow):
         # parent layouts are reflowing can leave a clip hidden after reactivation.
         # Apply visibility once, synchronously, so the saved toggle is authoritative.
         clips = [self.automatic_clip, self.log_clip, *self.monitor_containers]
-        if hasattr(self, "autoclick_log_clip"):
-            clips.append(self.autoclick_log_clip)
+        for clip_name in ("autoclick_log_clip", "macro_log_clip"):
+            clip = getattr(self, clip_name, None)
+            if clip is not None:
+                clips.append(clip)
         for clip in clips:
             animation = self._visibility_fade_animations.pop(clip, None)
             if animation is not None:

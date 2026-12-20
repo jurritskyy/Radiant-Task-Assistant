@@ -365,5 +365,32 @@ class VisionSmallTextTests(unittest.TestCase):
             )
 
 
+class PositiveReplyNegationTests(unittest.TestCase):
+    def test_negated_positive_prefixes_are_not_positive(self):
+        for text in (
+            "Absolutely not", "Of course not", "Sure, not a problem",
+            "Sure thing not", "Okay not", "Yes no", "Got it not", "No",
+        ):
+            with self.subTest(text=text):
+                self.assertFalse(rta.is_positive(text))
+
+    def test_affirmative_replies_still_win(self):
+        for text in (
+            "Will do", "Sure thing", "On it", "I'll do it", "No problem",
+            "No problem at all", "Sounds good", "Okay", "Yes",
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(rta.is_positive(text))
+
+    def test_degenerate_zero_pixel_image_does_not_crash_roi_lookup(self):
+        snap = rta.OCRSnapshot(
+            "Will do",
+            [rta.OCRWord("Will do", 0, 0, 1, 1, 50)],
+            np.zeros((0, 0, 3), dtype=np.uint8),
+            (0, 0, 0, 0),
+        )
+        self.assertIsNone(rta.locate_dialogue_roi(snap, "desk"))
+
+
 if __name__ == "__main__":
     unittest.main()
