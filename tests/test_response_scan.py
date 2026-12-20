@@ -377,7 +377,8 @@ class PositiveReplyNegationTests(unittest.TestCase):
     def test_affirmative_replies_still_win(self):
         for text in (
             "Will do", "Sure thing", "On it", "I'll do it", "No problem",
-            "No problem at all", "Sounds good", "Okay", "Yes",
+            "No problem at all", "Sure, no problem", "Yeah, no problem",
+            "Sounds good", "Okay", "Yes",
         ):
             with self.subTest(text=text):
                 self.assertTrue(rta.is_positive(text))

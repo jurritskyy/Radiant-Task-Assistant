@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.8 — Windows UIPI diagnostics, capture fallback, and affirmative replies (2026-12-20)
+
+- Detect a Windows UIPI elevation mismatch before sending E. When Roblox runs as administrator while RTA does not, Windows silently drops synthetic input even though `SendInput` reports success; RTA now skips the attempt and tells the player to run both programs at the same privilege level instead of claiming the key event was accepted.
+- When Windows reports no foreground window (for example during a background launch), the capture check now uses the primary display instead of exiting with “Screen capture unavailable”. A foreground window whose monitor still cannot be read keeps its diagnostic.
+- Treat the affirmative “No problem” as positive wherever it appears in a reply, so labels such as “Sure, no problem” and “Yeah, no problem” are accepted again. Negated labels such as “Absolutely not” and “Of course not” remain rejected.
+
 ## 1.0.7 — Safer reply matching and E-hold cancellation (2026-12-20)
 
 - Reject negated reply labels. Buttons such as “Absolutely not” and “Of course not” start with a known positive phrase, so the prefix match used to accept them as task-accepting replies; a desk task could then be accepted with a decline and still send E. The affirmatives “No problem” and “No problem at all” still count as positive.

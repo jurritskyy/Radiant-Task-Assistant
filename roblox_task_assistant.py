@@ -47,7 +47,8 @@ from rta_platform import (
     create_capture_backend, create_input_backend, map_image_point_to_screen,
     nudge_pointer_target, windows_absolute_mouse_coords, windows_click_mouse,
     windows_confirm_pointer, windows_foreground_process_name,
-    windows_foreground_window_title, windows_input_error, windows_monitor_rect,
+    windows_foreground_window_title, windows_input_blocked_by_uipi,
+    windows_input_error, windows_monitor_rect,
     windows_move_pointer, windows_pointer_position, windows_send_e_key,
     windows_send_pointer_move, windows_virtual_screen_rect,
 )
@@ -69,7 +70,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Radiant Task Assistant"
-APP_VERSION = "1.0.7"
+APP_VERSION = "1.0.8"
 MACOS_BUNDLE_ID = "com.robloxtaskassistant.rta"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
@@ -450,12 +451,11 @@ def has_explicit_negation(text: str) -> bool:
 
     Button labels such as "Absolutely not" or "Of course not" begin with a
     known positive phrase, so the prefix and fuzzy checks would otherwise
-    accept them as task-accepting replies. The affirmative "No problem" is
-    the one known positive reply that contains a negation word.
+    accept them as task-accepting replies. "No problem" is affirmative
+    wherever it appears, including replies such as "Sure, no problem".
     """
     t = norm(text)
-    if t == "no problem" or t.startswith("no problem "):
-        return False
+    t = re.sub(r"\bno problem\b", " ", t)
     tokens = t.split()
     return any(
         token in {
@@ -2353,6 +2353,15 @@ class TaskAssistant:
             return
         if not self.check_frontmost():
             self.log_throttled("focus", "Waiting: Roblox must be in front before sending E.")
+            return
+        if sys.platform == "win32" and windows_input_blocked_by_uipi():
+            self.log_throttled(
+                "e_uipi",
+                "Windows silently blocks synthetic input when the foreground app is "
+                "elevated and RTA is not. Roblox is running as administrator while RTA "
+                "is not, so E was not sent. Run Roblox and RTA at the same privilege "
+                "level, or restart Roblox without administrator rights.",
+            )
             return
         target_process_id = None
         if sys.platform == "darwin":

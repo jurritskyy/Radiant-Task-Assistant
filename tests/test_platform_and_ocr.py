@@ -302,6 +302,75 @@ class WindowsMonitorSelectionTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "foreground monitor"):
                 rta_platform.windows_monitor_rect()
 
+    def test_missing_foreground_window_falls_back_to_primary_display(self):
+        metrics = {0: 1920, 1: 1080}
+        user32 = SimpleNamespace(
+            GetForegroundWindow=lambda: 0,
+            MonitorFromWindow=lambda *_args: self.fail("no foreground window to locate"),
+            GetSystemMetrics=lambda index: metrics.get(index, 0),
+        )
+        with patch.object(rta_platform, "_windows_user32", return_value=user32):
+            self.assertEqual(
+                rta_platform.windows_monitor_rect(), (0, 0, 1920, 1080),
+            )
+
+
+class WindowsUipiTests(unittest.TestCase):
+    def test_elevated_foreground_with_non_elevated_rta_is_blocked(self):
+        with patch.object(
+            rta_platform, "windows_foreground_process_id", return_value=42,
+        ), patch.object(
+            rta_platform, "windows_process_is_elevated", return_value=True,
+        ), patch.object(
+            rta_platform, "windows_current_process_is_elevated", return_value=False,
+        ):
+            self.assertTrue(rta_platform.windows_input_blocked_by_uipi())
+
+    def test_same_privilege_or_unknown_elevation_is_not_blocked(self):
+        cases = [
+            (True, True),
+            (False, False),
+            (False, True),
+            (None, False),
+            (True, None),
+        ]
+        for target, current in cases:
+            with self.subTest(target=target, current=current), patch.object(
+                rta_platform, "windows_foreground_process_id", return_value=42,
+            ), patch.object(
+                rta_platform, "windows_process_is_elevated", return_value=target,
+            ), patch.object(
+                rta_platform, "windows_current_process_is_elevated", return_value=current,
+            ):
+                self.assertFalse(rta_platform.windows_input_blocked_by_uipi())
+
+    def test_token_elevation_flag_is_read(self):
+        class FakeAdvapi:
+            @staticmethod
+            def OpenProcessToken(handle, access, token_out):
+                token_out._obj.value = 1234
+                return 1
+
+            @staticmethod
+            def GetTokenInformation(token, info_class, buffer, size, returned):
+                elevation = ctypes.cast(
+                    buffer, ctypes.POINTER(rta_platform._WinTokenElevation)
+                ).contents
+                elevation.TokenIsElevated = 1
+                return 1
+
+        closed = []
+        fake_kernel = SimpleNamespace(
+            CloseHandle=lambda handle: closed.append(handle) or 1,
+        )
+        with patch.object(
+            rta_platform, "_windows_advapi32", return_value=FakeAdvapi,
+        ), patch.object(
+            rta_platform, "_windows_kernel32", return_value=fake_kernel,
+        ):
+            self.assertTrue(rta_platform._windows_token_is_elevated(99))
+        self.assertTrue(closed)
+
 
 class WindowsOcrHelperTests(unittest.TestCase):
     def test_windows_ocr_scale_upscales_small_crops(self):
@@ -726,6 +795,20 @@ class EHoldCancellationTests(unittest.TestCase):
         sent = []
         with patch.object(rta, "set_e_key", lambda *args, **kwargs: sent.append(args)):
             assistant.handle_e("E follow-up action", expected_followup=True)
+        self.assertEqual(sent, [])
+        self.assertFalse(assistant.e_prompt_latched)
+
+    def test_e_is_not_sent_when_uipi_blocks_windows_input(self):
+        assistant = self._assistant(automatic=True)
+        sent = []
+        with patch("roblox_task_assistant.sys.platform", "win32"), patch.object(
+            assistant, "check_frontmost", lambda: True
+        ), patch.object(
+            rta, "windows_input_blocked_by_uipi", lambda: True
+        ), patch.object(
+            rta, "set_e_key", lambda *args, **kwargs: sent.append(args)
+        ):
+            assistant.handle_e("E answer call")
         self.assertEqual(sent, [])
         self.assertFalse(assistant.e_prompt_latched)
 

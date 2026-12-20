@@ -37,11 +37,14 @@ INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
 VK_E = 0x45
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TOKEN_QUERY = 0x0008
+TOKEN_ELEVATION = 20
 MONITOR_DEFAULTTONEAREST = 2
 WINDOWS_CLICK_HOLD_SECONDS = 0.045
 
 _WIN32_USER32 = None
 _WIN32_KERNEL32 = None
+_WIN32_ADVAPI32 = None
 
 
 class _WinPoint(ctypes.Structure):
@@ -95,6 +98,10 @@ class _WinInput(ctypes.Structure):
     _fields_ = [("type", ctypes.c_uint32), ("u", _WinInputUnion)]
 
 
+class _WinTokenElevation(ctypes.Structure):
+    _fields_ = [("TokenIsElevated", ctypes.c_uint32)]
+
+
 def _windows_user32():
     global _WIN32_USER32
     if _WIN32_USER32 is None:
@@ -146,8 +153,27 @@ def _windows_kernel32():
         kernel32.QueryFullProcessImageNameW.restype = ctypes.c_int
         kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
         kernel32.CloseHandle.restype = ctypes.c_int
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
         _WIN32_KERNEL32 = kernel32
     return _WIN32_KERNEL32
+
+
+def _windows_advapi32():
+    global _WIN32_ADVAPI32
+    if _WIN32_ADVAPI32 is None:
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        advapi32.OpenProcessToken.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p),
+        ]
+        advapi32.OpenProcessToken.restype = ctypes.c_int
+        advapi32.GetTokenInformation.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
+            ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32),
+        ]
+        advapi32.GetTokenInformation.restype = ctypes.c_int
+        _WIN32_ADVAPI32 = advapi32
+    return _WIN32_ADVAPI32
 
 
 def _windows_last_error() -> int:
@@ -200,7 +226,14 @@ def windows_monitor_rect() -> tuple[int, int, int, int]:
         user32 = _windows_user32()
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
-            raise RuntimeError("Windows returned no foreground window.")
+            # There may be no foreground window during a background launch or
+            # startup capture check. Scanning only captures while Roblox is
+            # foreground, so fall back to the primary display here.
+            return (
+                0, 0,
+                max(1, int(user32.GetSystemMetrics(0))),
+                max(1, int(user32.GetSystemMetrics(1))),
+            )
         monitor = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
         if not monitor:
             raise RuntimeError("Windows could not identify the foreground window's monitor.")
@@ -421,6 +454,91 @@ def windows_foreground_window_title() -> str:
         return buffer.value
     except Exception:
         return ""
+
+
+def windows_foreground_process_id() -> int:
+    try:
+        user32 = _windows_user32()
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return 0
+        process_id = ctypes.c_uint32()
+        if not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id)):
+            return 0
+        return int(process_id.value)
+    except Exception:
+        return 0
+
+
+def _windows_token_is_elevated(process_handle) -> Optional[bool]:
+    """Return whether an open process handle holds an elevated token."""
+    if not process_handle:
+        return None
+    try:
+        advapi32 = _windows_advapi32()
+        kernel32 = _windows_kernel32()
+        token = ctypes.c_void_p()
+        if not advapi32.OpenProcessToken(
+            process_handle, TOKEN_QUERY, ctypes.byref(token),
+        ):
+            return None
+        try:
+            elevation = _WinTokenElevation()
+            returned = ctypes.c_uint32()
+            if not advapi32.GetTokenInformation(
+                token, TOKEN_ELEVATION, ctypes.byref(elevation),
+                ctypes.sizeof(elevation), ctypes.byref(returned),
+            ):
+                return None
+            return bool(elevation.TokenIsElevated)
+        finally:
+            kernel32.CloseHandle(token)
+    except Exception:
+        return None
+
+
+def windows_process_is_elevated(process_id: int) -> Optional[bool]:
+    """Return whether a Windows process is elevated, or None if unknown."""
+    if not process_id:
+        return None
+    handle = None
+    try:
+        kernel32 = _windows_kernel32()
+        handle = kernel32.OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION, 0, int(process_id),
+        )
+        return _windows_token_is_elevated(handle)
+    except Exception:
+        return None
+    finally:
+        if handle:
+            try:
+                _windows_kernel32().CloseHandle(handle)
+            except Exception:
+                pass
+
+
+def windows_current_process_is_elevated() -> Optional[bool]:
+    """Return whether RTA itself is elevated, or None if unknown."""
+    try:
+        return _windows_token_is_elevated(_windows_kernel32().GetCurrentProcess())
+    except Exception:
+        return None
+
+
+def windows_input_blocked_by_uipi() -> bool:
+    """Return True when UIPI silently blocks input to the foreground app.
+
+    A non-elevated process cannot inject input into an elevated foreground
+    window, and SendInput may still report success. Only report a definite
+    mismatch; unknown elevation never blocks input.
+    """
+    process_id = windows_foreground_process_id()
+    if not process_id:
+        return False
+    if windows_process_is_elevated(process_id) is not True:
+        return False
+    return windows_current_process_is_elevated() is False
 
 
 def capture_screen_with_rect() -> tuple[np.ndarray, Optional[tuple[int, int, int, int]]]:
