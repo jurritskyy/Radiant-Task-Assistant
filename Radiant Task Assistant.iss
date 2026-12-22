@@ -1,6 +1,6 @@
 #define MyAppName "Radiant Task Assistant"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.8"
+  #define MyAppVersion "1.0.9"
 #endif
 #define MyAppExeName "Radiant Task Assistant.exe"
 

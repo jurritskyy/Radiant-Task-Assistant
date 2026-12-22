@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+import cv2
 
 import rta_model
 import rta_ocr
@@ -725,6 +726,114 @@ class ResponseRecheckTests(unittest.TestCase):
                 assistant.response_still_visible((1000, 600), "Will do", "desk")
             )
         self.assertEqual(assistant.capture_rect, (0, 0, 2000, 1000))
+
+
+class FrameGateTests(unittest.TestCase):
+    def _frame(self, value=60, shape=(400, 800, 3)):
+        image = np.full(shape, value, dtype=np.uint8)
+        return image
+
+    def _assistant(self, fast=None):
+        return make_assistant(fast_ocr=fast or FakeFastOCR(ready=True), automatic=True)
+
+    def _seed(self, assistant, text="Will do", age=0.0):
+        snapshot = rta.OCRSnapshot(
+            text, [rta.OCRWord(text, 100, 100, 60, 20, 90)], RESPONSE_IMAGE, (0, 0, 2000, 1000)
+        )
+        assistant.note_fast_scan(rta.ScanResult(
+            snapshot=snapshot, category="desk", visible=True, prompt=None,
+            prompt_region_checked=True, fast_ocr_used=True,
+        ))
+        assistant.last_fast_scan_time -= age
+
+    def test_identical_frame_reuses_the_previous_fast_scan(self):
+        assistant = self._assistant()
+        frame = self._frame()
+        self.assertIsNone(assistant.reusable_fast_scan(frame))
+        self._seed(assistant)
+        reused = assistant.reusable_fast_scan(frame)
+        self.assertIsNotNone(reused)
+        self.assertEqual(reused.snapshot.text, "Will do")
+        self.assertTrue(reused.visible)
+        self.assertEqual(assistant.frame_gate_skips, 1)
+
+    def test_changed_frame_is_read_again(self):
+        assistant = self._assistant()
+        frame = self._frame()
+        assistant.reusable_fast_scan(frame)
+        self._seed(assistant)
+        changed = self._frame()
+        changed[100:160, 200:500] = 220
+        self.assertIsNone(assistant.reusable_fast_scan(changed))
+        self.assertEqual(assistant.frame_gate_skips, 0)
+
+    def test_top_hud_changes_do_not_break_the_gate(self):
+        assistant = self._assistant()
+        frame = self._frame()
+        assistant.reusable_fast_scan(frame)
+        self._seed(assistant)
+        # A ticking counter or clock inside the top strip changes every frame.
+        ticking = self._frame()
+        ticking[10:60, 40:260] = 240
+        self.assertIsNotNone(assistant.reusable_fast_scan(ticking))
+        self.assertEqual(assistant.frame_gate_skips, 1)
+
+    def test_heartbeat_forces_a_real_read(self):
+        assistant = self._assistant()
+        frame = self._frame()
+        assistant.reusable_fast_scan(frame)
+        self._seed(assistant, age=rta_ocr.FRAME_GATE_HEARTBEAT_SECONDS + 0.2)
+        self.assertIsNone(assistant.reusable_fast_scan(frame))
+
+    def test_no_reuse_when_native_ocr_is_unavailable(self):
+        assistant = self._assistant(fast=FakeFastOCR(ready=False))
+        frame = self._frame()
+        assistant.reusable_fast_scan(frame)
+        self._seed(assistant)
+        self.assertIsNone(assistant.reusable_fast_scan(frame))
+
+    def test_clear_scan_caches_drops_the_gate_state(self):
+        assistant = self._assistant()
+        frame = self._frame()
+        assistant.reusable_fast_scan(frame)
+        self._seed(assistant)
+        self.assertIsNotNone(assistant.reusable_fast_scan(frame))
+        assistant.clear_scan_caches()
+        self.assertIsNone(assistant.last_fast_scan)
+        self.assertIsNone(assistant.last_frame_sample)
+        self.assertIsNone(assistant.reusable_fast_scan(frame))
+
+    def test_sample_and_score_handle_degenerate_input(self):
+        self.assertIsNone(rta_ocr.sample_frame_region(np.zeros((0, 0, 3), np.uint8)))
+        self.assertIsNone(rta_ocr.sample_frame_region(None))
+        self.assertEqual(
+            rta_ocr.frame_change_score(None, np.zeros((4, 4), np.int16)), float("inf")
+        )
+        self.assertEqual(
+            rta_ocr.frame_change_score(
+                np.zeros((4, 4), np.int16), np.zeros((5, 5), np.int16)
+            ),
+            float("inf"),
+        )
+        self.assertEqual(
+            rta_ocr.frame_change_score(
+                np.zeros((4, 4), np.int16), np.zeros((4, 4), np.int16)
+            ),
+            0.0,
+        )
+
+    def test_sampling_is_much_cheaper_than_the_frame_it_gates(self):
+        frame = np.random.randint(0, 255, (1964, 3024, 3), dtype=np.uint8)
+        started = time.perf_counter()
+        for _ in range(20):
+            sample = rta_ocr.sample_frame_region(frame)
+        sampling = (time.perf_counter() - started) / 20
+        started = time.perf_counter()
+        for _ in range(5):
+            cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 94])
+        encoding = (time.perf_counter() - started) / 5
+        self.assertIsNotNone(sample)
+        self.assertLess(sampling, encoding / 4)
 
 
 class EHoldCancellationTests(unittest.TestCase):
@@ -1731,6 +1840,36 @@ class VisionOcrPipeIOTests(unittest.TestCase):
         self.assertEqual(word.text, "Will do")
         self.assertEqual((word.x, word.y, word.w, word.h), (20, 20, 20, 5))
         self.assertEqual(vision.error, "")
+
+    def test_payload_sent_to_vision_is_tagged_raw_grayscale(self):
+        """The helper must receive tag 1, the crop size, and 8-bit pixels."""
+        script = (
+            "import json, struct, sys\n"
+            "while True:\n"
+            "    header = sys.stdin.buffer.read(4)\n"
+            "    if len(header) < 4:\n"
+            "        break\n"
+            "    size = struct.unpack('>I', header)[0]\n"
+            "    payload = sys.stdin.buffer.read(size)\n"
+            "    if len(payload) < size:\n"
+            "        break\n"
+            "    tag, width, height = struct.unpack('>BII', payload[:9])\n"
+            "    echo = '%d %d %d %d' % (tag, width, height, len(payload) - 9)\n"
+            "    row = {'text': echo, 'confidence': 0.9,\n"
+            "           'x': 0.1, 'y': 0.2, 'w': 0.1, 'h': 0.05}\n"
+            "    sys.stdout.write(json.dumps({'rows': [row]}) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+        )
+        vision, _process = self._spawn_fake_helper(script)
+        image = np.zeros((100, 200, 3), dtype=np.uint8)
+        snapshot = vision.read(image, roi=(0.0, 0.0, 1.0, 1.0))
+        self.assertTrue(snapshot.words, "fake helper returned no rows")
+        tag, width, height, pixels = (
+            int(part) for part in snapshot.words[0].text.split()
+        )
+        self.assertEqual(tag, rta_ocr.VISION_RAW_GRAY)
+        self.assertEqual((width, height), (200, 100))
+        self.assertEqual(pixels, width * height)
 
     def test_read_times_out_and_resets_helper_when_response_stalls(self):
         vision, process = self._spawn_fake_helper("import time\ntime.sleep(30)\n")

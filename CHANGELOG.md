@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.9 — Faster scanning and an AFK fix (2026-12-20)
+
+- Skip OCR when the task area has not changed. A coarse pixel sample of the play area costs about 0.04 ms and is compared with the previous frame; an identical frame reuses the last fast-OCR result, and a real read still happens at least every 0.9 seconds so a change smaller than the sampling stride is delayed rather than missed. Over a static second that cut OCR reads from roughly 36 to 2. Nothing about the E hold changes: the game still requires the full three-second press.
+- Start that sample below the top HUD strip, matching the OCR crops. A cash counter, payout timer or minimap changes every frame and would otherwise keep the gate from tripping.
+- Hand Apple Vision raw 8-bit grayscale instead of a colour JPEG. Preparing the payload for a 2963×1610 crop fell from 16.9 ms to 0.6 ms, and the bundled helper now builds its image directly from those bytes with no image decode. The helper still accepts the older JPEG request format, so a mismatched helper and app cannot silently misread each other.
+- Fix AFK mode going blind after a missed scan. When no remembered crop matched and the fallback full scan also found nothing, the scan timer kept that miss looking fresh and later cycles skipped scanning until it expired. The timestamp is now cleared so the next cycle scans again.
+- Report a malformed Vision request separately from a recognition failure in the helper's reply.
+
 ## 1.0.8 — Windows UIPI diagnostics, capture fallback, and affirmative replies (2026-12-20)
 
 - Detect a Windows UIPI elevation mismatch before sending E. When Roblox runs as administrator while RTA does not, Windows silently drops synthetic input even though `SendInput` reports success; RTA now skips the attempt and tells the player to run both programs at the same privilege level instead of claiming the key event was accepted.

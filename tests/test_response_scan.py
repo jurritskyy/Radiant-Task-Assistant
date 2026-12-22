@@ -302,6 +302,64 @@ class ContextualReplyInferenceTests(unittest.TestCase):
     sys.platform == "darwin" and shutil.which("swiftc"),
     "Apple Vision helper test requires macOS and swiftc",
 )
+class VisionHelperProtocolTests(unittest.TestCase):
+    """Build the real helper and check both request formats decode."""
+
+    def _build(self, temp):
+        source = Path(__file__).resolve().parents[1] / "vision_ocr.swift"
+        helper = temp / "vision-helper"
+        subprocess.run(
+            [
+                "swiftc", "-O", "-framework", "AppKit", "-framework", "Vision",
+                str(source), "-o", str(helper),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=180,
+        )
+        return helper
+
+    def _ask(self, helper, payload):
+        process = subprocess.Popen(
+            [str(helper)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            process.stdin.write(struct.pack(">I", len(payload)))
+            process.stdin.write(payload)
+            process.stdin.flush()
+            return process.stdout.readline().decode("utf-8").strip()
+        finally:
+            process.terminate()
+            process.wait(timeout=5)
+            process.stdin.close()
+            process.stdout.close()
+
+    def test_helper_accepts_raw_grayscale_and_rejects_malformed_bodies(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            helper = self._build(Path(temp_dir))
+
+            probe = subprocess.run(
+                [str(helper), "--probe"], capture_output=True, timeout=60,
+            )
+            self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
+            self.assertIn(b"probe ok", probe.stdout)
+
+            # A well-formed raw request gets past decoding: whatever Vision does
+            # with it, the helper must not report a decode error.
+            width, height = 240, 160
+            raw = struct.pack(">BII", 1, width, height) + bytes([180]) * (width * height)
+            self.assertNotIn("decode", self._ask(helper, raw))
+
+            # A truncated body must be refused without crashing the helper.
+            self.assertIn("decode", self._ask(helper, raw[:400]))
+            self.assertIn("decode", self._ask(helper, b"\x09nonsense"))
+
+
+@unittest.skipUnless(
+    sys.platform == "darwin" and shutil.which("swiftc"),
+    "Apple Vision helper test requires macOS and swiftc",
+)
 class VisionSmallTextTests(unittest.TestCase):
     def test_helper_reads_small_italic_text(self):
         from PIL import Image, ImageDraw, ImageFont

@@ -90,7 +90,62 @@ WINDOWS_OCR_RETRY_SECONDS = 10.0
 WINDOWS_OCR_MAX_RETIRED_WORKERS = 4
 VISION_OCR_RETRY_SECONDS = 10.0
 VISION_OCR_IO_TIMEOUT_SECONDS = 1.5
+# Request formats understood by vision_ocr.swift. Raw grayscale carries width
+# and height after the tag and is the only format this app sends; 0 and bare
+# JPEGs stay supported for helpers built by older versions.
+VISION_RAW_GRAY = 1
+VISION_JPEG = 0
 OCR_TIMEOUT_SECONDS = 2.2
+
+# A strided sample of the task area gates the expensive OCR pass. Sampling
+# costs about 0.04 ms on a 3024x1964 Retina frame, against roughly 22 ms to
+# encode the same frame for Apple Vision and 260 ms for a Tesseract pass, so
+# an unchanged screen can skip OCR entirely. The scanner still reads the full
+# frame once per heartbeat so a change smaller than the sampling stride can
+# only delay detection, never hide it.
+#
+# Measured scores on that frame size: identical frame 0.000, one changed OCR
+# word (100x28 px) 0.07, a reply line appearing 0.41, a reply button 0.52, a
+# whole task card 3.85. The threshold sits well below the smallest reply-sized
+# change, and the heartbeat covers anything under it.
+#
+# The gate starts below the top HUD strip, matching the OCR crops: a cash
+# counter, clock, or minimap there changes every frame and would otherwise
+# make the whole screen look busy and never trip the gate.
+FRAME_GATE_ROI = (0.02, 0.16, 0.98, 0.98)
+FRAME_GATE_STRIDE = 24
+FRAME_GATE_CHANGE_THRESHOLD = 0.2
+FRAME_GATE_HEARTBEAT_SECONDS = 0.9
+
+
+def sample_frame_region(
+    image: np.ndarray, roi=FRAME_GATE_ROI, stride=FRAME_GATE_STRIDE,
+):
+    """Return a cheap strided sample of the task area, or None if unusable."""
+    if image is None or getattr(image, "ndim", 0) < 2:
+        return None
+    height, width = image.shape[:2]
+    if height <= 0 or width <= 0:
+        return None
+    left, top, right, bottom = roi
+    x0, x1 = max(0, int(width * left)), min(width, int(width * right))
+    y0, y1 = max(0, int(height * top)), min(height, int(height * bottom))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    step = max(1, int(stride))
+    sample = image[y0:y1:step, x0:x1:step]
+    if sample.size == 0:
+        return None
+    return sample.astype(np.int16)
+
+
+def frame_change_score(previous, current) -> float:
+    """Mean absolute pixel change between two samples; inf when incomparable."""
+    if previous is None or current is None:
+        return math.inf
+    if getattr(previous, "shape", None) != getattr(current, "shape", None):
+        return math.inf
+    return float(np.abs(current - previous).mean())
 
 
 def _write_pipe_all(stream, payload: bytes, timeout: float) -> None:
@@ -352,10 +407,18 @@ class VisionOCR:
         crop = image[y0:y1, x0:x1]
         if crop.size == 0:
             return OCRSnapshot("", [], image, (x0, y0, x1, y1))
-        ok, encoded = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, 94])
-        if not ok:
-            raise RuntimeError("Could not encode screenshot for Vision OCR")
-        payload = encoded.tobytes()
+        # Vision recognizes luminance, and the helper can build its image from
+        # raw pixels, so send 8-bit grayscale with no JPEG encode or decode:
+        # preparing the payload costs about 1 ms instead of 11 ms of encoding,
+        # and the helper skips decoding entirely.
+        if crop.ndim == 3:
+            crop = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        crop = np.ascontiguousarray(crop)
+        crop_height, crop_width = crop.shape[:2]
+        payload = (
+            struct.pack(">BII", VISION_RAW_GRAY, crop_width, crop_height)
+            + crop.tobytes()
+        )
         with self.lock:
             if not self._restart_helper_if_needed():
                 raise RuntimeError(self.error or "Vision OCR helper stopped")
@@ -390,7 +453,6 @@ class VisionOCR:
                         pass
                     self.process = None
                 raise RuntimeError(f"Vision OCR failed: {exc}") from exc
-        crop_height, crop_width = crop.shape[:2]
         words = []
         rows = result.get("rows", [])
         for row in rows:

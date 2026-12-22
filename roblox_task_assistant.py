@@ -57,12 +57,14 @@ from rta_model import (
 )
 from rta_ocr import (
     MAX_OCR_WIDTH, OCR_TIMEOUT_SECONDS, OcrEngine, PROMPT_ROI, RESPONSE_ROI,
-    RESPONSE_FALLBACK_ROIS, DIALOGUE_FALLBACK_ROI, ROI_BOTTOM, ROI_LEFT,
+    RESPONSE_FALLBACK_ROIS, DIALOGUE_FALLBACK_ROI, FRAME_GATE_CHANGE_THRESHOLD,
+    FRAME_GATE_HEARTBEAT_SECONDS, ROI_BOTTOM, ROI_LEFT,
     ROI_RIGHT, ROI_TOP, VISION_OCR_RETRY_SECONDS, WINDOWS_OCR_DEFAULT_ROI,
     WINDOWS_OCR_INIT_TIMEOUT_SECONDS, WINDOWS_OCR_LARGE_CROP_PIXELS,
     WINDOWS_OCR_MAX_SCALE, WINDOWS_OCR_RESTART_SECONDS,
     WINDOWS_OCR_RETRY_SECONDS, WINDOWS_OCR_TIMEOUT_SECONDS, VisionOCR,
-    WindowsOCR, create_fast_ocr, fast_ocr_name, read_screen,
+    WindowsOCR, create_fast_ocr, fast_ocr_name, frame_change_score,
+    read_screen, sample_frame_region,
     windows_ocr_scale, windows_ocr_words_from_result,
 )
 
@@ -70,7 +72,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Radiant Task Assistant"
-APP_VERSION = "1.0.8"
+APP_VERSION = "1.0.9"
 MACOS_BUNDLE_ID = "com.robloxtaskassistant.rta"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
@@ -1437,6 +1439,7 @@ class TaskAssistant:
         self._scan_refresh_reason = ""
         self.afk_mode = False
         self.last_afk_full_scan = 0.0
+        self.afk_full_scan_pending = False
         self.e_retry_signature = ""
         self.e_retry_count = 0
         self.e_retry_time = 0.0
@@ -1454,6 +1457,10 @@ class TaskAssistant:
         self.fast_ocr = fast_ocr or create_fast_ocr()
         self.ocr_name = fast_ocr_name()
         self.fast_ocr_ready_reported = False
+        self.last_fast_scan: Optional[ScanResult] = None
+        self.last_fast_scan_time = 0.0
+        self.last_frame_sample = None
+        self.frame_gate_skips = 0
         self.last_idle_nudge = time.monotonic()
         self.idle_nudge_logged = False
         self.last_progress_time = time.monotonic()
@@ -1546,10 +1553,16 @@ class TaskAssistant:
         self.e_retry_count = 0
         self.e_retry_time = 0.0
         self.last_afk_full_scan = 0.0
+        self.afk_full_scan_pending = False
         self.last_task_scan = 0.0
         self.last_prompt_crop_scan = 0.0
         self.last_progress_key = ""
         self.last_progress_time = time.monotonic()
+        # A cached fast scan describes the frame it was read from, so drop it
+        # with the other caches; the next cycle reads the screen again.
+        self.last_fast_scan = None
+        self.last_fast_scan_time = 0.0
+        self.last_frame_sample = None
 
     def request_scan_refresh(self, reason: str = "Switched tabs"):
         """Ask the scanner to clear its caches and rescan fresh on its next cycle."""
@@ -1748,6 +1761,40 @@ class TaskAssistant:
         if prompt:
             self.cache_e_prompt_roi(snapshot, prompt)
         return snapshot, prompt
+
+    def reusable_fast_scan(self, image: np.ndarray) -> Optional[ScanResult]:
+        """Return the last fast scan when this frame shows the same screen.
+
+        The gate samples the task area on a coarse stride and compares it with
+        the previous cycle. An unchanged screen reuses the previous fast-OCR
+        result instead of encoding and re-reading identical pixels; the
+        heartbeat keeps a real read at least every FRAME_GATE_HEARTBEAT_SECONDS
+        so a change smaller than the sampling stride is delayed, never missed.
+        """
+        previous = self.last_fast_scan
+        sample = sample_frame_region(image)
+        score = frame_change_score(self.last_frame_sample, sample)
+        self.last_frame_sample = sample
+        if not self.fast_ocr.ready or previous is None or previous.snapshot is None:
+            return None
+        if time.monotonic() - self.last_fast_scan_time >= FRAME_GATE_HEARTBEAT_SECONDS:
+            return None
+        if score >= FRAME_GATE_CHANGE_THRESHOLD:
+            return None
+        self.frame_gate_skips += 1
+        return ScanResult(
+            snapshot=previous.snapshot,
+            category=previous.category,
+            visible=previous.visible,
+            prompt=previous.prompt,
+            prompt_region_checked=True,
+            fast_ocr_used=True,
+        )
+
+    def note_fast_scan(self, scan: ScanResult):
+        """Remember a fresh fast scan so an unchanged frame can reuse it."""
+        self.last_fast_scan = scan
+        self.last_fast_scan_time = time.monotonic()
 
     def click(self, point, snapshot: OCRSnapshot, label: str, category: str = "") -> bool:
         if not self.get_automatic():
@@ -2419,9 +2466,10 @@ class TaskAssistant:
                 self.emit(f"Could not send E to Roblox: {exc}")
                 return
             try:
-                # This is an actual in-game interaction, not a tap. Keep E
-                # held long enough for Roblox's hold-to-interact prompts, and
-                # release it early if the user stops the scanner, turns off
+                # The game accepts the prompt only after a full three-second
+                # hold, so this hold is not a latency budget to trim; releasing
+                # early cancels the interaction. It is still released
+                # immediately if the user stops the scanner, turns off
                 # Automatic actions, or moves focus away from Roblox.
                 while time.monotonic() - started < E_HOLD_MIN_SECONDS:
                     if self.stop_event.is_set():
@@ -2435,7 +2483,10 @@ class TaskAssistant:
                     if lost_roblox_focus():
                         self.emit("Roblox lost foreground focus; releasing E immediately.")
                         break
-                    time.sleep(min(0.10, E_HOLD_MIN_SECONDS - (time.monotonic() - started)))
+                    time.sleep(min(
+                        0.10,
+                        E_HOLD_MIN_SECONDS - (time.monotonic() - started),
+                    ))
             finally:
                 try:
                     set_e_key(False, target_process_id)
@@ -2652,14 +2703,27 @@ class TaskAssistant:
                 scan = ScanResult()
                 cached_result = self.scan_cached_prompt_regions(image) if self.afk_mode else None
                 if self.afk_mode and cached_result is None:
+                    # No remembered crop matched, so the full scan below is the
+                    # only way to see a task. Mark the attempt and drop the
+                    # timestamp again if that scan finds nothing: otherwise the
+                    # interval would keep this cycle's miss "fresh" and the
+                    # scanner could sit idle with no full scan at all.
                     now = time.monotonic()
                     if now - self.last_afk_full_scan < AFK_FULL_SCAN_INTERVAL:
                         self.wait_for_next_scan(cycle_started)
                         continue
                     self.last_afk_full_scan = now
+                    self.afk_full_scan_pending = True
+                reused_result = None
+                if not self.afk_mode:
+                    reused_result = self.reusable_fast_scan(image)
                 if cached_result is not None:
                     scan.snapshot, scan.category, scan.visible, scan.prompt = cached_result
                     scan.prompt_region_checked = True
+                elif reused_result is not None:
+                    # Identical task area: the previous fast-OCR result still
+                    # describes this frame, so skip capture-to-OCR work.
+                    scan = reused_result
                 # If both AFK crops miss, use the normal full-area fast OCR/Tesseract scan.
                 elif self.fast_ocr.ready:
                     fast_snapshot = self._fast_read(image)
@@ -2694,6 +2758,8 @@ class TaskAssistant:
                                     if dialogue_visible(reply_scan, "desk"):
                                         scan.snapshot, scan.visible = reply_scan, True
                                         break
+                    if scan.snapshot is not None:
+                        self.note_fast_scan(scan)
                 else:
                     # Tesseract remains the fallback while fast OCR is building
                     # or if its native backend cannot start on this system.
@@ -2791,6 +2857,13 @@ class TaskAssistant:
                 snapshot, category, visible, prompt = (
                     scan.snapshot, scan.category, scan.visible, scan.prompt
                 )
+                if self.afk_full_scan_pending:
+                    # This cycle's full scan is done. If it found nothing to act
+                    # on, drop the timestamp so the next cycle scans again
+                    # instead of waiting out the interval on a remembered miss.
+                    self.afk_full_scan_pending = False
+                    if not visible and not prompt:
+                        self.last_afk_full_scan = 0.0
                 self.report_scan_state(snapshot, category, visible, prompt)
                 now = time.monotonic()
                 if prompt:
