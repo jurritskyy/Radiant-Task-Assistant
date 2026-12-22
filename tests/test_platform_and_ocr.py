@@ -5,6 +5,7 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -371,6 +372,113 @@ class WindowsUipiTests(unittest.TestCase):
         ):
             self.assertTrue(rta_platform._windows_token_is_elevated(99))
         self.assertTrue(closed)
+
+    def test_runas_shell_execute_success_and_cancellation(self):
+        calls = []
+
+        class FakeShell:
+            result = 33
+
+            @staticmethod
+            def ShellExecuteW(hwnd, verb, executable, parameters, directory, show):
+                calls.append((hwnd, verb, executable, parameters, directory, show))
+                return FakeShell.result
+
+        with patch.object(
+            rta_platform.ctypes, "WinDLL", return_value=FakeShell, create=True
+        ):
+            ok, detail = rta_platform.windows_shell_execute_runas(
+                r"C:\RTA\Radiant Task Assistant.exe", "--flag", r"C:\RTA"
+            )
+            self.assertTrue(ok)
+            self.assertEqual(detail, "")
+            self.assertEqual(
+                calls[-1],
+                (None, "runas", r"C:\RTA\Radiant Task Assistant.exe",
+                 "--flag", r"C:\RTA", 1),
+            )
+            FakeShell.result = 5
+            ok, detail = rta_platform.windows_shell_execute_runas(
+                r"C:\RTA\Radiant Task Assistant.exe", "", r"C:\RTA"
+            )
+            self.assertFalse(ok)
+            self.assertIn("cancelled", detail)
+
+
+class WindowsClickUipiTests(unittest.TestCase):
+    def _snapshot(self):
+        image = np.zeros((100, 200, 3), dtype=np.uint8)
+        return rta.OCRSnapshot(
+            "Will do",
+            [rta.OCRWord("Will do", 20, 20, 30, 10, 100)],
+            image,
+            (0, 0, 200, 100),
+        )
+
+    def test_click_is_not_sent_when_uipi_blocks_windows_input(self):
+        input_backend = FakeInputBackend(bounds=(0, 0, 200, 100))
+        assistant = make_assistant(input_backend=input_backend, automatic=True)
+        assistant.capture_rect = (0, 0, 200, 100)
+        assistant.last_capture_time = time.monotonic()
+        assistant.check_frontmost = lambda: True
+        messages = []
+        assistant.emit = messages.append
+        with patch("roblox_task_assistant.sys.platform", "win32"), patch.object(
+            rta, "windows_input_blocked_by_uipi", return_value=True
+        ):
+            clicked = assistant.click((25, 25, "Will do"), self._snapshot(), "Will do")
+        self.assertFalse(clicked)
+        self.assertEqual(input_backend.moves, [])
+        self.assertEqual(input_backend.confirms, [])
+        self.assertEqual(input_backend.clicks, 0)
+        self.assertTrue(
+            any(
+                message.startswith(rta.WINDOWS_UIPI_MESSAGE_PREFIX)
+                and "administrator" in message
+                for message in messages
+            ),
+            messages,
+        )
+
+    def test_windows_restart_command_targets_running_script_or_frozen_exe(self):
+        import roblox_task_assistant_qt as qt
+
+        with patch.object(qt.sys, "frozen", False, create=True), patch.object(
+            qt.sys, "executable", "/usr/bin/python3"
+        ), patch.object(qt.sys, "argv", ["ignored", "--flag"]):
+            executable, parameters, directory = (
+                qt.build_windows_elevation_restart_command()
+            )
+        self.assertEqual(executable, "/usr/bin/python3")
+        self.assertIn(str(Path(qt.__file__).resolve()), parameters)
+        self.assertIn("--flag", parameters)
+        self.assertEqual(directory, str(Path(qt.__file__).resolve().parent))
+
+        with tempfile.TemporaryDirectory() as temp:
+            exe = Path(temp) / "Radiant Task Assistant.exe"
+            exe.write_bytes(b"")
+            with patch.object(
+                qt.sys, "frozen", True, create=True
+            ), patch.object(
+                qt.sys, "executable", str(exe)
+            ), patch.object(qt.sys, "argv", [str(exe), "--flag"]):
+                executable, parameters, directory = (
+                    qt.build_windows_elevation_restart_command()
+                )
+            self.assertEqual(executable, str(exe))
+            self.assertEqual(parameters, "--flag")
+            self.assertEqual(directory, str(exe.resolve().parent))
+
+        with patch.object(qt.sys, "platform", "win32"), patch.object(
+            qt, "build_windows_elevation_restart_command",
+            return_value=("C:/RTA/RTA.exe", "--flag", "C:/RTA"),
+        ), patch.object(
+            qt, "windows_shell_execute_runas", return_value=(False, "cancelled")
+        ) as runas:
+            self.assertEqual(
+                qt.windows_restart_as_administrator(), (False, "cancelled")
+            )
+        runas.assert_called_once_with("C:/RTA/RTA.exe", "--flag", "C:/RTA")
 
 
 class WindowsOcrHelperTests(unittest.TestCase):
@@ -834,6 +942,129 @@ class FrameGateTests(unittest.TestCase):
         encoding = (time.perf_counter() - started) / 5
         self.assertIsNotNone(sample)
         self.assertLess(sampling, encoding / 4)
+
+
+class ActivityLogBufferTests(unittest.TestCase):
+    """The activity log keeps the session and can show more of it on demand."""
+
+    def _buffer(self, **kwargs):
+        import roblox_task_assistant_qt as qt
+
+        return qt.LogBuffer(**kwargs)
+
+    def test_visible_window_is_the_newest_entries(self):
+        log = self._buffer(limit=3, capacity=50, step=2)
+        for index in range(6):
+            log.append(f"[{index}]", f"message {index}")
+        self.assertEqual([m for _s, m in log.visible()], ["message 3", "message 4", "message 5"])
+
+    def test_loading_more_reveals_older_entries(self):
+        log = self._buffer(limit=2, capacity=50, step=2)
+        for index in range(6):
+            log.append(f"[{index}]", f"message {index}")
+        self.assertTrue(log.can_load_more())
+        self.assertEqual(log.load_more(), 4)
+        self.assertEqual(
+            [m for _s, m in log.visible()],
+            ["message 2", "message 3", "message 4", "message 5"],
+        )
+        log.load_more()
+        self.assertEqual(log.visible()[0][1], "message 0")
+        self.assertFalse(log.can_load_more())
+
+    def test_history_is_bounded_but_larger_than_the_view(self):
+        log = self._buffer(limit=2, capacity=5, step=1)
+        for index in range(12):
+            log.append("[t]", f"message {index}")
+        self.assertEqual(log.total(), 5)
+        self.assertEqual([m for _s, m in log.visible()], ["message 10", "message 11"])
+
+
+    def test_clear_resets_history_and_limit(self):
+        log = self._buffer(limit=2, capacity=50, step=2)
+        for index in range(6):
+            log.append("[t]", f"message {index}")
+        log.load_more()
+        log.clear()
+        self.assertEqual(len(log.visible()), 0)
+        self.assertFalse(log.can_load_more())
+
+
+class SleepBlockerTests(unittest.TestCase):
+    def test_start_holds_and_stop_releases_on_macos(self):
+        created = []
+
+        def create(reason="RTA"):
+            created.append(reason)
+            return 4242
+
+        released = []
+        messages = []
+        with patch("rta_platform.sys.platform", "darwin"), patch.object(
+            rta_platform, "macos_create_sleep_assertion", create
+        ), patch.object(
+            rta_platform, "macos_release_sleep_assertion", released.append
+        ):
+            blocker = rta_platform.SleepBlocker(messages.append)
+            self.assertTrue(blocker.start())
+            self.assertTrue(blocker.active)
+            self.assertEqual(released, [])
+            blocker.stop()
+            self.assertFalse(blocker.active)
+            self.assertEqual(released, [4242])
+            # Stopping twice must not release an id twice.
+            blocker.stop()
+            self.assertEqual(released, [4242])
+        self.assertTrue(any("Keeping this Mac awake" in m for m in messages))
+
+    def test_failed_assertion_is_reported_and_inactive(self):
+        messages = []
+        with patch("rta_platform.sys.platform", "darwin"), patch.object(
+            rta_platform, "macos_create_sleep_assertion", lambda reason="RTA": 0
+        ):
+            blocker = rta_platform.SleepBlocker(messages.append)
+            self.assertFalse(blocker.start())
+            self.assertFalse(blocker.active)
+        self.assertTrue(any("may idle-sleep" in m for m in messages))
+
+    def test_windows_path_uses_execution_state(self):
+        calls = []
+        with patch("rta_platform.sys.platform", "win32"), patch.object(
+            rta_platform, "windows_set_awake", lambda awake: calls.append(awake) or True
+        ):
+            blocker = rta_platform.SleepBlocker(lambda _m: None)
+            self.assertTrue(blocker.start())
+            blocker.stop()
+        self.assertEqual(calls, [True, False])
+
+    def test_scanner_start_and_stop_drive_the_blocker(self):
+        assistant = make_assistant(automatic=False)
+        started, stopped = [], []
+        assistant.sleep_blocker.start = lambda: started.append(True) or True
+        assistant.sleep_blocker.stop = lambda: stopped.append(True)
+        with patch.object(assistant, "loop", lambda: None):
+            assistant.start()
+            assistant.thread.join(2.0)
+            assistant.stop()
+        self.assertEqual(started, [True])
+        self.assertTrue(stopped)
+
+    @unittest.skipUnless(sys.platform == "darwin", "pmset is macOS only")
+    def test_real_assertion_is_visible_to_the_system(self):
+        blocker = rta_platform.SleepBlocker(lambda _m: None)
+        if not blocker.start():
+            self.skipTest("This environment does not allow IOPM assertions")
+        try:
+            listed = subprocess.run(
+                ["pmset", "-g", "assertions"], capture_output=True, text=True,
+            ).stdout
+            self.assertIn("Radiant Task Assistant is scanning", listed)
+        finally:
+            blocker.stop()
+        after = subprocess.run(
+            ["pmset", "-g", "assertions"], capture_output=True, text=True,
+        ).stdout
+        self.assertNotIn("Radiant Task Assistant is scanning", after)
 
 
 class EHoldCancellationTests(unittest.TestCase):
@@ -1769,6 +2000,7 @@ class VisionOcrPipeIOTests(unittest.TestCase):
         vision.process = None
         vision.ready = False
         vision.error = ""
+        vision._helper_warm = False
         vision._preparing = False
         vision._prepare_lock = threading.Lock()
         vision._last_prepare_attempt = 0.0
@@ -1870,6 +2102,41 @@ class VisionOcrPipeIOTests(unittest.TestCase):
         self.assertEqual(tag, rta_ocr.VISION_RAW_GRAY)
         self.assertEqual((width, height), (200, 100))
         self.assertEqual(pixels, width * height)
+
+    def test_cold_start_gets_longer_timeout_and_helper_is_reused(self):
+        script = (
+            "import json, struct, sys, time\n"
+            "first = True\n"
+            "while True:\n"
+            "    header = sys.stdin.buffer.read(4)\n"
+            "    if len(header) < 4:\n"
+            "        break\n"
+            "    size = struct.unpack('>I', header)[0]\n"
+            "    payload = sys.stdin.buffer.read(size)\n"
+            "    if len(payload) < size:\n"
+            "        break\n"
+            "    if first:\n"
+            "        time.sleep(0.35)\n"
+            "    text = 'First warmup' if first else 'Second warm'\n"
+            "    first = False\n"
+            "    row = {'text': text, 'confidence': 0.9,\n"
+            "           'x': 0.1, 'y': 0.2, 'w': 0.1, 'h': 0.05}\n"
+            "    sys.stdout.write(json.dumps({'rows': [row]}) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+        )
+        vision, process = self._spawn_fake_helper(script)
+        image = np.zeros((100, 200, 3), dtype=np.uint8)
+        with patch(
+            "rta_ocr.VISION_OCR_STARTUP_TIMEOUT_SECONDS", 1.0
+        ), patch("rta_ocr.VISION_OCR_IO_TIMEOUT_SECONDS", 0.1):
+            first = vision.read(image, roi=(0.0, 0.0, 1.0, 1.0))
+            self.assertEqual(first.words[0].text, "First warmup")
+            self.assertIs(vision.process, process)
+            self.assertIsNone(process.poll())
+            second = vision.read(image, roi=(0.0, 0.0, 1.0, 1.0))
+        self.assertEqual(second.words[0].text, "Second warm")
+        self.assertIs(vision.process, process)
+        self.assertIsNone(process.poll())
 
     def test_read_times_out_and_resets_helper_when_response_stalls(self):
         vision, process = self._spawn_fake_helper("import time\ntime.sleep(30)\n")

@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import collections
 import tempfile
 import threading
 import time
@@ -22,7 +23,7 @@ from pathlib import Path
 import pyautogui
 try:
     from AppKit import (
-        NSEvent, NSApplication, NSInformationalRequest,
+        NSEvent, NSApplication, NSInformationalRequest, NSWorkspace,
         NSEventMaskKeyDown, NSEventMaskKeyUp, NSEventMaskFlagsChanged,
         NSEventMaskMouseMoved, NSEventMaskLeftMouseDown, NSEventMaskLeftMouseUp,
         NSEventMaskRightMouseDown, NSEventMaskRightMouseUp,
@@ -41,6 +42,7 @@ try:
 except ImportError:
     NSEvent = None
     NSApplication = None
+    NSWorkspace = None
     NSInformationalRequest = 0
     NSEventMaskKeyDown = 0
     NSEventMaskKeyUp = 0
@@ -114,10 +116,12 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import QRectF
 
 from roblox_task_assistant import (
-    APP_NAME, APP_VERSION, MACOS_BUNDLE_ID, TaskAssistant, capture_screen,
+    APP_NAME, APP_VERSION, MACOS_BUNDLE_ID, TaskAssistant,
+    WINDOWS_UIPI_MESSAGE_PREFIX, capture_screen,
     macos_accessibility_granted, macos_screen_permission_help,
 )
 from auto_updater import download_latest_update, schedule_install_and_restart
+from rta_platform import windows_foreground_process_id, windows_shell_execute_runas
 
 GITHUB_REPOSITORY = "jurritskyy/Radiant-Task-Assistant"
 GITHUB_REPOSITORY_URL = f"https://github.com/{GITHUB_REPOSITORY}"
@@ -139,6 +143,7 @@ MACRO_MAX_DURATION = 20 * 60
 MACRO_MOUSE_SAMPLE_INTERVAL = 0.033
 MACRO_MOUSE_MIN_DISTANCE = 3.0
 MACRO_PLAYBACK_COUNTDOWN = 3
+FOCUS_GUARD_POLL_MS = 100
 MACRO_MODIFIER_KEYS = {"shift", "ctrl", "alt", "meta"}
 MACRO_EVENT_KINDS = {
     "key_down", "key_up", "mouse_move", "mouse_down", "mouse_up", "scroll",
@@ -202,6 +207,58 @@ def macro_time_label(seconds):
     if hours:
         return f"{hours}:{minutes:02d}:{secs:02d}"
     return f"{minutes}:{secs:02d}"
+
+
+def rta_app_is_frontmost() -> bool:
+    """Return True while RTA itself is the focused application.
+
+    The autoclicker and Macro Recorder only act while another app is in front,
+    so their synthetic input can never land on RTA's own window.
+    """
+    if sys.platform == "win32":
+        try:
+            return windows_foreground_process_id() == os.getpid()
+        except Exception:
+            return False
+    try:
+        app = QApplication.instance()
+        if app is not None and app.applicationState() == Qt.ApplicationState.ApplicationActive:
+            return True
+    except Exception:
+        pass
+    if sys.platform == "darwin":
+        try:
+            front = (
+                NSWorkspace.sharedWorkspace().frontmostApplication()
+                if NSWorkspace is not None else None
+            )
+            if front is not None:
+                return int(front.processIdentifier()) == os.getpid()
+        except Exception:
+            pass
+    return False
+
+
+def build_windows_elevation_restart_command():
+    """Return (executable, parameters, directory) for an elevated Windows relaunch."""
+    if getattr(sys, "frozen", False):
+        executable = sys.executable
+        arguments = list(sys.argv[1:])
+        directory = str(Path(sys.executable).resolve().parent)
+    else:
+        executable = sys.executable
+        script = str(Path(__file__).resolve())
+        arguments = [script, *sys.argv[1:]]
+        directory = str(Path(__file__).resolve().parent)
+    return executable, subprocess.list2cmdline(arguments), directory
+
+
+def windows_restart_as_administrator():
+    """Ask Windows to relaunch RTA at the same privilege level as Roblox."""
+    if sys.platform != "win32":
+        return False, "This option is only available on Windows."
+    executable, parameters, directory = build_windows_elevation_restart_command()
+    return windows_shell_execute_runas(executable, parameters, directory)
 
 
 def uptime_clock_text(seconds):
@@ -1515,6 +1572,49 @@ class UptimeBadge(QLabel):
         painter.end()
 
 
+class LogBuffer:
+    """Session history for an activity log, with a visible window over it.
+
+    The log widget keeps only a few hundred entries on screen so it stays fast,
+    which used to throw earlier messages away for good. This keeps the whole
+    session in memory instead and lets the view show more of it on request, so
+    a message that scrolled out of the visible window can still be read back.
+    """
+
+    def __init__(self, limit=300, capacity=5000, step=300):
+        self.limit = max(1, int(limit))
+        self.capacity = max(self.limit, int(capacity))
+        self.step = max(1, int(step))
+        self.entries = collections.deque(maxlen=self.capacity)
+
+    def __len__(self):
+        return len(self.entries)
+
+    def append(self, stamp, message):
+        self.entries.append((stamp, message))
+
+    def visible(self):
+        """Return the entries the view should show at the current limit."""
+        if self.limit >= len(self.entries):
+            return list(self.entries)
+        return list(collections.deque(self.entries, maxlen=self.limit))
+
+    def total(self):
+        return len(self.entries)
+
+    def can_load_more(self):
+        return self.limit < len(self.entries)
+
+    def load_more(self):
+        """Widen the visible window by one step; returns the new limit."""
+        self.limit = min(self.capacity, self.limit + self.step)
+        return self.limit
+
+    def clear(self):
+        self.entries.clear()
+        self.limit = min(self.limit, 300)
+
+
 class TaskAssistantWindow(QMainWindow):
     activation_hotkey_pressed = Signal()
     hotkey_recorded = Signal(str)
@@ -1531,6 +1631,8 @@ class TaskAssistantWindow(QMainWindow):
         self.resize(800, 720)
         self.events = queue.Queue()
         self.tesseract_install_prompted = False
+        self.windows_uipi_prompted = False
+        self._restarting_for_elevation = False
         self.automatic = True
         self.assistant = TaskAssistant(self.events.put, lambda: self.automatic)
         self.settings = QSettings("RobloxTaskAssistant", "RobloxTaskAssistant")
@@ -1604,6 +1706,7 @@ class TaskAssistantWindow(QMainWindow):
         self.macro_record_pressed = set()
         self.macro_record_buttons = set()
         self.macro_record_last_mouse = None
+        self._macro_last_press_was_suppressed = False
         self._macro_capture_mouse = self.macro_capture_mouse
         self._macro_ignore_until = 0.0
         self._macro_limit_reason = ""
@@ -1619,6 +1722,8 @@ class TaskAssistantWindow(QMainWindow):
         self._macro_scroll_remainder = 0.0
         self.macro_playback_timer = None
         self._macro_playback_started = 0.0
+        self._macro_playback_paused_at = None
+        self._macro_playback_announced = False
         self._macro_playback_index = 0
         self._macro_playback_cycle = 1
         self._macro_countdown_remaining = 0
@@ -1951,6 +2056,17 @@ class TaskAssistantWindow(QMainWindow):
         self.log_card = self._card(layout)
         log_heading = QHBoxLayout()
         log_heading.addWidget(QLabel("ACTIVITY LOG", objectName="sectionTitle"), 1)
+        self.log_history = LogBuffer()
+        self.log_more_button = QPushButton("Load earlier  ⌃", objectName="textButton")
+        self.log_more_button.setAccessibleName("Load earlier activity log messages")
+        self.log_more_button.setToolTip(
+            "Show older messages from this session; the log keeps the whole session in memory"
+        )
+        self.log_more_button.clicked.connect(self.load_earlier_log)
+        self.log_more_button.setEnabled(False)
+        log_heading.addWidget(
+            self.log_more_button, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
         foreground_note = QLabel("Keep Roblox in front for actions", objectName="mutedText")
         foreground_note.setWordWrap(False)
         foreground_note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -1959,9 +2075,10 @@ class TaskAssistantWindow(QMainWindow):
         self.log_card.layout().addLayout(log_heading)
         self.log_box = QTextEdit()
         self.log_box.setObjectName("activityLog")
-        # Cap retained entries like the Autoclicker/Macro logs; the scanner
-        # emits for the whole session, so an uncapped log grows without bound.
-        self.log_box.document().setMaximumBlockCount(300)
+        # The widget shows only the newest entries so it stays fast, but every
+        # message is kept in log_history, so Load earlier can bring back
+        # anything that scrolled out instead of losing it.
+        self.log_box.document().setMaximumBlockCount(self.log_history.limit)
         self.log_box.setReadOnly(True)
         self.log_box.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.log_box.setMinimumHeight(72)
@@ -2555,6 +2672,7 @@ class TaskAssistantWindow(QMainWindow):
 
     def _build_autoclicker_page(self, layout):
         self.autoclicker_running = False
+        self.autoclicker_focus_paused = False
         self.autoclick_count = 0
         self.autoclick_timer = QTimer(self)
         self.autoclick_timer.setSingleShot(True)
@@ -2796,7 +2914,7 @@ class TaskAssistantWindow(QMainWindow):
         guide_layout.setContentsMargins(4, 4, 8, 4)
         guide_layout.setSpacing(10)
         autoclicker_guide_items = (
-            ("Quick start", "Set a fixed delay or turn on a random delay range, choose the mouse button, then choose how many clicks to run. Start autoclicking to begin; Stop ends the run."),
+            ("Quick start", "Set a fixed delay or turn on a random delay range, choose the mouse button, then choose how many clicks to run. Start autoclicking to begin; Stop ends the run. Clicks pause while RTA is in front and resume when you switch to another app."),
             ("Click interval", "Hours, minutes, seconds, and milliseconds set the fixed delay between clicks. When Use a random interval range is selected, each delay is chosen randomly between the minimum and maximum values in milliseconds, and the fixed interval is ignored."),
             ("Mouse button", "Choose whether each click uses the left, right, or middle mouse button. Clicks are sent at the current pointer location."),
             ("Repeat", "Repeat a set number of times stops after the chosen number of clicks. Repeat until stopped keeps running until you press Stop. Editing the count selects the set-number mode."),
@@ -2971,11 +3089,11 @@ class TaskAssistantWindow(QMainWindow):
         guide_items = (
             ("Quick start", "Click Start recording, perform the actions you want to replay, then press Stop recording or your activation shortcut. Click Play recording to replay the macro. The playback countdown gives you time to switch back to the game."),
             ("What gets recorded", "Keyboard presses and releases are recorded with their timing. With Record mouse input on, mouse movement, clicks, drags, and vertical wheel scrolling are recorded too. Turn it off for keyboard-only macros."),
-            ("Recording controls", "The activation shortcut starts or stops macro recording while the Macro Recorder tab is selected. The Stop recording button also works when the app has focus. Starting a macro stops task scanning and the autoclicker first so their synthetic input cannot leak into the recording."),
-            ("Playback", "Playback moves the real pointer, presses real mouse buttons, and sends real key presses. A three-second countdown starts before input is sent so you can focus the game. The optional Macro play shortcut (Developer tools, below) toggles playback start and stop from anywhere, just like the activation shortcut toggles recording. Stop playback, either shortcut, or closing RTA stops the run and releases any keys or mouse buttons the macro was holding."),
+            ("Recording controls", "The activation shortcut starts or stops macro recording while the Macro Recorder tab is selected. The Stop recording button also works when the app has focus. Input while RTA is in front is ignored so clicks on RTA's own controls are not captured. Starting a macro stops task scanning and the autoclicker first so their synthetic input cannot leak into the recording."),
+            ("Playback", "Playback moves the real pointer, presses real mouse buttons, and sends real key presses. A three-second countdown starts before input is sent so you can focus the game. Playback pauses if RTA comes to the front, releasing anything it was holding, and resumes when you switch to another app. The optional Macro play shortcut (Developer tools, below) toggles playback start and stop from anywhere, just like the activation shortcut toggles recording. Stop playback, either shortcut, or closing RTA stops the run and releases any keys or mouse buttons the macro was holding."),
             ("Loop and speed", "Loop playback repeats the macro until you stop it. Playback speed changes the recorded timing without changing the recorded events. Saved macros keep their event timings and can be replayed at a different speed."),
             ("Save and load", "Save recording writes a JSON macro file that you can load again later or share with another RTA install. Loading replaces the current recording after confirmation. Screen coordinates are stored as recorded, so replaying on a very different display layout may need a new recording."),
-            ("Permissions", "On macOS, recording keyboard input needs Input Monitoring; recording or replaying mouse input and replaying keys need Accessibility. Use the macOS permissions dialog if a toggle looks enabled but RTA is still denied. On Windows, if Roblox runs elevated, run RTA at the same level or its input may be ignored."),
+            ("Permissions", "On macOS, recording keyboard input needs Input Monitoring; recording or replaying mouse input and replaying keys need Accessibility. Use the macOS permissions dialog if a toggle looks enabled but RTA is still denied. On Windows, if Roblox runs elevated, run RTA at the same level or Windows silently blocks clicks and E; RTA offers to restart as administrator when it detects the mismatch."),
             ("Limits and safety", "One recording can hold up to 50,000 events or 20 minutes, whichever comes first. RTA stops recording at that limit and keeps what was captured. Secure desktops, UAC prompts, lock screens, and some exclusive fullscreen or anti-cheat surfaces cannot be captured or controlled."),
         )
         for heading, detail in guide_items:
@@ -3113,6 +3231,11 @@ class TaskAssistantWindow(QMainWindow):
                     f"Starting in {self._macro_countdown_remaining} second(s). "
                     "Switch to the game now."
                 )
+            elif getattr(self, "_macro_playback_paused_at", None) is not None:
+                self.macro_status_label.setText("⏸ Paused · RTA is in front")
+                self.macro_status_detail.setText(
+                    "Playback resumes when you switch to another app."
+                )
             else:
                 elapsed = max(0.0, now - self._macro_playback_started)
                 self.macro_status_label.setText(
@@ -3224,6 +3347,7 @@ class TaskAssistantWindow(QMainWindow):
         self.macro_record_buttons.clear()
         self.macro_record_last_mouse = None
         self._macro_limit_reason = ""
+        self._macro_last_press_was_suppressed = False
         self.macro_recording = True
         self._remove_hotkey_monitors()
         if not self._install_macro_recorder():
@@ -3242,7 +3366,11 @@ class TaskAssistantWindow(QMainWindow):
         return True
 
     def _stop_macro_recording_from_button(self, _checked=False):
-        self.stop_macro_recording(trim_stop_click=True)
+        # Clicking Stop while RTA is in front is already ignored by the focus
+        # guard. Only trim when a focus-transition race let the press through.
+        self.stop_macro_recording(
+            trim_stop_click=not self._macro_last_press_was_suppressed
+        )
 
     def _trim_macro_stop_click(self):
         """Drop the click pair produced by clicking Stop recording."""
@@ -3697,10 +3825,16 @@ class TaskAssistantWindow(QMainWindow):
         if action == "down":
             if key in self.macro_record_pressed:
                 return
+            if rta_app_is_frontmost():
+                # Typing inside RTA must not become part of the macro.
+                self._macro_last_press_was_suppressed = True
+                return
             self.macro_record_pressed.add(key)
         else:
             if key not in self.macro_record_pressed:
                 return
+            # A key pressed in the game still gets its key_up if focus moved
+            # to RTA before release, so the recording stays balanced.
             self.macro_record_pressed.discard(key)
         self._append_macro_event(now, {"kind": f"key_{action}", "key": key})
 
@@ -3708,7 +3842,7 @@ class TaskAssistantWindow(QMainWindow):
         if not self.macro_recording or not self._macro_capture_mouse:
             return
         now = time.perf_counter()
-        if now < self._macro_ignore_until:
+        if now < self._macro_ignore_until or rta_app_is_frontmost():
             return
         last = self.macro_record_last_mouse
         if last is not None:
@@ -3732,10 +3866,17 @@ class TaskAssistantWindow(QMainWindow):
         if action == "down":
             if button in self.macro_record_buttons:
                 return
+            if rta_app_is_frontmost():
+                # Clicking RTA's own controls must not become part of the macro.
+                self._macro_last_press_was_suppressed = True
+                return
             self.macro_record_buttons.add(button)
+            self._macro_last_press_was_suppressed = False
         else:
             if button not in self.macro_record_buttons:
                 return
+            # Keep releases of clicks recorded in the game even if focus moved
+            # to RTA before the button came up.
             self.macro_record_buttons.discard(button)
         self.macro_record_last_mouse = (now, float(x), float(y))
         self._append_macro_event(now, {
@@ -3747,7 +3888,7 @@ class TaskAssistantWindow(QMainWindow):
         if not self.macro_recording or not self._macro_capture_mouse:
             return
         now = time.perf_counter()
-        if now < self._macro_ignore_until:
+        if now < self._macro_ignore_until or rta_app_is_frontmost():
             return
         self._append_macro_event(now, {
             "kind": "scroll", "dx": round(float(dx), 3), "dy": round(float(dy), 3),
@@ -3786,6 +3927,8 @@ class TaskAssistantWindow(QMainWindow):
         )
         self._macro_playback_index = 0
         self._macro_playback_cycle = 1
+        self._macro_playback_paused_at = None
+        self._macro_playback_announced = False
         self._macro_countdown_remaining = MACRO_PLAYBACK_COUNTDOWN
         if self._macro_countdown_timer is None:
             self._macro_countdown_timer = QTimer(self)
@@ -3823,6 +3966,8 @@ class TaskAssistantWindow(QMainWindow):
         self._macro_playback_started = time.perf_counter()
         self._macro_playback_index = 0
         self._macro_playback_cycle = 1
+        self._macro_playback_paused_at = None
+        self._macro_playback_announced = False
         self.macro_playback_pressed.clear()
         self.macro_playback_buttons.clear()
         self.macro_playback_physical_pressed.clear()
@@ -3832,17 +3977,43 @@ class TaskAssistantWindow(QMainWindow):
             self.macro_playback_timer = QTimer(self)
             self.macro_playback_timer.setSingleShot(True)
             self.macro_playback_timer.timeout.connect(self._macro_playback_step)
-        mode = "sending input" if self.automatic else "monitor-only, no input sent"
-        loop = " Looping until stopped." if self.macro_loop_playback else ""
-        self._macro_log_event(
-            f"Playing {len(self.macro_events):,} event(s) at "
-            f"{self.macro_playback_speed:g}× ({mode}).{loop}"
-        )
         self._macro_playback_step()
+
+    def _pause_macro_playback_for_focus(self):
+        if self._macro_playback_paused_at is None:
+            # Release anything the macro was holding before giving the user
+            # back control of the app.
+            self._release_macro_playback_inputs()
+            self._macro_playback_paused_at = time.perf_counter()
+            self._macro_log_event(
+                "Playback paused while RTA is in front; it resumes when you switch to another app."
+            )
+        if self.macro_playback_timer is not None:
+            self.macro_playback_timer.start(FOCUS_GUARD_POLL_MS)
 
     def _macro_playback_step(self):
         if not self.macro_playing or self._macro_countdown_remaining > 0:
             return
+        if rta_app_is_frontmost():
+            self._pause_macro_playback_for_focus()
+            return
+        if self._macro_playback_paused_at is not None:
+            # Do not count time spent paused as playback time, so events that
+            # were due while RTA was in front still play once focus leaves RTA.
+            self._macro_playback_started += max(
+                0.0, time.perf_counter() - self._macro_playback_paused_at
+            )
+            self._macro_playback_paused_at = None
+            if self._macro_playback_announced:
+                self._macro_log_event("Playback resumed.")
+        if not self._macro_playback_announced:
+            self._macro_playback_announced = True
+            mode = "sending input" if self.automatic else "monitor-only, no input sent"
+            loop = " Looping until stopped." if self.macro_loop_playback else ""
+            self._macro_log_event(
+                f"Playing {len(self.macro_events):,} event(s) at "
+                f"{self.macro_playback_speed:g}× ({mode}).{loop}"
+            )
         try:
             speed = max(0.01, float(self.macro_playback_speed or 1.0))
             events = self.macro_events
@@ -4008,6 +4179,8 @@ class TaskAssistantWindow(QMainWindow):
         if self.macro_playback_timer is not None:
             self.macro_playback_timer.stop()
         self._macro_countdown_remaining = 0
+        self._macro_playback_paused_at = None
+        self._macro_playback_announced = False
         self._release_macro_playback_inputs()
         if completed:
             self._macro_log_event(
@@ -4326,6 +4499,7 @@ class TaskAssistantWindow(QMainWindow):
         if self.macro_playing:
             self.stop_macro_playback(reason="Playback stopped for the autoclicker.")
         self.autoclicker_running = True
+        self.autoclicker_focus_paused = False
         self.autoclick_count = 0
         self._update_status_badge()
         self.autoclick_start_button.setEnabled(False)
@@ -4338,6 +4512,7 @@ class TaskAssistantWindow(QMainWindow):
         if not getattr(self, "autoclicker_running", False):
             return
         self.autoclicker_running = False
+        self.autoclicker_focus_paused = False
         self.autoclick_timer.stop()
         self._update_status_badge()
         self.autoclick_start_button.setEnabled(True)
@@ -4355,6 +4530,22 @@ class TaskAssistantWindow(QMainWindow):
     def _autoclick_tick(self):
         if not self.autoclicker_running:
             return
+        if rta_app_is_frontmost():
+            # Never click RTA's own window. Wait until another app is focused
+            # and then resume on the next tick without advancing the run.
+            if not getattr(self, "autoclicker_focus_paused", False):
+                self.autoclicker_focus_paused = True
+                self._autoclick_log_event(
+                    "Paused while RTA is in front; the autoclicker resumes when "
+                    "you switch to another app."
+                )
+                self._update_status_badge()
+            self.autoclick_timer.start(FOCUS_GUARD_POLL_MS)
+            return
+        if getattr(self, "autoclicker_focus_paused", False):
+            self.autoclicker_focus_paused = False
+            self._autoclick_log_event("Autoclicker resumed.")
+            self._update_status_badge()
         if self.automatic:
             button = {"Left": "left", "Right": "right", "Middle": "middle"}[self.mouse_button_combo.currentText()]
             prior_pause = pyautogui.PAUSE
@@ -5872,9 +6063,14 @@ class TaskAssistantWindow(QMainWindow):
         if getattr(self, "macro_recording", False):
             text = "Recording"
         elif getattr(self, "macro_playing", False):
-            text = "Starting" if self._macro_countdown_remaining > 0 else "Playing"
+            if self._macro_countdown_remaining > 0:
+                text = "Starting"
+            elif getattr(self, "_macro_playback_paused_at", None) is not None:
+                text = "Paused"
+            else:
+                text = "Playing"
         elif getattr(self, "autoclicker_running", False):
-            text = "Running"
+            text = "Paused" if getattr(self, "autoclicker_focus_paused", False) else "Running"
         else:
             text = self._scanner_status
         for badge in getattr(self, "status_badges", []):
@@ -5925,14 +6121,38 @@ class TaskAssistantWindow(QMainWindow):
         for label in getattr(self, "session_uptime_labels", []):
             label.setText(session_text)
 
+    def _log_html(self, stamp, message):
+        return f"<span style='color:#9F8EAF'>{stamp}</span>  {html.escape(message)}"
+
+    def append_log(self, stamp, message):
+        """Record one message and show it, keeping the whole session readable."""
+        self.log_history.append(stamp, message)
+        self.log_box.append(self._log_html(stamp, message))
+        self.log_more_button.setEnabled(self.log_history.can_load_more())
+
+    def load_earlier_log(self):
+        """Widen the visible window and redraw from the session history."""
+        if not self.log_history.can_load_more():
+            return
+        scrollbar = self.log_box.verticalScrollBar()
+        at_bottom = scrollbar.value() >= scrollbar.maximum() - 2
+        self.log_history.load_more()
+        self.log_box.document().setMaximumBlockCount(self.log_history.limit)
+        self.log_box.clear()
+        for stamp, message in self.log_history.visible():
+            self.log_box.append(self._log_html(stamp, message))
+        if at_bottom:
+            self.log_box.verticalScrollBar().setValue(
+                self.log_box.verticalScrollBar().maximum()
+            )
+        self.log_more_button.setEnabled(self.log_history.can_load_more())
+
     def _drain_events(self):
         try:
             while True:
                 message = self.events.get_nowait()
                 stamp = time.strftime("[%H:%M:%S]")
-                self.log_box.append(
-                    f"<span style='color:#9F8EAF'>{stamp}</span>  {html.escape(message)}"
-                )
+                self.append_log(stamp, message)
                 self.current_label.setText(message)
                 self.current_label.setToolTip(message)
                 if message.startswith("Tesseract was not found") and not self.tesseract_install_prompted:
@@ -5952,6 +6172,25 @@ class TaskAssistantWindow(QMainWindow):
                         self.events.put(detail)
                         if not opened:
                             show_app_alert(self, "Install Tesseract", detail)
+                if (
+                    message.startswith(WINDOWS_UIPI_MESSAGE_PREFIX)
+                    and not self.windows_uipi_prompted
+                ):
+                    self.windows_uipi_prompted = True
+                    answer = ask_app_confirmation(
+                        self,
+                        "Windows blocks clicks and E",
+                        "Roblox is running as administrator while RTA is not. "
+                        "Windows silently blocks RTA's clicks and E key when the "
+                        "two run at different privilege levels.\n\n"
+                        "Restart RTA as administrator to match Roblox? Windows will "
+                        "ask for permission. Alternatively, close Roblox and reopen "
+                        "it without administrator rights.",
+                        "Restart as administrator",
+                        "Not now",
+                    )
+                    if answer:
+                        self.restart_as_administrator()
                 alive = bool(self.assistant.thread and self.assistant.thread.is_alive())
                 if message == "Stopped.":
                     self._set_status("Stopped")
@@ -5998,6 +6237,23 @@ class TaskAssistantWindow(QMainWindow):
         self.restart_timer.stop()
         os.execv(sys.executable, [sys.executable, *sys.argv])
 
+    def restart_as_administrator(self):
+        """Relaunch elevated on Windows so UIPI allows clicks and E to Roblox."""
+        if sys.platform != "win32":
+            return False
+        ok, detail = windows_restart_as_administrator()
+        if not ok:
+            show_app_alert(
+                self,
+                "Restart as administrator",
+                detail + "\n\nClose RTA, right-click its shortcut, and choose "
+                "Run as administrator.",
+            )
+            return False
+        self._restarting_for_elevation = True
+        self.close()
+        return True
+
     def closeEvent(self, event):
         self._stop_sound_playback()
         self.stop_macro_recording()
@@ -6009,7 +6265,11 @@ class TaskAssistantWindow(QMainWindow):
         if thread and thread.is_alive():
             thread.join(timeout=0.8)
         pending_update = str(self.settings.value("pending_update_archive", "") or "")
-        if pending_update and Path(pending_update).is_file():
+        if (
+            pending_update
+            and Path(pending_update).is_file()
+            and not self._restarting_for_elevation
+        ):
             if schedule_install_and_restart(pending_update):
                 self.settings.remove("pending_update_archive")
         event.accept()

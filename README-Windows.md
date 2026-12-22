@@ -53,6 +53,7 @@ To build locally, run `build_windows.bat`. It creates a portable app folder at `
 - Screenshots capture the monitor that contains the Roblox window, so secondary monitors, negative monitor origins, and mixed display scaling keep OCR coordinates aligned.
 - Clicks use Windows `SendInput` in absolute virtual-desktop coordinates. RTA moves the pointer, checks it with `GetCursorPos`, pauses briefly, confirms the cursor stayed on the reply, then presses and releases the left mouse button with a short hold. E is sent by scan code.
 - Keep Roblox in the foreground while scanning. RTA waits when another app is active and releases E if Roblox loses focus. The anti-idle pointer nudge stays inside the virtual desktop.
+- Windows silently blocks synthetic input from a normal app to an app running as administrator (a UIPI elevation mismatch); the cursor can still move while clicks and E are ignored. RTA checks for this before clicking or holding E and offers to restart itself as administrator so both apps run at the same level.
 - Switching tabs clears cached scan regions and retry state so scanning starts fresh when you return to the Desk Assistant.
 
 ## Shortcuts and input

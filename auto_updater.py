@@ -228,18 +228,154 @@ def schedule_install_and_restart(archive_path):
     if sys.platform == "win32":
         install_dir = Path(sys.executable).resolve().parent
         work = Path(tempfile.mkdtemp(prefix="rta-update-"))
-        script = work / "install-update.bat"
+        script = work / "install-update.ps1"
+        # Run from the temporary folder, not the install folder: cmd/PowerShell
+        # inherit their working directory, and a process whose cwd is inside
+        # the install folder keeps that folder locked against the rename.
         script.write_text(
-            "@echo off\r\n"
-            f"powershell -NoProfile -Command \"Wait-Process -Id {pid}\"\r\n"
-            f"powershell -NoProfile -Command \"Expand-Archive -Force -LiteralPath '{archive}' -DestinationPath '{work}'\"\r\n"
-            f"move /Y \"{install_dir}\" \"{install_dir}.old\" >nul\r\n"
-            f"move /Y \"{work / 'Radiant Task Assistant'}\" \"{install_dir}\" >nul\r\n"
-            f"start \"\" \"{install_dir / 'Radiant Task Assistant.exe'}\"\r\n"
-            f"rmdir /S /Q \"{install_dir}.old\"\r\n",
-            encoding="utf-8",
+            _windows_update_script(pid, archive, work, install_dir),
+            encoding="utf-8-sig",
         )
-        subprocess.Popen(["cmd.exe", "/c", "start", "", "/min", str(script)],
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        subprocess.Popen(
+            [
+                _windows_powershell_executable(), "-NoProfile",
+                "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+                "-File", str(script),
+            ],
+            cwd=str(work),
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
         return True
     return False
+
+
+def _windows_powershell_executable() -> str:
+    system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+    candidate = (
+        Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    )
+    if candidate.is_file():
+        return str(candidate)
+    return shutil.which("powershell") or "powershell.exe"
+
+
+def _ps_quote(value) -> str:
+    """Quote a value as a PowerShell single-quoted string literal."""
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _windows_update_script(pid, archive, work, install_dir) -> str:
+    """Build the detached update script that replaces the Windows install."""
+    template = r"""$ErrorActionPreference = 'Stop'
+$targetProcessId = __TARGET_PID__
+$archive = __ARCHIVE__
+$work = __WORK__
+$installDir = __INSTALL_DIR__
+$exeName = 'Radiant Task Assistant.exe'
+$logPath = Join-Path $env:TEMP 'rta-update-install.log'
+function Write-UpdateLog([string]$message) {
+    try {
+        Add-Content -LiteralPath $logPath -Value ("[{0}] {1}" -f (Get-Date).ToString('s'), $message)
+    } catch {}
+}
+function Wait-ForProcessExit([int]$processId, [int]$timeoutSeconds) {
+    $deadline = (Get-Date).AddSeconds($timeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if (-not (Get-Process -Id $processId -ErrorAction SilentlyContinue)) { return $true }
+        Start-Sleep -Milliseconds 200
+    }
+    return -not (Get-Process -Id $processId -ErrorAction SilentlyContinue)
+}
+function Move-DirectoryWithRetry([string]$source, [string]$destination, [int]$attempts) {
+    for ($attempt = 1; $attempt -le $attempts; $attempt++) {
+        try {
+            [System.IO.Directory]::Move($source, $destination)
+            return $true
+        } catch {
+            Start-Sleep -Milliseconds 250
+        }
+    }
+    return $false
+}
+$backup = $installDir + '.old'
+$oldExe = Join-Path $installDir $exeName
+$processExitConfirmed = $false
+$relaunched = $false
+try {
+    Set-Location -LiteralPath $env:TEMP
+    Write-UpdateLog "Waiting for RTA process $targetProcessId to exit."
+    if (-not (Wait-ForProcessExit $targetProcessId 45)) {
+        throw "Timed out waiting for RTA to exit."
+    }
+    $processExitConfirmed = $true
+    Start-Sleep -Milliseconds 350
+
+    $newDir = Join-Path $work 'Radiant Task Assistant'
+    $newExe = Join-Path $newDir $exeName
+    if (-not (Test-Path -LiteralPath $newExe)) {
+        Write-UpdateLog "Expanding update archive."
+        Expand-Archive -LiteralPath $archive -DestinationPath $work -Force
+    }
+    if (-not (Test-Path -LiteralPath $newExe)) {
+        throw "The update archive did not contain $exeName."
+    }
+
+    if (Test-Path -LiteralPath $backup) {
+        for ($attempt = 1; $attempt -le 20; $attempt++) {
+            try {
+                Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction Stop
+                break
+            } catch {
+                Start-Sleep -Milliseconds 250
+            }
+        }
+    }
+    if (Test-Path -LiteralPath $backup) {
+        throw "The previous update backup could not be removed."
+    }
+
+    if (-not (Move-DirectoryWithRetry $installDir $backup 60)) {
+        throw "Could not move the current installation aside. It may still be in use."
+    }
+    if (-not (Move-DirectoryWithRetry $newDir $installDir 60)) {
+        try { [System.IO.Directory]::Move($backup, $installDir) } catch {}
+        throw "Could not place the new version into the installation folder."
+    }
+
+    Write-UpdateLog "Update installed; launching RTA."
+    Start-Process -FilePath (Join-Path $installDir $exeName) -WorkingDirectory $installDir
+    $relaunched = $true
+    Start-Sleep -Milliseconds 1500
+    try { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+    try { Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue } catch {}
+    Write-UpdateLog "Update finished."
+} catch {
+    Write-UpdateLog ("Update failed: " + $_.Exception.Message)
+    if ($processExitConfirmed -and -not $relaunched) {
+        $fallbackExe = $oldExe
+        if (-not (Test-Path -LiteralPath $fallbackExe)) {
+            $backupExe = Join-Path $backup $exeName
+            if (Test-Path -LiteralPath $backupExe) { $fallbackExe = $backupExe }
+        }
+        if (Test-Path -LiteralPath $fallbackExe) {
+            try {
+                Start-Process -FilePath $fallbackExe -WorkingDirectory (Split-Path -Parent $fallbackExe)
+                Write-UpdateLog "Relaunched the existing installation."
+            } catch {
+                Write-UpdateLog ("Could not relaunch the existing installation: " + $_.Exception.Message)
+            }
+        }
+    }
+    exit 1
+}
+exit 0
+"""
+    replacements = {
+        "__TARGET_PID__": str(int(pid)),
+        "__ARCHIVE__": _ps_quote(archive),
+        "__WORK__": _ps_quote(work),
+        "__INSTALL_DIR__": _ps_quote(install_dir),
+    }
+    for marker, value in replacements.items():
+        template = template.replace(marker, value)
+    return template

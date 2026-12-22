@@ -43,7 +43,7 @@ except ImportError:
 
 from rta_platform import (
     CaptureBackend, DefaultCaptureBackend, InputBackend, PyAutoGUIInputBackend,
-    WindowsInputBackend, capture_screen, capture_screen_with_rect,
+    SleepBlocker, WindowsInputBackend, capture_screen, capture_screen_with_rect,
     create_capture_backend, create_input_backend, map_image_point_to_screen,
     nudge_pointer_target, windows_absolute_mouse_coords, windows_click_mouse,
     windows_confirm_pointer, windows_foreground_process_name,
@@ -72,7 +72,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Radiant Task Assistant"
-APP_VERSION = "1.0.9"
+APP_VERSION = "1.0.10"
 MACOS_BUNDLE_ID = "com.robloxtaskassistant.rta"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
@@ -174,6 +174,7 @@ WALKING_DISMISSAL_CHOICES = (
     "ill email the pdf",
     "ill send the pdf",
     "ill delete the report",
+    "cant do it",
 )
 # Desk-question replies that decline the task without using one of the
 # walking-task choices above. These prove a button is a dismissal, but they
@@ -181,6 +182,7 @@ WALKING_DISMISSAL_CHOICES = (
 DESK_DISMISSAL_CUES = (
     "complicated",
     "are you sure",
+    "busy enough",
     "a lot of work",
     "lots of work",
     "sounds like a lot",
@@ -600,9 +602,14 @@ def response_label_matches(stored_label: str, fresh_label: str, category: str) -
 
 def _looks_like_reply(line: OCRLine) -> bool:
     text = norm(line.text)
+    # Desk dismissals such as "Disputes is busy enough." can mention task
+    # words like "disputes", so check replies before task-body classification
+    # or the dismissal would push the positive button above it out of the
+    # candidate response band.
     return (
         is_positive_line(line)
         or is_walking_dismissal(text)
+        or is_dismissal_reply(text)
         or "ctrl+c" in text.replace(" ", "")
         or ("ctrl" in text.split() and "c" in text.split())
     )
@@ -1233,6 +1240,8 @@ WINDOWS_ROBLOX_PROCESS_NAMES = frozenset({
     "robloxplayerbeta.exe", "robloxplayer.exe",
 })
 
+WINDOWS_UIPI_MESSAGE_PREFIX = "Windows elevation mismatch:"
+
 
 def frontmost_app_is_roblox() -> bool:
     """Check whether Roblox is foregrounded on macOS or Windows."""
@@ -1418,6 +1427,7 @@ class TaskAssistant:
         self.input_backend = input_backend or create_input_backend()
         self.stop_event = threading.Event()
         self.thread: Optional[threading.Thread] = None
+        self.sleep_blocker = SleepBlocker(emit)
         self.last_action = 0.0
         self.last_signature = ""
         self.last_response_click = 0.0
@@ -1474,12 +1484,16 @@ class TaskAssistant:
         self._foreground_wait_logged = False
         self.last_idle_nudge = time.monotonic()
         self.clear_scan_caches()
+        # A sleeping machine freezes this thread and drops the game connection,
+        # so hold an assertion for as long as a scan session runs.
+        self.sleep_blocker.start()
         self.thread = threading.Thread(target=self.loop, daemon=True)
         self.thread.start()
         self.emit("Started. Scanning the central task area…")
 
     def stop(self):
         self.stop_event.set()
+        self.sleep_blocker.stop()
 
     def report_stopped(self):
         with self.stop_report_lock:
@@ -1518,6 +1532,16 @@ class TaskAssistant:
         if now-self.last_log.get(key, 0) >= LOG_THROTTLE_SECONDS:
             self.emit(message)
             self.last_log[key] = now
+
+    def log_windows_uipi_blocked(self, action: str):
+        """Explain that UIPI silently drops Windows input at mismatched elevation."""
+        self.log_throttled(
+            "windows_uipi",
+            f"{WINDOWS_UIPI_MESSAGE_PREFIX} {action} was not sent because Roblox is "
+            "running as administrator while RTA is not. Windows silently blocks "
+            "synthetic input between different privilege levels. Restart RTA as "
+            "administrator, or restart Roblox without administrator rights.",
+        )
 
     def log_foreground_wait(self, message: str):
         """Log the foreground wait once per episode, not every few seconds."""
@@ -1860,6 +1884,9 @@ class TaskAssistant:
                 f"Could not click {label}: detected screen position ({screen_x}, {screen_y}) "
                 "was outside the active display bounds.",
             )
+            return False
+        if sys.platform == "win32" and windows_input_blocked_by_uipi():
+            self.log_windows_uipi_blocked("The response click")
             return False
         if sys.platform == "darwin" and macos_accessibility_granted() is False:
             self.log_throttled(
@@ -2402,13 +2429,7 @@ class TaskAssistant:
             self.log_throttled("focus", "Waiting: Roblox must be in front before sending E.")
             return
         if sys.platform == "win32" and windows_input_blocked_by_uipi():
-            self.log_throttled(
-                "e_uipi",
-                "Windows silently blocks synthetic input when the foreground app is "
-                "elevated and RTA is not. Roblox is running as administrator while RTA "
-                "is not, so E was not sent. Run Roblox and RTA at the same privilege "
-                "level, or restart Roblox without administrator rights.",
-            )
+            self.log_windows_uipi_blocked("The E key press")
             return
         target_process_id = None
         if sys.platform == "darwin":
@@ -2962,6 +2983,9 @@ class TaskAssistant:
                 self.log_throttled("scan_error", f"Error while scanning: {exc}")
                 self.stop_event.wait(0.7)
             self.wait_for_next_scan(cycle_started)
+        # Release the sleep assertion here as well as in stop(): a loop that
+        # exits on its own must not leave the machine unable to idle-sleep.
+        self.sleep_blocker.stop()
         self.report_stopped()
 
 

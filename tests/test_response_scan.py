@@ -112,6 +112,19 @@ class ShortCardResponseTests(unittest.TestCase):
         self.assertIsNotNone(point)
         self.assertEqual(point[2], "Maybe later")
 
+    def test_shredding_cant_do_it_is_a_walking_dismissal(self):
+        snap = snapshot(
+            sender()
+            + task_line("can you shred them", 0.34)
+            + reply_line("On it", 0.38)
+            + reply_line("Can't do it!", 0.42),
+            VISION_ROI,
+        )
+        point = rta.find_response(snap, "walking", min_confidence=8)
+        self.assertIsNotNone(point)
+        self.assertEqual(point[2], "Can't do it!")
+        self.assertTrue(rta.is_walking_dismissal("Cant do it!"))
+
     def test_short_copy_shortcut(self):
         snap = snapshot(
             sender()
@@ -283,6 +296,29 @@ class ContextualReplyInferenceTests(unittest.TestCase):
                 self.assertEqual(point[2], rta.INFERRED_POSITIVE_LABEL)
                 self.assertLessEqual(abs(point[0] - centers[1][0]), 2)
                 self.assertLessEqual(abs(point[1] - centers[1][1]), 2)
+
+    def test_disputes_busy_enough_counts_as_third_dismissal(self):
+        self.assertTrue(rta.is_dismissal_reply("Disputes is busy enough."))
+        snap, centers = build_reply_card([
+            None,
+            "Disputes is busy enough.",
+            "Are you sure that is necessary.",
+        ])
+        point = rta.find_response(snap, "desk")
+        self.assertIsNotNone(point)
+        self.assertEqual(point[2], rta.INFERRED_POSITIVE_LABEL)
+        self.assertLessEqual(abs(point[1] - centers[0][1]), 2)
+
+    def test_disputes_busy_enough_does_not_hide_readable_positive(self):
+        snap, centers = build_reply_card([
+            "Will do.",
+            "Disputes is busy enough.",
+            "Are you sure that is necessary.",
+        ])
+        point = rta.find_response(snap, "desk")
+        self.assertIsNotNone(point)
+        self.assertEqual(point[2], "Will do.")
+        self.assertLessEqual(abs(point[1] - centers[0][1]), 2)
 
     def test_dismissal_text_recognition_and_stale_label_matching(self):
         self.assertTrue(rta.is_dismissal_reply("That sounds pretty complicated."))

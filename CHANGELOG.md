@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.10 — Focus guard, Windows updater and input fixes (2026-12-23)
+
+- Autoclicker and Macro Recorder now act only while RTA is not focused. The autoclicker pauses without advancing its run and resumes when another app is focused; macro recording ignores input aimed at RTA while still recording releases of inputs pressed in the game; macro playback pauses, releases keys and buttons it was holding, excludes paused time from the timeline, and resumes when focus leaves RTA. Status badges and guide text explain the paused states.
+- Replace the Windows updater batch script with a hidden PowerShell script. It tolerates RTA having already exited instead of failing `Wait-Process`, runs from a temporary working directory so the install folder is not locked, expands and validates the new build, retries the directory swap with rollback and fallback relaunch, logs to `%TEMP%\rta-update-install.log`, and removes the downloaded archive after a successful install.
+- Guard Windows response clicks against UIPI elevation mismatch before moving the pointer, using the same explanation as the E key guard, and offer a one-time in-app prompt to restart RTA as administrator with a UAC prompt when Roblox is elevated and RTA is not.
+- Keep the machine awake while scanning (macOS power assertion, Windows `SetThreadExecutionState`) so system sleep cannot freeze the scanner and drop the game connection; release it when scanning stops.
+- Keep the full session in the activity log and add a Load earlier button instead of discarding messages beyond the newest 300 entries.
+- Treat “Can't do it!” as a walking-task dismissal so shredding errands can be dismissed without sending E, and recognize “Disputes is busy enough.” as a desk dismissal for reply inference.
+- Give the first Apple Vision OCR request a longer cold-start timeout so a slow helper launch no longer causes repeated Vision timeouts and Tesseract-only scanning.
+
 ## 1.0.9 — Faster scanning and an AFK fix (2026-12-20)
 
 - Skip OCR when the task area has not changed. A coarse pixel sample of the play area costs about 0.04 ms and is compared with the previous frame; an identical frame reuses the last fast-OCR result, and a real read still happens at least every 0.9 seconds so a change smaller than the sampling stride is delayed rather than missed. Over a static second that cut OCR reads from roughly 36 to 2. Nothing about the E hold changes: the game still requires the full three-second press.

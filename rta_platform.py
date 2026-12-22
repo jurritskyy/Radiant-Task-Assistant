@@ -541,6 +541,42 @@ def windows_input_blocked_by_uipi() -> bool:
     return windows_current_process_is_elevated() is False
 
 
+def windows_shell_execute_runas(
+    executable: str, parameters: str = "", directory: str = "",
+) -> tuple[bool, str]:
+    """Start another process elevated through the Windows UAC prompt."""
+    try:
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        shell32.ShellExecuteW.argtypes = [
+            ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
+            ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_int,
+        ]
+        shell32.ShellExecuteW.restype = ctypes.c_ssize_t
+        result = int(shell32.ShellExecuteW(
+            None, "runas", executable, parameters, directory, 1,
+        ))
+    except Exception as exc:
+        return False, f"Windows could not request administrator rights: {exc}"
+    if result > 32:
+        return True, ""
+    error_code = _windows_last_error()
+    if result == 5 or error_code == 1223:
+        return False, (
+            "Restarting as administrator was cancelled or Windows denied the request."
+        )
+    detail = f"Windows ShellExecute returned {result}"
+    if error_code:
+        reason = ""
+        formatter = getattr(ctypes, "FormatError", None)
+        if formatter is not None:
+            try:
+                reason = str(formatter(error_code) or "").strip()
+            except Exception:
+                reason = ""
+        detail += f" (error {error_code}{': ' + reason if reason else ''})"
+    return False, detail + "."
+
+
 def capture_screen_with_rect() -> tuple[np.ndarray, Optional[tuple[int, int, int, int]]]:
     """Capture the active display and return its screen rect on Windows."""
     if sys.platform == "darwin":
@@ -726,3 +762,136 @@ def create_input_backend() -> InputBackend:
     if sys.platform == "win32":
         return WindowsInputBackend()
     return PyAutoGUIInputBackend()
+
+
+# --- Keeping the machine awake while scanning --------------------------------
+#
+# A sleeping Mac freezes the scanner thread and drops the game's connection, so
+# scanning would stop silently. These assertions ask the OS to stay awake while
+# a scan session runs; they do not stop the user from sleeping it manually.
+
+_IOKIT_FRAMEWORK = "/System/Library/Frameworks/IOKit.framework/IOKit"
+_COREFOUNDATION_FRAMEWORK = (
+    "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+)
+_kIOPMAssertionLevelOn = 255
+_kCFStringEncodingUTF8 = 0x08000100
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
+
+
+def _macos_iokit():
+    """Load IOKit and CoreFoundation with the signatures IOPM needs.
+
+    IOPMAssertionCreateWithName takes CFStringRef arguments, so the assertion
+    type and reason must be real CFStrings. Passing c_char_p crashes the
+    process rather than returning an error.
+    """
+    iokit = ctypes.CDLL(_IOKIT_FRAMEWORK)
+    iokit.IOPMAssertionCreateWithName.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    iokit.IOPMAssertionCreateWithName.restype = ctypes.c_int
+    iokit.IOPMAssertionRelease.argtypes = [ctypes.c_uint32]
+    iokit.IOPMAssertionRelease.restype = ctypes.c_int
+    core_foundation = ctypes.CDLL(_COREFOUNDATION_FRAMEWORK)
+    core_foundation.CFStringCreateWithCString.argtypes = [
+        ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32,
+    ]
+    core_foundation.CFStringCreateWithCString.restype = ctypes.c_void_p
+    core_foundation.CFRelease.argtypes = [ctypes.c_void_p]
+    return iokit, core_foundation
+
+
+def macos_create_sleep_assertion(reason: str = "Radiant Task Assistant is scanning") -> int:
+    """Hold a "don't idle-sleep" assertion; returns its id, or 0 on failure."""
+    core_foundation = None
+    strings = []
+    try:
+        iokit, core_foundation = _macos_iokit()
+        for text in (b"PreventUserIdleSystemSleep", reason.encode("utf-8", "replace")):
+            string = core_foundation.CFStringCreateWithCString(
+                None, text, _kCFStringEncodingUTF8
+            )
+            if not string:
+                return 0
+            strings.append(string)
+        assertion_id = ctypes.c_uint32(0)
+        status = iokit.IOPMAssertionCreateWithName(
+            strings[0], _kIOPMAssertionLevelOn, strings[1],
+            ctypes.byref(assertion_id),
+        )
+        return int(assertion_id.value) if status == 0 else 0
+    except Exception:
+        return 0
+    finally:
+        if core_foundation is not None:
+            for string in strings:
+                try:
+                    core_foundation.CFRelease(string)
+                except Exception:
+                    pass
+
+
+def macos_release_sleep_assertion(assertion_id: int) -> None:
+    if not assertion_id:
+        return
+    try:
+        iokit, _core_foundation = _macos_iokit()
+        iokit.IOPMAssertionRelease(int(assertion_id))
+    except Exception:
+        pass
+
+
+def windows_set_awake(awake: bool) -> bool:
+    """Keep the session awake with SetThreadExecutionState."""
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.SetThreadExecutionState.argtypes = [ctypes.c_uint32]
+        kernel32.SetThreadExecutionState.restype = ctypes.c_uint32
+        flags = ES_CONTINUOUS | ES_SYSTEM_REQUIRED if awake else ES_CONTINUOUS
+        return bool(kernel32.SetThreadExecutionState(flags))
+    except Exception:
+        return False
+
+
+class SleepBlocker:
+    """Hold a system-sleep assertion while scanning, and release it on stop."""
+
+    def __init__(self, emit=None):
+        self.emit = emit or (lambda _message: None)
+        self.assertion_id = 0
+        self.active = False
+
+    def start(self) -> bool:
+        if self.active:
+            return True
+        if sys.platform == "darwin":
+            self.assertion_id = macos_create_sleep_assertion()
+            self.active = bool(self.assertion_id)
+        elif sys.platform == "win32":
+            self.active = windows_set_awake(True)
+        else:
+            self.active = False
+        if self.active:
+            self.emit(
+                "Keeping this Mac awake while scanning so the game's connection "
+                "is not dropped by system sleep."
+            )
+        else:
+            self.emit(
+                "Could not hold a sleep assertion; this machine may idle-sleep "
+                "and drop the game's connection while scanning."
+            )
+        return self.active
+
+    def stop(self) -> None:
+        if not self.active:
+            return
+        self.active = False
+        if sys.platform == "darwin":
+            macos_release_sleep_assertion(self.assertion_id)
+            self.assertion_id = 0
+        elif sys.platform == "win32":
+            windows_set_awake(False)

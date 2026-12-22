@@ -90,6 +90,9 @@ WINDOWS_OCR_RETRY_SECONDS = 10.0
 WINDOWS_OCR_MAX_RETIRED_WORKERS = 4
 VISION_OCR_RETRY_SECONDS = 10.0
 VISION_OCR_IO_TIMEOUT_SECONDS = 1.5
+# The first Vision request after launching the helper can take several seconds
+# while macOS loads its recognizer; killing it there would loop forever.
+VISION_OCR_STARTUP_TIMEOUT_SECONDS = 10.0
 # Request formats understood by vision_ocr.swift. Raw grayscale carries width
 # and height after the tag and is the only format this app sends; 0 and bare
 # JPEGs stay supported for helpers built by older versions.
@@ -251,6 +254,7 @@ class VisionOCR:
         self.lock = threading.Lock()
         self.helper_binary = ""
         self.last_spawn = 0.0
+        self._helper_warm = False
         self._preparing = False
         self._prepare_lock = threading.Lock()
         self._last_prepare_attempt = 0.0
@@ -356,6 +360,7 @@ class VisionOCR:
     def _spawn_helper(self):
         """Start the Vision helper. The caller must hold self.lock."""
         self.last_spawn = time.monotonic()
+        self._helper_warm = False
         self.process = subprocess.Popen(
             [self.helper_binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, bufsize=0,
@@ -427,13 +432,14 @@ class VisionOCR:
                 # Bounded pipe I/O keeps a hung helper from blocking forever on
                 # a full stdin pipe or a partial response without a newline.
                 request = struct.pack(">I", len(payload)) + payload
-                _write_pipe_all(
-                    process.stdin, request, VISION_OCR_IO_TIMEOUT_SECONDS
+                timeout = (
+                    VISION_OCR_IO_TIMEOUT_SECONDS if self._helper_warm
+                    else VISION_OCR_STARTUP_TIMEOUT_SECONDS
                 )
-                line = _read_pipe_line(
-                    process.stdout, VISION_OCR_IO_TIMEOUT_SECONDS
-                )
+                _write_pipe_all(process.stdin, request, timeout)
+                line = _read_pipe_line(process.stdout, timeout)
                 result = json.loads(line.decode("utf-8"))
+                self._helper_warm = True
             except TimeoutError as exc:
                 if self.process is process:
                     try:
