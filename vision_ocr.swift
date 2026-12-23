@@ -18,6 +18,62 @@ func readExactly(_ count: Int) -> Data? {
     return result
 }
 
+/// Build a grayscale image straight from 8-bit pixels, with no image decode.
+/// The caller already holds the screenshot in memory, so shipping raw luma
+/// avoids JPEG-encoding it in Python and decoding it here.
+func makeGrayImage(_ pixels: Data, width: Int, height: Int) -> CGImage? {
+    guard width > 0, height > 0,
+          pixels.count >= width * height,
+          let provider = CGDataProvider(data: pixels as CFData) else {
+        return nil
+    }
+    return CGImage(
+        width: width,
+        height: height,
+        bitsPerComponent: 8,
+        bitsPerPixel: 8,
+        bytesPerRow: width,
+        space: CGColorSpaceCreateDeviceGray(),
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+        provider: provider,
+        decode: nil,
+        shouldInterpolate: false,
+        intent: .defaultIntent
+    )
+}
+
+/// Decode one request body into an image.
+///
+/// The first byte selects the format: 1 for raw luma followed by 4-byte
+/// big-endian width and height, 0 for a JPEG body. Anything else is treated as
+/// a bare JPEG, which is the protocol older RTA builds send.
+func decodeRequest(_ body: Data) -> CGImage? {
+    guard let format = body.first else { return nil }
+    if format == 1 {
+        guard body.count > 9 else { return nil }
+        let header = [UInt8](body.prefix(9))
+        let width = Int(
+            (UInt32(header[1]) << 24) | (UInt32(header[2]) << 16) |
+            (UInt32(header[3]) << 8) | UInt32(header[4])
+        )
+        let height = Int(
+            (UInt32(header[5]) << 24) | (UInt32(header[6]) << 16) |
+            (UInt32(header[7]) << 8) | UInt32(header[8])
+        )
+        guard width > 0, height > 0, width * height <= 80_000_000 else {
+            return nil
+        }
+        let pixels = body.subdata(in: 9..<body.count)
+        guard pixels.count >= width * height else { return nil }
+        return makeGrayImage(pixels, width: width, height: height)
+    }
+    let jpeg = format == 0 ? body.subdata(in: 1..<body.count) : body
+    guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil) else {
+        return nil
+    }
+    return CGImageSourceCreateImageAtIndex(source, 0, nil)
+}
+
 /// Physical footprint of this helper, including compressed pages. Used as a
 /// safety valve in case a future macOS release starts retaining something
 /// again; the autorelease pool below is the actual fix.
@@ -34,6 +90,31 @@ func physicalFootprint() -> UInt64 {
     return result == KERN_SUCCESS ? info.phys_footprint : 0
 }
 
+func bigEndianBytes(_ value: Int) -> [UInt8] {
+    let number = UInt32(truncatingIfNeeded: value)
+    return [
+        UInt8((number >> 24) & 0xff), UInt8((number >> 16) & 0xff),
+        UInt8((number >> 8) & 0xff), UInt8(number & 0xff),
+    ]
+}
+
+// `--probe` builds one image through the raw request path and exits, so tests
+// can verify the protocol and image construction without OCR having to run.
+if CommandLine.arguments.contains("--probe") {
+    let width = 320
+    let height = 200
+    var body = Data([1])
+    body.append(contentsOf: bigEndianBytes(width))
+    body.append(contentsOf: bigEndianBytes(height))
+    body.append(Data(repeating: 200, count: width * height))
+    if let image = decodeRequest(body), image.width == width, image.height == height {
+        emit("probe ok \(width)x\(height)")
+        exit(0)
+    }
+    emit("probe failed")
+    exit(1)
+}
+
 // This helper never returns to a run loop, so autoreleased objects would
 // otherwise live until the process exits. That leaked roughly 0.7 MB per
 // request in practice (19 GB of compressed memory after a 7-hour session).
@@ -47,10 +128,14 @@ while true {
         let length = (UInt32(bytes[0]) << 24) | (UInt32(bytes[1]) << 16) |
                      (UInt32(bytes[2]) << 8) | UInt32(bytes[3])
         guard length > 0, length < 80_000_000,
-              let imageData = readExactly(Int(length)),
-              let source = CGImageSourceCreateWithData(imageData as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+              let body = readExactly(Int(length)) else {
             emit("{}")
+            return true
+        }
+        guard let image = decodeRequest(body) else {
+            // Distinct from a recognition failure so the caller's logs can tell
+            // a malformed request from a Vision error.
+            emit("{\"error\": \"decode\"}")
             return true
         }
 
@@ -91,7 +176,7 @@ while true {
             ])
             emit(String(data: output, encoding: .utf8)!)
         } catch {
-            emit("{}")
+            emit("{\"error\": \"vision\"}")
         }
 
         requestCount += 1

@@ -5,6 +5,7 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -13,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
+import cv2
 
 import rta_model
 import rta_ocr
@@ -371,6 +373,113 @@ class WindowsUipiTests(unittest.TestCase):
             self.assertTrue(rta_platform._windows_token_is_elevated(99))
         self.assertTrue(closed)
 
+    def test_runas_shell_execute_success_and_cancellation(self):
+        calls = []
+
+        class FakeShell:
+            result = 33
+
+            @staticmethod
+            def ShellExecuteW(hwnd, verb, executable, parameters, directory, show):
+                calls.append((hwnd, verb, executable, parameters, directory, show))
+                return FakeShell.result
+
+        with patch.object(
+            rta_platform.ctypes, "WinDLL", return_value=FakeShell, create=True
+        ):
+            ok, detail = rta_platform.windows_shell_execute_runas(
+                r"C:\RTA\Radiant Task Assistant.exe", "--flag", r"C:\RTA"
+            )
+            self.assertTrue(ok)
+            self.assertEqual(detail, "")
+            self.assertEqual(
+                calls[-1],
+                (None, "runas", r"C:\RTA\Radiant Task Assistant.exe",
+                 "--flag", r"C:\RTA", 1),
+            )
+            FakeShell.result = 5
+            ok, detail = rta_platform.windows_shell_execute_runas(
+                r"C:\RTA\Radiant Task Assistant.exe", "", r"C:\RTA"
+            )
+            self.assertFalse(ok)
+            self.assertIn("cancelled", detail)
+
+
+class WindowsClickUipiTests(unittest.TestCase):
+    def _snapshot(self):
+        image = np.zeros((100, 200, 3), dtype=np.uint8)
+        return rta.OCRSnapshot(
+            "Will do",
+            [rta.OCRWord("Will do", 20, 20, 30, 10, 100)],
+            image,
+            (0, 0, 200, 100),
+        )
+
+    def test_click_is_not_sent_when_uipi_blocks_windows_input(self):
+        input_backend = FakeInputBackend(bounds=(0, 0, 200, 100))
+        assistant = make_assistant(input_backend=input_backend, automatic=True)
+        assistant.capture_rect = (0, 0, 200, 100)
+        assistant.last_capture_time = time.monotonic()
+        assistant.check_frontmost = lambda: True
+        messages = []
+        assistant.emit = messages.append
+        with patch("roblox_task_assistant.sys.platform", "win32"), patch.object(
+            rta, "windows_input_blocked_by_uipi", return_value=True
+        ):
+            clicked = assistant.click((25, 25, "Will do"), self._snapshot(), "Will do")
+        self.assertFalse(clicked)
+        self.assertEqual(input_backend.moves, [])
+        self.assertEqual(input_backend.confirms, [])
+        self.assertEqual(input_backend.clicks, 0)
+        self.assertTrue(
+            any(
+                message.startswith(rta.WINDOWS_UIPI_MESSAGE_PREFIX)
+                and "administrator" in message
+                for message in messages
+            ),
+            messages,
+        )
+
+    def test_windows_restart_command_targets_running_script_or_frozen_exe(self):
+        import roblox_task_assistant_qt as qt
+
+        with patch.object(qt.sys, "frozen", False, create=True), patch.object(
+            qt.sys, "executable", "/usr/bin/python3"
+        ), patch.object(qt.sys, "argv", ["ignored", "--flag"]):
+            executable, parameters, directory = (
+                qt.build_windows_elevation_restart_command()
+            )
+        self.assertEqual(executable, "/usr/bin/python3")
+        self.assertIn(str(Path(qt.__file__).resolve()), parameters)
+        self.assertIn("--flag", parameters)
+        self.assertEqual(directory, str(Path(qt.__file__).resolve().parent))
+
+        with tempfile.TemporaryDirectory() as temp:
+            exe = Path(temp) / "Radiant Task Assistant.exe"
+            exe.write_bytes(b"")
+            with patch.object(
+                qt.sys, "frozen", True, create=True
+            ), patch.object(
+                qt.sys, "executable", str(exe)
+            ), patch.object(qt.sys, "argv", [str(exe), "--flag"]):
+                executable, parameters, directory = (
+                    qt.build_windows_elevation_restart_command()
+                )
+            self.assertEqual(executable, str(exe))
+            self.assertEqual(parameters, "--flag")
+            self.assertEqual(directory, str(exe.resolve().parent))
+
+        with patch.object(qt.sys, "platform", "win32"), patch.object(
+            qt, "build_windows_elevation_restart_command",
+            return_value=("C:/RTA/RTA.exe", "--flag", "C:/RTA"),
+        ), patch.object(
+            qt, "windows_shell_execute_runas", return_value=(False, "cancelled")
+        ) as runas:
+            self.assertEqual(
+                qt.windows_restart_as_administrator(), (False, "cancelled")
+            )
+        runas.assert_called_once_with("C:/RTA/RTA.exe", "--flag", "C:/RTA")
+
 
 class WindowsOcrHelperTests(unittest.TestCase):
     def test_windows_ocr_scale_upscales_small_crops(self):
@@ -557,6 +666,52 @@ class TaskAssistantBackendTests(unittest.TestCase):
         self.assertEqual(fast_ocr.reads, [])
         self.assertEqual(assistant.capture_rect, (0, 0, 1920, 1080))
 
+    def test_copy_task_guard_skips_brief_e_prompt_then_allows_fresh_one(self):
+        assistant = make_assistant()
+        now = 100.0
+        assistant.copy_task_completed = True
+        assistant.copy_task_completed_at = now
+
+        self.assertFalse(assistant.allow_e_prompt("E open email", now + 0.5))
+        self.assertTrue(assistant.copy_task_completed)
+        self.assertTrue(
+            assistant.allow_e_prompt(
+                "E open email", now + rta.COPY_TASK_E_GRACE_SECONDS
+            )
+        )
+        self.assertFalse(assistant.copy_task_completed)
+        self.assertEqual(assistant.copy_task_completed_at, 0.0)
+
+    def test_copy_task_guard_allows_answer_prompt_immediately(self):
+        assistant = make_assistant()
+        now = 100.0
+        assistant.copy_task_completed = True
+        assistant.copy_task_completed_at = now
+
+        self.assertTrue(assistant.allow_e_prompt("E answer call", now + 0.3))
+        self.assertFalse(assistant.copy_task_completed)
+
+    def test_start_clears_previous_copy_task_guard(self):
+        assistant = make_assistant()
+        assistant.copy_task_completed = True
+        assistant.copy_task_completed_at = 100.0
+        assistant.pending_monitor_interaction = True
+        assistant.e_prompt_latched = True
+        assistant.last_e_prompt = "E open email"
+        assistant.sleep_blocker.start = lambda: True
+        assistant.sleep_blocker.stop = lambda: None
+
+        with patch.object(assistant, "loop", lambda: None):
+            assistant.start()
+            assistant.thread.join(2.0)
+            assistant.stop()
+
+        self.assertFalse(assistant.copy_task_completed)
+        self.assertEqual(assistant.copy_task_completed_at, 0.0)
+        self.assertFalse(assistant.pending_monitor_interaction)
+        self.assertFalse(assistant.e_prompt_latched)
+        self.assertEqual(assistant.last_e_prompt, "")
+
     def test_scan_result_defaults(self):
         result = rta_model.ScanResult()
         self.assertIsNone(result.snapshot)
@@ -727,6 +882,283 @@ class ResponseRecheckTests(unittest.TestCase):
         self.assertEqual(assistant.capture_rect, (0, 0, 2000, 1000))
 
 
+class FrameGateTests(unittest.TestCase):
+    def _frame(self, value=60, shape=(400, 800, 3)):
+        image = np.full(shape, value, dtype=np.uint8)
+        return image
+
+    def _assistant(self, fast=None):
+        return make_assistant(fast_ocr=fast or FakeFastOCR(ready=True), automatic=True)
+
+    def _seed(self, assistant, text="Will do", age=0.0):
+        snapshot = rta.OCRSnapshot(
+            text, [rta.OCRWord(text, 100, 100, 60, 20, 90)], RESPONSE_IMAGE, (0, 0, 2000, 1000)
+        )
+        assistant.note_fast_scan(rta.ScanResult(
+            snapshot=snapshot, category="desk", visible=True, prompt=None,
+            prompt_region_checked=True, fast_ocr_used=True,
+        ))
+        assistant.last_fast_scan_time -= age
+
+    def test_identical_frame_reuses_the_previous_fast_scan(self):
+        assistant = self._assistant()
+        frame = self._frame()
+        self.assertIsNone(assistant.reusable_fast_scan(frame))
+        self._seed(assistant)
+        reused = assistant.reusable_fast_scan(frame)
+        self.assertIsNotNone(reused)
+        self.assertEqual(reused.snapshot.text, "Will do")
+        self.assertTrue(reused.visible)
+        self.assertEqual(assistant.frame_gate_skips, 1)
+
+    def test_changed_frame_is_read_again(self):
+        assistant = self._assistant()
+        frame = self._frame()
+        assistant.reusable_fast_scan(frame)
+        self._seed(assistant)
+        changed = self._frame()
+        changed[100:160, 200:500] = 220
+        self.assertIsNone(assistant.reusable_fast_scan(changed))
+        self.assertEqual(assistant.frame_gate_skips, 0)
+
+    def test_top_hud_changes_do_not_break_the_gate(self):
+        assistant = self._assistant()
+        frame = self._frame()
+        assistant.reusable_fast_scan(frame)
+        self._seed(assistant)
+        # A ticking counter or clock inside the top strip changes every frame.
+        ticking = self._frame()
+        ticking[10:60, 40:260] = 240
+        self.assertIsNotNone(assistant.reusable_fast_scan(ticking))
+        self.assertEqual(assistant.frame_gate_skips, 1)
+
+    def test_small_prompt_badge_is_not_hidden_by_the_gate(self):
+        """An E badge is a few dozen pixels on a Retina frame; it must trip the gate."""
+        assistant = self._assistant()
+        frame = np.full((1964, 3024, 3), 42, dtype=np.uint8)
+        assistant.reusable_fast_scan(frame)
+        # Seed the cached scan against this exact frame.
+        assistant.last_fast_scan_sample = rta_ocr.sample_frame_region(frame)
+        assistant.note_fast_scan(rta.ScanResult(
+            snapshot=rta.OCRSnapshot("Will do", [], frame, (0, 0, 3024, 1964)),
+            category="desk", visible=True, prompt=None,
+            prompt_region_checked=True, fast_ocr_used=True,
+        ))
+        with_badge = frame.copy()
+        with_badge[820:852, 1280:1320] = 235
+        with_badge[826:846, 1330:1430] = 225
+        self.assertIsNone(assistant.reusable_fast_scan(with_badge))
+        self.assertEqual(assistant.frame_gate_skips, 0)
+
+    def test_slow_fade_is_detected_on_the_first_step(self):
+        """Compared with the cached frame, not the previous one, so a fade accumulates."""
+        assistant = self._assistant()
+        frame = np.full((1000, 1600, 3), 42, dtype=np.uint8)
+        assistant.reusable_fast_scan(frame)
+        assistant.last_fast_scan_sample = rta_ocr.sample_frame_region(frame)
+        assistant.note_fast_scan(rta.ScanResult(
+            snapshot=rta.OCRSnapshot("", [], frame, (0, 0, 1600, 1000)),
+            category="desk", visible=False, prompt=None,
+            prompt_region_checked=True, fast_ocr_used=True,
+        ))
+        # A card fading in over five steps: each step alone is small, but it is
+        # measured against the cached frame, so the first step already differs.
+        for value in (54, 66, 78, 90, 102):
+            step = frame.copy()
+            step[300:700, 500:1100] = value
+            self.assertIsNone(assistant.reusable_fast_scan(step))
+
+    def test_heartbeat_forces_a_real_read(self):
+        assistant = self._assistant()
+        frame = self._frame()
+        assistant.reusable_fast_scan(frame)
+        self._seed(assistant, age=rta_ocr.FRAME_GATE_HEARTBEAT_SECONDS + 0.2)
+        self.assertIsNone(assistant.reusable_fast_scan(frame))
+
+    def test_no_reuse_when_native_ocr_is_unavailable(self):
+        assistant = self._assistant(fast=FakeFastOCR(ready=False))
+        frame = self._frame()
+        assistant.reusable_fast_scan(frame)
+        self._seed(assistant)
+        self.assertIsNone(assistant.reusable_fast_scan(frame))
+
+    def test_clear_scan_caches_drops_the_gate_state(self):
+        assistant = self._assistant()
+        frame = self._frame()
+        assistant.reusable_fast_scan(frame)
+        self._seed(assistant)
+        self.assertIsNotNone(assistant.reusable_fast_scan(frame))
+        assistant.clear_scan_caches()
+        self.assertIsNone(assistant.last_fast_scan)
+        self.assertIsNone(assistant.last_frame_sample)
+        self.assertIsNone(assistant.reusable_fast_scan(frame))
+
+    def test_sample_and_score_handle_degenerate_input(self):
+        self.assertIsNone(rta_ocr.sample_frame_region(np.zeros((0, 0, 3), np.uint8)))
+        self.assertIsNone(rta_ocr.sample_frame_region(None))
+        self.assertEqual(
+            rta_ocr.frame_change_score(None, np.zeros((4, 4), np.int16)), float("inf")
+        )
+        self.assertEqual(
+            rta_ocr.frame_change_score(
+                np.zeros((4, 4), np.int16), np.zeros((5, 5), np.int16)
+            ),
+            float("inf"),
+        )
+        self.assertEqual(
+            rta_ocr.frame_change_score(
+                np.zeros((4, 4), np.int16), np.zeros((4, 4), np.int16)
+            ),
+            0.0,
+        )
+
+    def test_sampling_is_much_cheaper_than_the_frame_it_gates(self):
+        frame = np.random.randint(0, 255, (1964, 3024, 3), dtype=np.uint8)
+        started = time.perf_counter()
+        for _ in range(20):
+            sample = rta_ocr.sample_frame_region(frame)
+        sampling = (time.perf_counter() - started) / 20
+        started = time.perf_counter()
+        for _ in range(5):
+            cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 94])
+        encoding = (time.perf_counter() - started) / 5
+        self.assertIsNotNone(sample)
+        self.assertLess(sampling, encoding / 4)
+
+
+class ActivityLogBufferTests(unittest.TestCase):
+    """The activity log keeps the session and can show more of it on demand."""
+
+    def _buffer(self, **kwargs):
+        import roblox_task_assistant_qt as qt
+
+        return qt.LogBuffer(**kwargs)
+
+    def test_visible_window_is_the_newest_entries(self):
+        log = self._buffer(limit=3, capacity=50, step=2)
+        for index in range(6):
+            log.append(f"[{index}]", f"message {index}")
+        self.assertEqual([m for _s, m in log.visible()], ["message 3", "message 4", "message 5"])
+
+    def test_loading_more_reveals_older_entries(self):
+        log = self._buffer(limit=2, capacity=50, step=2)
+        for index in range(6):
+            log.append(f"[{index}]", f"message {index}")
+        self.assertTrue(log.can_load_more())
+        self.assertEqual(log.load_more(), 4)
+        self.assertEqual(
+            [m for _s, m in log.visible()],
+            ["message 2", "message 3", "message 4", "message 5"],
+        )
+        log.load_more()
+        self.assertEqual(log.visible()[0][1], "message 0")
+        self.assertFalse(log.can_load_more())
+
+    def test_history_is_bounded_but_larger_than_the_view(self):
+        log = self._buffer(limit=2, capacity=5, step=1)
+        for index in range(12):
+            log.append("[t]", f"message {index}")
+        self.assertEqual(log.total(), 5)
+        self.assertEqual([m for _s, m in log.visible()], ["message 10", "message 11"])
+
+
+    def test_clear_resets_history_and_limit(self):
+        log = self._buffer(limit=2, capacity=50, step=2)
+        for index in range(6):
+            log.append("[t]", f"message {index}")
+        log.load_more()
+        log.clear()
+        self.assertEqual(len(log.visible()), 0)
+        self.assertFalse(log.can_load_more())
+
+
+class SleepBlockerTests(unittest.TestCase):
+    def test_start_holds_and_stop_releases_on_macos(self):
+        created = []
+
+        def create(reason="RTA"):
+            created.append(reason)
+            return 4242
+
+        released = []
+        messages = []
+        with patch("rta_platform.sys.platform", "darwin"), patch.object(
+            rta_platform, "macos_create_sleep_assertion", create
+        ), patch.object(
+            rta_platform, "macos_release_sleep_assertion", released.append
+        ):
+            blocker = rta_platform.SleepBlocker(messages.append)
+            self.assertTrue(blocker.start())
+            self.assertTrue(blocker.active)
+            self.assertEqual(released, [])
+            blocker.stop()
+            self.assertFalse(blocker.active)
+            self.assertEqual(released, [4242])
+            # Stopping twice must not release an id twice.
+            blocker.stop()
+            self.assertEqual(released, [4242])
+        self.assertTrue(any("Keeping this Mac awake" in m for m in messages))
+
+    def test_failed_assertion_is_reported_and_inactive(self):
+        messages = []
+        with patch("rta_platform.sys.platform", "darwin"), patch.object(
+            rta_platform, "macos_create_sleep_assertion", lambda reason="RTA": 0
+        ):
+            blocker = rta_platform.SleepBlocker(messages.append)
+            self.assertFalse(blocker.start())
+            self.assertFalse(blocker.active)
+        self.assertTrue(any("may idle-sleep" in m for m in messages))
+
+    def test_windows_path_uses_execution_state(self):
+        calls = []
+        with patch("rta_platform.sys.platform", "win32"), patch.object(
+            rta_platform, "windows_set_awake", lambda awake: calls.append(awake) or True
+        ):
+            blocker = rta_platform.SleepBlocker(lambda _m: None)
+            self.assertTrue(blocker.start())
+            blocker.stop()
+        self.assertEqual(calls, [True, False])
+
+    def test_scanner_start_and_stop_drive_the_blocker(self):
+        assistant = make_assistant(automatic=False)
+        started, stopped = [], []
+        assistant.sleep_blocker.start = lambda: started.append(True) or True
+        assistant.sleep_blocker.stop = lambda: stopped.append(True)
+        with patch.object(assistant, "loop", lambda: None):
+            assistant.start()
+            assistant.thread.join(2.0)
+            assistant.stop()
+        self.assertEqual(started, [True])
+        self.assertTrue(stopped)
+
+    @unittest.skipUnless(sys.platform == "darwin", "pmset is macOS only")
+    def test_real_assertion_is_visible_to_the_system(self):
+        blocker = rta_platform.SleepBlocker(lambda _m: None)
+        if not blocker.start():
+            self.skipTest("This environment does not allow IOPM assertions")
+        # Match this process only: another RTA instance on the machine may hold
+        # an assertion with the same name.
+        ours = f"pid {os.getpid()}("
+        try:
+            listed = subprocess.run(
+                ["pmset", "-g", "assertions"], capture_output=True, text=True,
+            ).stdout
+            mine = [
+                line for line in listed.splitlines()
+                if ours in line and "Radiant Task Assistant is scanning" in line
+            ]
+            self.assertTrue(mine, listed)
+        finally:
+            blocker.stop()
+        after = subprocess.run(
+            ["pmset", "-g", "assertions"], capture_output=True, text=True,
+        ).stdout
+        self.assertFalse([
+            line for line in after.splitlines()
+            if ours in line and "Radiant Task Assistant is scanning" in line
+        ])
+
+
 class EHoldCancellationTests(unittest.TestCase):
     def _assistant(self, automatic):
         assistant = make_assistant(automatic=automatic)
@@ -797,6 +1229,52 @@ class EHoldCancellationTests(unittest.TestCase):
             assistant.handle_e("E follow-up action", expected_followup=True)
         self.assertEqual(sent, [])
         self.assertFalse(assistant.e_prompt_latched)
+
+    def _run_hold_with_focus(self, states, hold_seconds=0.9):
+        """Run one E hold whose foreground query returns each state in turn."""
+        assistant = self._assistant(automatic=True)
+        events = []
+        started = time.monotonic()
+        index = {"value": 0}
+
+        def foreground_state():
+            state = states[min(index["value"], len(states) - 1)]
+            index["value"] += 1
+            return state, None
+
+        with patch("roblox_task_assistant.sys.platform", "win32"), patch.object(
+            assistant, "check_frontmost", lambda: True
+        ), patch.object(rta, "windows_input_blocked_by_uipi", lambda: False), patch.object(
+            rta, "foreground_roblox_state", foreground_state
+        ), patch.object(
+            rta, "set_e_key", lambda down, process_id=None: events.append(
+                (down, round(time.monotonic() - started, 2))
+            )
+        ), patch.object(rta, "macos_secure_input_pid", lambda: 0), patch.object(
+            rta, "E_HOLD_MIN_SECONDS", hold_seconds
+        ), patch.object(rta, "E_MAX_ATTEMPTS", 1):
+            assistant.handle_e("E answer call")
+        return events, time.monotonic() - started
+
+    def test_unreadable_foreground_poll_does_not_abort_the_hold(self):
+        """A single failed focus query must not release E mid-press."""
+        events, elapsed = self._run_hold_with_focus(
+            [True, True, None, True, True, True, True, True, True, True, True, True]
+        )
+        self.assertEqual([down for down, _t in events], [True, False])
+        self.assertGreaterEqual(elapsed, 0.85)
+
+    def test_sustained_unreadable_focus_releases_e(self):
+        events, _elapsed = self._run_hold_with_focus([True] + [None] * 40, hold_seconds=1.5)
+        self.assertEqual([down for down, _t in events], [True, False])
+        # Released once the unknown window (0.5 s) elapsed, not at the full 1.5 s.
+        self.assertLess(events[-1][1], 1.2)
+
+    def test_another_app_in_front_releases_e_immediately(self):
+        events, _elapsed = self._run_hold_with_focus([True, False, False], hold_seconds=1.5)
+        self.assertEqual([down for down, _t in events], [True, False])
+        # The key-up time, not the whole call: the post-release probe adds to elapsed.
+        self.assertLess(events[-1][1], 0.4)
 
     def test_e_is_not_sent_when_uipi_blocks_windows_input(self):
         assistant = self._assistant(automatic=True)
@@ -1660,6 +2138,7 @@ class VisionOcrPipeIOTests(unittest.TestCase):
         vision.process = None
         vision.ready = False
         vision.error = ""
+        vision._helper_warm = False
         vision._preparing = False
         vision._prepare_lock = threading.Lock()
         vision._last_prepare_attempt = 0.0
@@ -1731,6 +2210,71 @@ class VisionOcrPipeIOTests(unittest.TestCase):
         self.assertEqual(word.text, "Will do")
         self.assertEqual((word.x, word.y, word.w, word.h), (20, 20, 20, 5))
         self.assertEqual(vision.error, "")
+
+    def test_payload_sent_to_vision_is_tagged_raw_grayscale(self):
+        """The helper must receive tag 1, the crop size, and 8-bit pixels."""
+        script = (
+            "import json, struct, sys\n"
+            "while True:\n"
+            "    header = sys.stdin.buffer.read(4)\n"
+            "    if len(header) < 4:\n"
+            "        break\n"
+            "    size = struct.unpack('>I', header)[0]\n"
+            "    payload = sys.stdin.buffer.read(size)\n"
+            "    if len(payload) < size:\n"
+            "        break\n"
+            "    tag, width, height = struct.unpack('>BII', payload[:9])\n"
+            "    echo = '%d %d %d %d' % (tag, width, height, len(payload) - 9)\n"
+            "    row = {'text': echo, 'confidence': 0.9,\n"
+            "           'x': 0.1, 'y': 0.2, 'w': 0.1, 'h': 0.05}\n"
+            "    sys.stdout.write(json.dumps({'rows': [row]}) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+        )
+        vision, _process = self._spawn_fake_helper(script)
+        image = np.zeros((100, 200, 3), dtype=np.uint8)
+        snapshot = vision.read(image, roi=(0.0, 0.0, 1.0, 1.0))
+        self.assertTrue(snapshot.words, "fake helper returned no rows")
+        tag, width, height, pixels = (
+            int(part) for part in snapshot.words[0].text.split()
+        )
+        self.assertEqual(tag, rta_ocr.VISION_RAW_GRAY)
+        self.assertEqual((width, height), (200, 100))
+        self.assertEqual(pixels, width * height)
+
+    def test_cold_start_gets_longer_timeout_and_helper_is_reused(self):
+        script = (
+            "import json, struct, sys, time\n"
+            "first = True\n"
+            "while True:\n"
+            "    header = sys.stdin.buffer.read(4)\n"
+            "    if len(header) < 4:\n"
+            "        break\n"
+            "    size = struct.unpack('>I', header)[0]\n"
+            "    payload = sys.stdin.buffer.read(size)\n"
+            "    if len(payload) < size:\n"
+            "        break\n"
+            "    if first:\n"
+            "        time.sleep(0.35)\n"
+            "    text = 'First warmup' if first else 'Second warm'\n"
+            "    first = False\n"
+            "    row = {'text': text, 'confidence': 0.9,\n"
+            "           'x': 0.1, 'y': 0.2, 'w': 0.1, 'h': 0.05}\n"
+            "    sys.stdout.write(json.dumps({'rows': [row]}) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+        )
+        vision, process = self._spawn_fake_helper(script)
+        image = np.zeros((100, 200, 3), dtype=np.uint8)
+        with patch(
+            "rta_ocr.VISION_OCR_STARTUP_TIMEOUT_SECONDS", 1.0
+        ), patch("rta_ocr.VISION_OCR_IO_TIMEOUT_SECONDS", 0.1):
+            first = vision.read(image, roi=(0.0, 0.0, 1.0, 1.0))
+            self.assertEqual(first.words[0].text, "First warmup")
+            self.assertIs(vision.process, process)
+            self.assertIsNone(process.poll())
+            second = vision.read(image, roi=(0.0, 0.0, 1.0, 1.0))
+        self.assertEqual(second.words[0].text, "Second warm")
+        self.assertIs(vision.process, process)
+        self.assertIsNone(process.poll())
 
     def test_read_times_out_and_resets_helper_when_response_stalls(self):
         vision, process = self._spawn_fake_helper("import time\ntime.sleep(30)\n")
@@ -1904,6 +2448,37 @@ class BuildConfigurationTests(unittest.TestCase):
             workflow.index("name: Frozen OCR smoke check"),
             workflow.index("name: Build Windows installer"),
         )
+
+
+class LauncherSetupTests(unittest.TestCase):
+    """The double-click launchers install what the scanner needs."""
+
+    def setUp(self):
+        self.root = Path(__file__).resolve().parents[1]
+
+    def test_macos_launcher_installs_environment_packages_and_tesseract(self):
+        script = (self.root / "Open Radiant Task Assistant.command").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("-m venv .venv", script)
+        self.assertIn("pip install -r requirements.txt", script)
+        self.assertIn("brew", script)
+        self.assertIn("tesseract", script)
+        # zsh ties $path to $PATH, so a variable of that name breaks lookups.
+        self.assertNotRegex(script, r"(?m)^\s*path=")
+        self.assertIn("--check", script)
+
+    def test_windows_launcher_installs_environment_packages_and_tesseract(self):
+        script = (self.root / "Open Radiant Task Assistant.bat").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("-m venv .venv", script)
+        self.assertIn("pip install -r requirements.txt", script)
+        self.assertIn("winget install", script)
+        self.assertIn("--check", script)
+        # Batch files need CRLF endings or cmd.exe misreads labels and blocks.
+        raw = (self.root / "Open Radiant Task Assistant.bat").read_bytes()
+        self.assertIn(b"\r\n", raw)
 
 
 if __name__ == "__main__":

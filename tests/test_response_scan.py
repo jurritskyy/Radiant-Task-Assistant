@@ -112,6 +112,19 @@ class ShortCardResponseTests(unittest.TestCase):
         self.assertIsNotNone(point)
         self.assertEqual(point[2], "Maybe later")
 
+    def test_shredding_cant_do_it_is_a_walking_dismissal(self):
+        snap = snapshot(
+            sender()
+            + task_line("can you shred them", 0.34)
+            + reply_line("On it", 0.38)
+            + reply_line("Can't do it!", 0.42),
+            VISION_ROI,
+        )
+        point = rta.find_response(snap, "walking", min_confidence=8)
+        self.assertIsNotNone(point)
+        self.assertEqual(point[2], "Can't do it!")
+        self.assertTrue(rta.is_walking_dismissal("Cant do it!"))
+
     def test_short_copy_shortcut(self):
         snap = snapshot(
             sender()
@@ -284,6 +297,41 @@ class ContextualReplyInferenceTests(unittest.TestCase):
                 self.assertLessEqual(abs(point[0] - centers[1][0]), 2)
                 self.assertLessEqual(abs(point[1] - centers[1][1]), 2)
 
+    def test_middle_of_something_counts_as_dismissal(self):
+        self.assertTrue(rta.is_dismissal_reply("I'm in the middle of something!"))
+        self.assertFalse(rta.is_positive("I'm in the middle of something!"))
+        snap, centers = build_reply_card([
+            None,
+            "I'm in the middle of something!",
+        ])
+        point = rta.find_response(snap, "desk")
+        self.assertIsNotNone(point)
+        self.assertEqual(point[2], rta.INFERRED_POSITIVE_LABEL)
+        self.assertLessEqual(abs(point[1] - centers[0][1]), 2)
+
+    def test_disputes_busy_enough_counts_as_third_dismissal(self):
+        self.assertTrue(rta.is_dismissal_reply("Disputes is busy enough."))
+        snap, centers = build_reply_card([
+            None,
+            "Disputes is busy enough.",
+            "Are you sure that is necessary.",
+        ])
+        point = rta.find_response(snap, "desk")
+        self.assertIsNotNone(point)
+        self.assertEqual(point[2], rta.INFERRED_POSITIVE_LABEL)
+        self.assertLessEqual(abs(point[1] - centers[0][1]), 2)
+
+    def test_disputes_busy_enough_does_not_hide_readable_positive(self):
+        snap, centers = build_reply_card([
+            "Will do.",
+            "Disputes is busy enough.",
+            "Are you sure that is necessary.",
+        ])
+        point = rta.find_response(snap, "desk")
+        self.assertIsNotNone(point)
+        self.assertEqual(point[2], "Will do.")
+        self.assertLessEqual(abs(point[1] - centers[0][1]), 2)
+
     def test_dismissal_text_recognition_and_stale_label_matching(self):
         self.assertTrue(rta.is_dismissal_reply("That sounds pretty complicated."))
         self.assertTrue(rta.is_dismissal_reply("Are you sure that is necessorv."))
@@ -296,6 +344,64 @@ class ContextualReplyInferenceTests(unittest.TestCase):
         self.assertFalse(rta.response_label_matches(
             inferred, "That sounds pretty complicated.", "desk"
         ))
+
+
+@unittest.skipUnless(
+    sys.platform == "darwin" and shutil.which("swiftc"),
+    "Apple Vision helper test requires macOS and swiftc",
+)
+class VisionHelperProtocolTests(unittest.TestCase):
+    """Build the real helper and check both request formats decode."""
+
+    def _build(self, temp):
+        source = Path(__file__).resolve().parents[1] / "vision_ocr.swift"
+        helper = temp / "vision-helper"
+        subprocess.run(
+            [
+                "swiftc", "-O", "-framework", "AppKit", "-framework", "Vision",
+                str(source), "-o", str(helper),
+            ],
+            check=True,
+            capture_output=True,
+            timeout=180,
+        )
+        return helper
+
+    def _ask(self, helper, payload):
+        process = subprocess.Popen(
+            [str(helper)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            process.stdin.write(struct.pack(">I", len(payload)))
+            process.stdin.write(payload)
+            process.stdin.flush()
+            return process.stdout.readline().decode("utf-8").strip()
+        finally:
+            process.terminate()
+            process.wait(timeout=5)
+            process.stdin.close()
+            process.stdout.close()
+
+    def test_helper_accepts_raw_grayscale_and_rejects_malformed_bodies(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            helper = self._build(Path(temp_dir))
+
+            probe = subprocess.run(
+                [str(helper), "--probe"], capture_output=True, timeout=60,
+            )
+            self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
+            self.assertIn(b"probe ok", probe.stdout)
+
+            # A well-formed raw request gets past decoding: whatever Vision does
+            # with it, the helper must not report a decode error.
+            width, height = 240, 160
+            raw = struct.pack(">BII", 1, width, height) + bytes([180]) * (width * height)
+            self.assertNotIn("decode", self._ask(helper, raw))
+
+            # A truncated body must be refused without crashing the helper.
+            self.assertIn("decode", self._ask(helper, raw[:400]))
+            self.assertIn("decode", self._ask(helper, b"\x09nonsense"))
 
 
 @unittest.skipUnless(

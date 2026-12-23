@@ -22,6 +22,7 @@ fi
   --icon "assets/RadiantTaskAssistant.icns" \
   --add-data "vision_ocr.swift:." \
   --add-data "CHANGELOG.md:." \
+  --add-data "CHANGELOG-PRE-RELEASE.md:." \
   --add-data "assets/RTA-transparent.png:assets" \
   --add-data "assets/activation-default.mp3:assets" \
   --hidden-import AppKit \

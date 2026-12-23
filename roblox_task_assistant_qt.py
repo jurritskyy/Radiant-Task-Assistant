@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import collections
 import tempfile
 import threading
 import time
@@ -22,7 +23,7 @@ from pathlib import Path
 import pyautogui
 try:
     from AppKit import (
-        NSEvent, NSApplication, NSInformationalRequest,
+        NSEvent, NSApplication, NSInformationalRequest, NSWorkspace,
         NSEventMaskKeyDown, NSEventMaskKeyUp, NSEventMaskFlagsChanged,
         NSEventMaskMouseMoved, NSEventMaskLeftMouseDown, NSEventMaskLeftMouseUp,
         NSEventMaskRightMouseDown, NSEventMaskRightMouseUp,
@@ -41,6 +42,7 @@ try:
 except ImportError:
     NSEvent = None
     NSApplication = None
+    NSWorkspace = None
     NSInformationalRequest = 0
     NSEventMaskKeyDown = 0
     NSEventMaskKeyUp = 0
@@ -101,7 +103,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor, QDesktopServices, QFont, QImage, QLinearGradient, QPainter, QPainterPath,
-    QPen, QPixmap,
+    QPen, QPixmap, QRadialGradient, QTextCursor,
 )
 from PySide6.QtWidgets import (
     QApplication, QAbstractSpinBox, QBoxLayout, QCheckBox, QDialog, QFileDialog, QFrame,
@@ -111,13 +113,15 @@ from PySide6.QtWidgets import (
     QStackedLayout, QStackedWidget, QTextBrowser, QTextEdit, QVBoxLayout, QWidget, QSizePolicy,
     QSpinBox, QComboBox, QRadioButton, QButtonGroup, QSlider, QStyle, QStyleOptionSlider,
 )
-from PySide6.QtCore import QRectF
+from PySide6.QtCore import QRect, QRectF
 
 from roblox_task_assistant import (
-    APP_NAME, APP_VERSION, MACOS_BUNDLE_ID, TaskAssistant, capture_screen,
+    APP_NAME, APP_VERSION, MACOS_BUNDLE_ID, TaskAssistant,
+    WINDOWS_UIPI_MESSAGE_PREFIX, capture_screen,
     macos_accessibility_granted, macos_screen_permission_help,
 )
 from auto_updater import download_latest_update, schedule_install_and_restart
+from rta_platform import windows_foreground_process_id, windows_shell_execute_runas
 
 GITHUB_REPOSITORY = "jurritskyy/Radiant-Task-Assistant"
 GITHUB_REPOSITORY_URL = f"https://github.com/{GITHUB_REPOSITORY}"
@@ -139,6 +143,7 @@ MACRO_MAX_DURATION = 20 * 60
 MACRO_MOUSE_SAMPLE_INTERVAL = 0.033
 MACRO_MOUSE_MIN_DISTANCE = 3.0
 MACRO_PLAYBACK_COUNTDOWN = 3
+FOCUS_GUARD_POLL_MS = 100
 MACRO_MODIFIER_KEYS = {"shift", "ctrl", "alt", "meta"}
 MACRO_EVENT_KINDS = {
     "key_down", "key_up", "mouse_move", "mouse_down", "mouse_up", "scroll",
@@ -202,6 +207,58 @@ def macro_time_label(seconds):
     if hours:
         return f"{hours}:{minutes:02d}:{secs:02d}"
     return f"{minutes}:{secs:02d}"
+
+
+def rta_app_is_frontmost() -> bool:
+    """Return True while RTA itself is the focused application.
+
+    The autoclicker and Macro Recorder only act while another app is in front,
+    so their synthetic input can never land on RTA's own window.
+    """
+    if sys.platform == "win32":
+        try:
+            return windows_foreground_process_id() == os.getpid()
+        except Exception:
+            return False
+    try:
+        app = QApplication.instance()
+        if app is not None and app.applicationState() == Qt.ApplicationState.ApplicationActive:
+            return True
+    except Exception:
+        pass
+    if sys.platform == "darwin":
+        try:
+            front = (
+                NSWorkspace.sharedWorkspace().frontmostApplication()
+                if NSWorkspace is not None else None
+            )
+            if front is not None:
+                return int(front.processIdentifier()) == os.getpid()
+        except Exception:
+            pass
+    return False
+
+
+def build_windows_elevation_restart_command():
+    """Return (executable, parameters, directory) for an elevated Windows relaunch."""
+    if getattr(sys, "frozen", False):
+        executable = sys.executable
+        arguments = list(sys.argv[1:])
+        directory = str(Path(sys.executable).resolve().parent)
+    else:
+        executable = sys.executable
+        script = str(Path(__file__).resolve())
+        arguments = [script, *sys.argv[1:]]
+        directory = str(Path(__file__).resolve().parent)
+    return executable, subprocess.list2cmdline(arguments), directory
+
+
+def windows_restart_as_administrator():
+    """Ask Windows to relaunch RTA at the same privilege level as Roblox."""
+    if sys.platform != "win32":
+        return False, "This option is only available on Windows."
+    executable, parameters, directory = build_windows_elevation_restart_command()
+    return windows_shell_execute_runas(executable, parameters, directory)
 
 
 def uptime_clock_text(seconds):
@@ -980,11 +1037,56 @@ class PillCheckBox(QCheckBox):
         painter.setBrush(color)
         painter.drawRoundedRect(1, 2, 44, 24, 12, 12)
         painter.setBrush(QColor("#FFFFFF"))
-        painter.drawEllipse(round(12 + 22 * self._progress - 9), 5, 18, 18)
+        painter.drawEllipse(QRectF(3 + 22 * self._progress, 5, 18, 18))
         if self._keyboard_focus:
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor("#C4B5FD"), 1.5))
             painter.drawRoundedRect(0, 1, 45, 26, 13, 13)
+        painter.end()
+
+
+class FadeLabel(QLabel):
+    """Label whose text fades in place without changing layout or pill size.
+
+    A QGraphicsOpacityEffect renders the whole widget into an offscreen
+    pixmap, which re-hints the glyphs (letters appear to shift) and fades any
+    stylesheet background along with the words. Painting the text directly
+    with an alpha painter keeps the layout and the pill steady, so only the
+    words fade.
+    """
+
+    def __init__(self, *args, pill=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._fade_alpha = 1.0
+        self._pill = bool(pill)
+        self._text_fade = None
+
+    def _get_fade_alpha(self):
+        return self._fade_alpha
+
+    def _set_fade_alpha(self, value):
+        self._fade_alpha = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    textAlpha = Property(float, _get_fade_alpha, _set_fade_alpha)
+
+    def paintEvent(self, event):
+        if self._fade_alpha >= 0.999 and not self._pill:
+            super().paintEvent(event)
+            return
+        painter = QPainter(self)
+        if self._pill:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(18, 12, 28, 145))
+            painter.drawRoundedRect(QRectF(self.rect()), 17, 17)
+        painter.setOpacity(self._fade_alpha)
+        painter.setFont(self.font())
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        flags = int(self.alignment().value)
+        if self.wordWrap():
+            flags |= int(Qt.TextFlag.TextWordWrap.value)
+        painter.drawText(self.contentsRect(), flags, self.text())
         painter.end()
 
 
@@ -996,13 +1098,13 @@ class HoverRestartButton(QPushButton):
         self.setAccessibleName("Restart app")
         self.setToolTip("Restart app")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._compact_width = 38
+        self._compact_width = 40
         self._animated_width = self._compact_width
         self.setFixedWidth(self._compact_width)
         self._width_animation = QPropertyAnimation(self, b"animatedWidth", self)
         self._width_animation.setDuration(220)
         self._width_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._width_animation.finished.connect(self._finish_collapse)
+        self.setText("")
 
     def _get_animated_width(self):
         return self._animated_width
@@ -1015,9 +1117,8 @@ class HoverRestartButton(QPushButton):
 
     def _expand(self):
         self._width_animation.stop()
-        self.setText("↻  Restart")
         self._width_animation.setStartValue(self.width())
-        self._width_animation.setEndValue(max(86, self.sizeHint().width()))
+        self._width_animation.setEndValue(98)
         self._width_animation.start()
 
     def _collapse(self):
@@ -1026,9 +1127,35 @@ class HoverRestartButton(QPushButton):
         self._width_animation.setEndValue(self._compact_width)
         self._width_animation.start()
 
-    def _finish_collapse(self):
-        if self.width() <= self._compact_width:
-            self.setText("↻")
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setFont(self.font())
+        painter.setPen(self.palette().buttonText().color())
+        width = self.width()
+        progress = max(0.0, min(1.0, (width - self._compact_width) / (98 - self._compact_width)))
+        metrics = painter.fontMetrics()
+        icon_width = metrics.horizontalAdvance('↻')
+        label_width = metrics.horizontalAdvance('Restart')
+        gap = 6
+        group_width = icon_width + gap + label_width
+        final_icon_center = (98 - group_width) / 2 + icon_width / 2
+        icon_center = self._compact_width / 2 + (final_icon_center - self._compact_width / 2) * progress
+        painter.drawText(
+            QRectF(icon_center - icon_width / 2, 0, icon_width, self.height()),
+            Qt.AlignmentFlag.AlignCenter,
+            '↻',
+        )
+        alpha = max(0.0, min(1.0, (width - 74) / 20))
+        if alpha > 0.01:
+            painter.setOpacity(alpha)
+            label_left = (98 - group_width) / 2 + icon_width + gap
+            painter.drawText(
+                QRectF(label_left, 0, label_width + 4, self.height()),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                'Restart',
+            )
+        painter.end()
 
     def enterEvent(self, event):
         self._expand()
@@ -1039,18 +1166,46 @@ class HoverRestartButton(QPushButton):
         super().leaveEvent(event)
 
 
+def _generate_stars(count, rng):
+    """Return normalized star positions, radii, and alpha values."""
+    return [
+        (
+            rng.random(),
+            rng.random(),
+            rng.choices((0.7, 1.0, 1.4, 1.9, 2.5), (18, 38, 28, 12, 4))[0],
+            rng.randint(32, 88),
+        )
+        for _ in range(count)
+    ]
+
+
 class StarBackdrop(QWidget):
-    """Paint a midnight gradient and a few restrained stars behind translucent cards."""
+    """Paint a midnight gradient and a randomized, gently twinkling star field."""
+    STAR_COUNT = 240
+    STAR_UPDATE_MS = 70
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("backdrop")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        rng = random.Random(31)
-        # Small field of softly varied stars, with only a few brighter accents.
-        self.stars = [
-            (rng.random(), rng.random(), rng.choices((0.7, 1.0, 1.4, 1.9, 2.5), (18, 38, 28, 12, 4))[0], rng.randint(32, 88))
-            for _ in range(142)
-        ]
+        # Seed from system entropy so the layout changes on every app launch.
+        rng = random.Random()
+        self.stars = _generate_stars(self.STAR_COUNT, rng)
+        self._star_phases = [rng.uniform(0.0, math.tau) for _ in self.stars]
+        self._star_speeds = [rng.uniform(0.85, 1.8) for _ in self.stars]
+        self._started = time.monotonic()
+        self._timer = QTimer(self)
+        self._timer.setInterval(self.STAR_UPDATE_MS)
+        self._timer.timeout.connect(self.update)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._timer.isActive():
+            self._timer.start()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._timer.stop()
 
     def paintEvent(self, _event):
         painter = QPainter(self)
@@ -1060,8 +1215,14 @@ class StarBackdrop(QWidget):
         gradient.setColorAt(1.0, QColor("#1B1227"))
         painter.fillRect(self.rect(), gradient)
         painter.setPen(Qt.PenStyle.NoPen)
-        for x, y, radius, alpha in self.stars:
-            painter.setBrush(QColor(190, 165, 225, alpha))
+        elapsed = time.monotonic() - self._started
+        for (x, y, radius, alpha), phase, speed in zip(
+            self.stars, self._star_phases, self._star_speeds
+        ):
+            # Slow, shallow brightness swings keep the backdrop calm while
+            # giving the field a little life.
+            twinkle = 0.78 + 0.22 * math.sin(elapsed * speed + phase)
+            painter.setBrush(QColor(190, 165, 225, max(14, round(alpha * twinkle))))
             diameter = max(1, round(radius * 2))
             cx, cy = int(x * self.width()), int(y * self.height())
             painter.drawEllipse(cx - diameter // 2, cy - diameter // 2, diameter, diameter)
@@ -1277,8 +1438,7 @@ class InWindowDialog(QDialog):
     def _animate_in(self):
         if self._dialog_animation is not None:
             return
-        target = self.pos()
-        self.move(target + QPoint(0, 8))
+        # Keep the dialog centered throughout the backdrop fade.
         effect = QGraphicsOpacityEffect(self)
         effect.setOpacity(0.0)
         self.setGraphicsEffect(effect)
@@ -1288,18 +1448,13 @@ class InWindowDialog(QDialog):
         fade.setStartValue(0.0)
         fade.setEndValue(1.0)
         fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-        slide = QPropertyAnimation(self, b"pos", self)
-        slide.setDuration(190)
-        slide.setStartValue(target + QPoint(0, 8))
-        slide.setEndValue(target)
-        slide.setEasingCurve(QEasingCurve.Type.OutCubic)
         group.addAnimation(fade)
-        group.addAnimation(slide)
 
         def finish():
             if self._dialog_animation is not group:
                 return
-            self.setGraphicsEffect(None)
+            # Keep the effect attached at opacity 1 so the dialog's text is
+            # never re-rasterised mid-session (which reads as a glyph shift).
             self._dialog_animation = None
 
         group.finished.connect(finish)
@@ -1404,16 +1559,24 @@ def ask_app_confirmation(parent, title, message, confirm_text="Continue", cancel
 
 
 class BootSplash(QWidget):
-    """Brief animated startup screen using the app's purple visual theme."""
+    """Brief animated startup screen using the app's purple starry theme."""
+    STAR_COUNT = 64
+
     def __init__(self):
         super().__init__(None, Qt.WindowType.SplashScreen | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setFixedSize(460, 220)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self._started = time.monotonic()
-        self._progress = 0.0
+        self._elapsed = 0.0
+        self._last_advance = self._started
+        self._progress = 0.03
+        self._target_progress = 0.08
         self._dots = 0
-        self._status_text = "Checking for updates"
+        self._status_text = "Starting up"
         self._ready_to_close = False
+        rng = random.Random()
+        self.stars = _generate_stars(self.STAR_COUNT, rng)
+        self._star_phases = [rng.uniform(0.0, math.tau) for _ in self.stars]
         app_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
         self._logo = QPixmap(str(app_root / "assets" / "RTA-transparent.png"))
         self._timer = QTimer(self)
@@ -1425,19 +1588,37 @@ class BootSplash(QWidget):
             self.move(bounds.center().x() - self.width() // 2, bounds.center().y() - self.height() // 2)
 
     def _advance(self):
-        elapsed = time.monotonic() - self._started
-        self._progress = min(0.94, elapsed / 1.15)
-        self._dots = (self._dots + 1) % 4
+        now = time.monotonic()
+        self._elapsed = now - self._started
+        step_seconds = max(0.0, min(0.1, now - self._last_advance))
+        self._last_advance = now
+        remaining = self._target_progress - self._progress
+        if abs(remaining) <= 0.002:
+            self._progress = self._target_progress
+        else:
+            self._progress += remaining * (1.0 - math.exp(-step_seconds / 0.24))
+        self._dots = int(self._elapsed / 0.32) % 4
         self.update()
+
+    def set_stage(self, status, progress):
+        """Set the current startup step and ease the bar toward its progress."""
+        self._status_text = status
+        target = max(0.0, min(0.97, float(progress)))
+        self._target_progress = max(self._target_progress, target)
+        self.repaint()
 
     def set_ready(self):
         self._ready_to_close = True
+        self._timer.stop()
+        self._elapsed = time.monotonic() - self._started
         self._progress = 1.0
-        self.update()
+        self._target_progress = 1.0
+        self._status_text = "Ready"
+        self.repaint()
 
     def set_status(self, text):
         self._status_text = text
-        self.update()
+        self.repaint()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -1449,11 +1630,45 @@ class BootSplash(QWidget):
         gradient.setColorAt(0.0, QColor("#21172F"))
         gradient.setColorAt(1.0, QColor("#3A1D49"))
         painter.fillPath(panel, gradient)
+
+        # Twinkling randomized starfield clipped to the rounded splash panel.
+        painter.save()
+        painter.setClipPath(panel)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for (x, y, radius, alpha), phase in zip(self.stars, self._star_phases):
+            twinkle = 0.72 + 0.28 * math.sin(self._elapsed * 2.1 + phase)
+            color = QColor(196, 176, 235)
+            color.setAlpha(max(12, round(alpha * twinkle)))
+            painter.setBrush(color)
+            diameter = max(1, round(radius * 1.8))
+            cx, cy = int(x * self.width()), int(y * self.height())
+            painter.drawEllipse(cx - diameter // 2, cy - diameter // 2, diameter, diameter)
+        painter.restore()
+
         painter.setPen(QPen(QColor(190, 155, 225, 125), 1.2))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(panel)
 
+        logo_rect = QRectF(18, 24, 54, 54)
+        pulse = 0.5 + 0.5 * math.sin(self._elapsed * 2.4)
+        glow_radius = 46.0 + 8.0 * pulse
+        glow = QRadialGradient(logo_rect.center(), glow_radius)
+        glow.setColorAt(0.0, QColor(168, 121, 255, round(95 + 45 * pulse)))
+        glow.setColorAt(0.55, QColor(139, 92, 246, round(35 + 22 * pulse)))
+        glow.setColorAt(1.0, QColor(139, 92, 246, 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(glow)
+        painter.drawEllipse(logo_rect.center(), glow_radius, glow_radius)
+
         if not self._logo.isNull():
-            painter.drawPixmap(QRectF(18, 24, 54, 54).toRect(), self._logo)
+            scale = 1.0 + 0.035 * math.sin(self._elapsed * 3.2)
+            painter.save()
+            painter.translate(logo_rect.center())
+            painter.scale(scale, scale)
+            painter.drawPixmap(
+                QRectF(-27, -27, 54, 54), self._logo, QRectF(self._logo.rect())
+            )
+            painter.restore()
 
         painter.setPen(QColor("#F3ECFA"))
         painter.setFont(QFont("Arial", 18, QFont.Weight.Bold))
@@ -1472,9 +1687,31 @@ class BootSplash(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(173, 139, 205, 55))
         painter.drawRoundedRect(track, 4, 4)
-        fill = QRectF(track.left(), track.top(), track.width() * self._progress, track.height())
-        painter.setBrush(QColor("#A879FF"))
-        painter.drawRoundedRect(fill, 4, 4)
+        progress = max(0.0, min(1.0, self._progress))
+        if progress > 0.0:
+            fill = QRectF(
+                track.left(), track.top(),
+                max(track.height(), track.width() * progress), track.height(),
+            )
+            fill_path = QPainterPath()
+            fill_path.addRoundedRect(fill, 4, 4)
+            fill_gradient = QLinearGradient(fill.topLeft(), fill.topRight())
+            fill_gradient.setColorAt(0.0, QColor("#8B5CF6"))
+            fill_gradient.setColorAt(1.0, QColor("#C4B5FD"))
+            painter.setBrush(fill_gradient)
+            painter.drawPath(fill_path)
+
+            painter.save()
+            painter.setClipPath(fill_path)
+            sheen_x = track.left() - 90 + ((self._elapsed * 190) % (track.width() + 180))
+            sheen = QRectF(sheen_x, track.top() - 1, 78, track.height() + 2)
+            sheen_gradient = QLinearGradient(sheen.topLeft(), sheen.topRight())
+            sheen_gradient.setColorAt(0.0, QColor(255, 255, 255, 0))
+            sheen_gradient.setColorAt(0.5, QColor(255, 255, 255, 80))
+            sheen_gradient.setColorAt(1.0, QColor(255, 255, 255, 0))
+            painter.setBrush(sheen_gradient)
+            painter.drawRoundedRect(sheen, 2, 2)
+            painter.restore()
         painter.end()
 
 
@@ -1515,6 +1752,49 @@ class UptimeBadge(QLabel):
         painter.end()
 
 
+class LogBuffer:
+    """Session history for an activity log, with a visible window over it.
+
+    The log widget keeps only a few hundred entries on screen so it stays fast,
+    which used to throw earlier messages away for good. This keeps the whole
+    session in memory instead and lets the view show more of it on request, so
+    a message that scrolled out of the visible window can still be read back.
+    """
+
+    def __init__(self, limit=300, capacity=5000, step=300):
+        self.limit = max(1, int(limit))
+        self.capacity = max(self.limit, int(capacity))
+        self.step = max(1, int(step))
+        self.entries = collections.deque(maxlen=self.capacity)
+
+    def __len__(self):
+        return len(self.entries)
+
+    def append(self, stamp, message):
+        self.entries.append((stamp, message))
+
+    def visible(self):
+        """Return the entries the view should show at the current limit."""
+        if self.limit >= len(self.entries):
+            return list(self.entries)
+        return list(collections.deque(self.entries, maxlen=self.limit))
+
+    def total(self):
+        return len(self.entries)
+
+    def can_load_more(self):
+        return self.limit < len(self.entries)
+
+    def load_more(self):
+        """Widen the visible window by one step; returns the new limit."""
+        self.limit = min(self.capacity, self.limit + self.step)
+        return self.limit
+
+    def clear(self):
+        self.entries.clear()
+        self.limit = min(self.limit, 300)
+
+
 class TaskAssistantWindow(QMainWindow):
     activation_hotkey_pressed = Signal()
     hotkey_recorded = Signal(str)
@@ -1524,13 +1804,20 @@ class TaskAssistantWindow(QMainWindow):
     macro_play_hotkey_pressed = Signal()
     macro_error = Signal(str)
 
-    def __init__(self):
+    def __init__(self, startup_progress=None):
         super().__init__()
+
+        def report_startup(status, progress):
+            if startup_progress is not None:
+                startup_progress(status, progress)
+
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self.setMinimumSize(560, 400)
         self.resize(800, 720)
         self.events = queue.Queue()
         self.tesseract_install_prompted = False
+        self.windows_uipi_prompted = False
+        self._restarting_for_elevation = False
         self.automatic = True
         self.assistant = TaskAssistant(self.events.put, lambda: self.automatic)
         self.settings = QSettings("RobloxTaskAssistant", "RobloxTaskAssistant")
@@ -1604,6 +1891,7 @@ class TaskAssistantWindow(QMainWindow):
         self.macro_record_pressed = set()
         self.macro_record_buttons = set()
         self.macro_record_last_mouse = None
+        self._macro_last_press_was_suppressed = False
         self._macro_capture_mouse = self.macro_capture_mouse
         self._macro_ignore_until = 0.0
         self._macro_limit_reason = ""
@@ -1619,6 +1907,8 @@ class TaskAssistantWindow(QMainWindow):
         self._macro_scroll_remainder = 0.0
         self.macro_playback_timer = None
         self._macro_playback_started = 0.0
+        self._macro_playback_paused_at = None
+        self._macro_playback_announced = False
         self._macro_playback_index = 0
         self._macro_playback_cycle = 1
         self._macro_countdown_remaining = 0
@@ -1674,9 +1964,12 @@ class TaskAssistantWindow(QMainWindow):
         self.guide_expanded = False
         self.autoclicker_guide_expanded = False
         self.macro_guide_expanded = False
+        report_startup("Building interface", 0.58)
         self._build_ui()
         self._refresh_hotkey_display()
+        report_startup("Starting shortcuts", 0.82)
         self._start_hotkey_listener()
+        report_startup("Finishing setup", 0.92)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._drain_events)
         self.timer.start(140)
@@ -1776,8 +2069,9 @@ class TaskAssistantWindow(QMainWindow):
 
         self.current_card = self._card(layout, "CURRENT ACTIVITY")
         self.current_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
-        self.current_label = QLabel("No task detected", objectName="currentText")
+        self.current_label = FadeLabel("No task detected", objectName="currentText")
         self.current_label.setWordWrap(True)
+        self.current_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.current_label.setTextFormat(Qt.TextFormat.PlainText)
         # Keep the activity panel the same height as developer and sound
         # controls appear or disappear; long messages remain available on hover.
@@ -1884,7 +2178,7 @@ class TaskAssistantWindow(QMainWindow):
         self.guide_card = self._card(layout)
         self.guide_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         guide_header = QHBoxLayout()
-        guide_header.addWidget(QLabel("HOW IT HANDLES TASKS", objectName="sectionTitle"), 1)
+        guide_header.addWidget(QLabel("HOW THE DESK ASSISTANT WORKS", objectName="sectionTitle"), 1)
         self.guide_button = QPushButton("Expand  ⌄", objectName="textButton")
         self.guide_button.clicked.connect(self.toggle_guide)
         guide_header.addWidget(self.guide_button)
@@ -1905,24 +2199,44 @@ class TaskAssistantWindow(QMainWindow):
         guide_layout.setContentsMargins(4, 4, 8, 4)
         guide_layout.setSpacing(10)
         if sys.platform == "win32":
-            quick_start = "1. Open Roblox and leave it visible in your normal desktop session. 2. Turn on Developer tools to show Automatic actions and shortcut settings. 3. Turn Automatic actions off to monitor without input, or on to allow clicks and key presses. 4. Start scanning and keep Roblox in front."
-            screen_reading = "Windows reads the screen with built-in Windows OCR for fast full-frame scans, with Tesseract for focused checks and fallback. RTA searches common Tesseract install locations automatically. If it is missing, choose Install when prompted to install it with winget, or use the linked installer page if winget is unavailable."
+            quick_start = (
+                "1. Open Roblox and keep it visible. "
+                "2. Turn on Developer tools to show Automatic actions, shortcut controls, and the Activity Log. "
+                "3. Leave Automatic actions off to monitor without input or turn it on to allow clicks and key presses. "
+                "Select Start task scanning and keep Roblox in front."
+            )
+            screen_reading = (
+                "Windows OCR reads the play area for fast full-frame scans, while Tesseract handles focused checks and fallback. "
+                "RTA finds standard Tesseract install locations automatically and can offer a winget install if it is missing. "
+                "Restart RTA after installing Tesseract."
+            )
         else:
-            quick_start = "1. Open Roblox and leave it visible. 2. Allow screen capture and input access for RTA in System Settings > Privacy & Security: Screen Recording, Accessibility, and Input Monitoring for global shortcuts. Quit and reopen RTA after changing permissions. 3. Turn on Developer tools to show Automatic actions and shortcut settings. 4. Turn Automatic actions off to monitor without input, or on to allow clicks and key presses. 5. Start scanning and keep Roblox in front."
-            screen_reading = "Apple Vision reads the full screen, with Tesseract for focused checks and fallback. RTA searches common Homebrew locations automatically, including when launched from Finder. If Tesseract is missing, choose Install when prompted to install it with Homebrew."
+            quick_start = (
+                "1. Open Roblox and keep it visible. "
+                "2. In System Settings > Privacy & Security, allow Screen Recording and Accessibility for RTA "
+                "(or your terminal when running from source), plus Input Monitoring for the activation shortcut or Macro Recorder. "
+                "Then quit and reopen it. "
+                "3. Turn on Developer tools, leave Automatic actions off to monitor without input or turn it on to allow clicks and key presses, "
+                "select Start task scanning, and keep Roblox in front."
+            )
+            screen_reading = (
+                "Apple Vision reads the play area for fast full-frame scans, while Tesseract handles focused checks and fallback. "
+                "RTA finds common Homebrew locations automatically and can offer an install when Tesseract is missing. "
+                "Restart RTA after installing Tesseract."
+            )
         guide_items = (
             ("Quick start", quick_start),
-            ("What you’ll see", "Current Activity shows the latest detected task or wait state. Turn on the standalone Developer tools pill to show Automatic actions, the Activity Log, and Restart controls. If nothing is detected, make sure the Southwest Florida task prompt is visible and Roblox is foregrounded."),
-            ("1. Find the task", "The Task Assistant feature is specific to Roblox Southwest Florida. It checks the middle of the screen for supported desk tasks or labelled E action prompts. When it finds a prompt, it remembers that area to check it faster on the next scan."),
+            ("What you'll see", "Current Activity shows the latest detection or wait state. Developer tools reveals Automatic actions, shortcut and sound controls, the Restart button, and the Activity Log. If nothing is detected, confirm Roblox is in front and the task card or E prompt is fully visible."),
+            ("Finding tasks", "RTA checks the play area below the HUD for supported desk requests and labelled E prompts. When it finds one, it remembers the region so later checks are faster. If a cached crop misses, it scans the full play area again."),
             ("Screen reading", screen_reading),
-            ("AFK mode", "Use AFK mode when you plan to leave your camera still. It reuses cached screen crops for the monitor and phone prompts and checks those first. If neither crop finds a prompt, it scans the full task area and refreshes the cached locations when it finds the prompt again."),
-            ("2. Accept supported desk requests", "PC restarts, payment and checkout checks, chargebacks, merchant onboarding reminders, and customer receipt resends are handled at the desk. The assistant selects a positive reply, makes one quick scan for the task-specific E action, then presses E even if the varying label is unreadable."),
-            ("3. Follow the live action prompt", "The prompt text can change with the task, so the assistant reads the current E label instead of expecting one fixed phrase. It holds E for 3 seconds, then rechecks the prompt and retries up to three times while it stays unchanged."),
-            ("Shortcut copy", "For the highlighted-text copy question, the assistant selects the Ctrl+C response and stops. It does not press E for this task."),
-            ("Walking tasks", "For printing, copies, reports, shredding, and server or UPS errands, it clicks only a clearly recognized dismissal or non-walking alternative. If none is legible, it leaves the task untouched and sends no E action."),
-            ("Faster task loop", "Prefer desk tasks. After a task completes and its confirmation clears, sit at a different second-floor desk to get a new task immediately instead of waiting at the same one."),
-            ("Unclear tasks", "If the task text or response is unclear, the assistant leaves it alone rather than guessing. The activity log records what it detected and what it is waiting for."),
-            ("Automatic actions and safety", "With Automatic actions on, clicks and key presses are enabled. Turn it off to monitor without sending input. The saved activation shortcut starts or stops scanning, briefly draws attention to RTA, and can play your selected MP3. Roblox must be the foreground app before the assistant acts; if another app is in front, it waits."),
+            ("AFK mode", "Use AFK mode when the camera stays still. It checks cached monitor and phone crops first, then falls back to a full-area scan if neither matches. A successful full scan refreshes the cached crops."),
+            ("Desk requests", "PC restarts, payment and checkout checks, chargebacks, merchant onboarding reminders, and receipt resends are handled at the desk. RTA selects a clearly positive reply, makes one quick scan for the task's E prompt, then sends the expected E hold even if the changing label is unreadable. At the desk it still waits for a supported Answer Call or Answer Email prompt before opening the next request."),
+            ("E prompts", "E prompts change with the task, so RTA reads the current label instead of expecting a fixed phrase. It holds E for three seconds, rechecks the prompt, and retries up to three times while it remains. E releases immediately if scanning stops, Automatic actions is turned off, or Roblox loses focus."),
+            ("Walking tasks", "For printing, copies, reports, shredding, and server or UPS errands, RTA clicks only a clearly recognized dismissal or non-walking alternative. It never accepts the errand or sends E. If no safe response is readable, it leaves the task untouched."),
+            ("Shortcut copy", "When the task asks how to copy highlighted text, RTA selects the Ctrl+C reply and stops. It does not press E for this task."),
+            ("Faster task loop", "Prefer desk tasks. After a task completes and its green confirmation clears, sit at a different second-floor desk to receive a new task immediately instead of waiting at the same one."),
+            ("Unclear tasks", "If the task or reply cannot be read clearly, RTA waits and leaves it untouched rather than guessing. The Activity Log records what was detected and what it is waiting for."),
+            ("Automatic actions and safety", "Automatic actions controls whether RTA sends clicks and key presses; turn it off to monitor only. Roblox must stay in the foreground before RTA acts, and it waits when another app is in front. The activation shortcut starts or stops scanning, briefly draws attention to RTA, and can play your chosen sound. On Windows, RTA warns before acting if Roblox is elevated and Windows would block input."),
         )
         for heading, detail in guide_items:
             item = QWidget(objectName="guideItem")
@@ -1951,6 +2265,17 @@ class TaskAssistantWindow(QMainWindow):
         self.log_card = self._card(layout)
         log_heading = QHBoxLayout()
         log_heading.addWidget(QLabel("ACTIVITY LOG", objectName="sectionTitle"), 1)
+        self.log_history = LogBuffer()
+        self.log_more_button = QPushButton("Load earlier  ⌃", objectName="textButton")
+        self.log_more_button.setAccessibleName("Load earlier activity log messages")
+        self.log_more_button.setToolTip(
+            "Show older messages from this session; the log keeps the whole session in memory"
+        )
+        self.log_more_button.clicked.connect(self.load_earlier_log)
+        self.log_more_button.setEnabled(False)
+        log_heading.addWidget(
+            self.log_more_button, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
         foreground_note = QLabel("Keep Roblox in front for actions", objectName="mutedText")
         foreground_note.setWordWrap(False)
         foreground_note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -1959,9 +2284,10 @@ class TaskAssistantWindow(QMainWindow):
         self.log_card.layout().addLayout(log_heading)
         self.log_box = QTextEdit()
         self.log_box.setObjectName("activityLog")
-        # Cap retained entries like the Autoclicker/Macro logs; the scanner
-        # emits for the whole session, so an uncapped log grows without bound.
-        self.log_box.document().setMaximumBlockCount(300)
+        # The widget shows only the newest entries so it stays fast, but every
+        # message is kept in log_history, so Load earlier can bring back
+        # anything that scrolled out instead of losing it.
+        self.log_box.document().setMaximumBlockCount(self.log_history.limit)
         self.log_box.setReadOnly(True)
         self.log_box.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.log_box.setMinimumHeight(72)
@@ -1994,6 +2320,9 @@ class TaskAssistantWindow(QMainWindow):
         footer_row.addWidget(releases_button)
         layout.addLayout(footer_row)
         self._apply_styles()
+        self._stabilize_header_clocks()
+
+        self._refresh_repeat_option_widths()
 
     def _make_header(self, subtitle, back_button=None):
         header = QFrame(objectName="header")
@@ -2014,7 +2343,7 @@ class TaskAssistantWindow(QMainWindow):
         subtitle_row = QHBoxLayout()
         subtitle_row.setContentsMargins(0, 0, 0, 0)
         subtitle_row.setSpacing(8)
-        subtitle_label = QLabel(subtitle, objectName="subtitle")
+        subtitle_label = FadeLabel(subtitle, objectName="subtitle")
         subtitle_row.addWidget(subtitle_label, 1)
         uptime = UptimeBadge()
         uptime.setAccessibleName("Program uptime")
@@ -2043,7 +2372,7 @@ class TaskAssistantWindow(QMainWindow):
         restart_slot_layout.addWidget(
             restart, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
-        status = QLabel(f"●  {self._scanner_status}", objectName="statusBadge")
+        status = FadeLabel(f"●  {self._scanner_status}", objectName="statusBadge", pill=True)
         status.setFixedSize(118, 40)
         status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         controls = QWidget(header)
@@ -2057,43 +2386,98 @@ class TaskAssistantWindow(QMainWindow):
         self.status_badges.append(status)
         return header, restart, status, subtitle_label
 
+    def _create_release_notes_page(
+        self,
+        page_name,
+        viewer_name,
+        filename,
+        fallback,
+        back_accessible_name,
+        back_handler,
+    ):
+        """Build a Back-button page that renders a Markdown notes file."""
+        page = QWidget(objectName=page_name)
+        page.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(12)
+        back = QPushButton("←  Back", objectName="secondaryButton")
+        back.setAccessibleName(back_accessible_name)
+        back.clicked.connect(back_handler)
+        back_row = QHBoxLayout()
+        back_row.setContentsMargins(0, 0, 0, 0)
+        back_row.addWidget(back, 0, Qt.AlignmentFlag.AlignLeft)
+        back_row.addStretch(1)
+        layout.addLayout(back_row)
+
+        viewer = QTextBrowser()
+        viewer.setObjectName(viewer_name)
+        viewer.setOpenExternalLinks(False)
+        viewer.setOpenLinks(False)
+        try:
+            markdown = Path(__file__).with_name(filename).read_text(encoding="utf-8")
+        except OSError:
+            markdown = fallback
+        viewer.setMarkdown(markdown)
+        viewer.anchorClicked.connect(
+            lambda url, source=viewer: self._handle_changelog_link(source, url)
+        )
+        layout.addWidget(viewer, 1)
+        return page, viewer
+
     def open_changelog(self):
         """Switch the main window to its in-window release notes page."""
         if self.active_tab_name != "Changelog":
             self._tab_before_changelog = self.active_tab_name
         self.active_tab_name = "Changelog"
         if getattr(self, "changelog_page", None) is None:
-            page = QWidget(objectName="changelogPage")
-            page.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-            self.changelog_page = page
-            layout = QVBoxLayout(page)
-            layout.setContentsMargins(22, 18, 22, 18)
-            layout.setSpacing(12)
-            back = QPushButton("←  Back", objectName="secondaryButton")
-            back.setAccessibleName("Back to main window")
-            back.clicked.connect(self.close_changelog)
-            back_row = QHBoxLayout()
-            back_row.setContentsMargins(0, 0, 0, 0)
-            back_row.addWidget(back, 0, Qt.AlignmentFlag.AlignLeft)
-            back_row.addStretch(1)
-            layout.addLayout(back_row)
-
-            viewer = QTextBrowser()
-            viewer.setObjectName("changelogViewer")
-            viewer.setOpenExternalLinks(False)
-            try:
-                changelog = Path(__file__).with_name("CHANGELOG.md").read_text(encoding="utf-8")
-            except OSError:
-                changelog = (
+            self.changelog_page, self.changelog_viewer = self._create_release_notes_page(
+                "changelogPage",
+                "changelogViewer",
+                "CHANGELOG.md",
+                fallback=(
                     f"# Radiant Task Assistant v{APP_VERSION}\n\n"
                     "Release notes are included in CHANGELOG.md alongside the app files."
-                )
-            viewer.setMarkdown(changelog)
-            layout.addWidget(viewer, 1)
-            self.pages.addWidget(page)
+                ),
+                back_accessible_name="Back to main window",
+                back_handler=self.close_changelog,
+            )
+            self.pages.addWidget(self.changelog_page)
         self._update_status_badge()
         self._refresh_uptime_labels()
+        # The release-notes page is not a tab, so clear the tab highlight and
+        # say what page this is instead of leaving the previous tab's subtitle.
+        self._set_active_tab(None)
+        self._fade_header_subtitle("Release notes and version history")
         self._switch_page(self.changelog_page)
+
+    def open_pre_release_history(self):
+        """Show the detailed pre-1.0 history on its own page."""
+        if self.active_tab_name != "Changelog":
+            self._tab_before_changelog = self.active_tab_name
+        self.active_tab_name = "Changelog"
+        if getattr(self, "pre_release_history_page", None) is None:
+            (
+                self.pre_release_history_page,
+                self.pre_release_history_viewer,
+            ) = self._create_release_notes_page(
+                "preReleaseHistoryPage",
+                "preReleaseHistoryViewer",
+                "CHANGELOG-PRE-RELEASE.md",
+                fallback=(
+                    "# Pre-release history\n\n"
+                    "Detailed pre-1.0 notes are included in CHANGELOG-PRE-RELEASE.md "
+                    "alongside the app files."
+                ),
+                back_accessible_name="Back to release notes",
+                back_handler=self.close_pre_release_history,
+            )
+            self.pages.addWidget(self.pre_release_history_page)
+        self._update_status_badge()
+        self._refresh_uptime_labels()
+        self._set_active_tab(None)
+        self._fade_header_subtitle("Detailed pre-1.0 release history")
+        self._switch_page(self.pre_release_history_page)
 
     def show_update_settings(self):
         dialog = InWindowDialog(self)
@@ -2444,6 +2828,53 @@ class TaskAssistantWindow(QMainWindow):
             tab_name = "Desk Assistant"
         self.open_tab(tab_name)
 
+    def close_pre_release_history(self):
+        """Return from the detailed history page to the main changelog."""
+        self.open_changelog()
+
+    def _handle_changelog_link(self, viewer, url):
+        """Route links in the rendered release notes.
+
+        The Pre-release history link opens its own detailed notes page. Other
+        fragment links scroll within the current viewer.
+        """
+        filename = Path(url.path()).name.lower() if url.path() else ""
+        anchor = url.fragment().strip().lower()
+        if filename == "changelog-pre-release.md" or (
+            not url.scheme() and not filename and anchor == "pre-release-history"
+        ):
+            self.open_pre_release_history()
+            return
+        if not url.scheme() or url.scheme() == "file":
+            self._scroll_changelog_to_anchor(viewer, url)
+
+    def _scroll_changelog_to_anchor(self, viewer, url):
+        """Scroll the rendered Markdown changelog to an internal heading link.
+
+        Qt's Markdown importer does not create named anchors for headings, so
+        links such as [Pre-release history](#pre-release-history) do nothing
+        unless we resolve the heading ourselves.
+        """
+        anchor = (url.fragment() or url.toString().lstrip("#")).strip().lower()
+        if not anchor:
+            return
+        document = viewer.document()
+        block = document.begin()
+        while block.isValid():
+            if block.blockFormat().headingLevel() > 0:
+                slug = re.sub(r"[^a-z0-9]+", "-", block.text().strip().lower()).strip("-")
+                if slug == anchor:
+                    cursor = QTextCursor(block)
+                    viewer.setTextCursor(cursor)
+                    viewer.ensureCursorVisible()
+                    bar = viewer.verticalScrollBar()
+                    offset = viewer.cursorRect(cursor).top()
+                    bar.setValue(
+                        max(bar.minimum(), min(bar.maximum(), bar.value() + offset - 12))
+                    )
+                    return
+            block = block.next()
+
     def _add_tab_navigation(self, layout, active_tab):
         row = QHBoxLayout()
         row.setContentsMargins(0, 7, 0, 8)
@@ -2473,10 +2904,7 @@ class TaskAssistantWindow(QMainWindow):
                     f"Switched to {tab_name}; refreshing scan cache"
                 )
         self._refresh_uptime_labels()
-        for name, button in self.tab_buttons.items():
-            button.setObjectName("activeTab" if name == tab_name else "tabButton")
-            button.style().unpolish(button)
-            button.style().polish(button)
+        self._set_active_tab(tab_name)
         page = self.tab_pages.get(tab_name)
         if page is None:
             page = QWidget(objectName="tabPage")
@@ -2555,6 +2983,7 @@ class TaskAssistantWindow(QMainWindow):
 
     def _build_autoclicker_page(self, layout):
         self.autoclicker_running = False
+        self.autoclicker_focus_paused = False
         self.autoclick_count = 0
         self.autoclick_timer = QTimer(self)
         self.autoclick_timer.setSingleShot(True)
@@ -2656,7 +3085,7 @@ class TaskAssistantWindow(QMainWindow):
         options_card.layout().addLayout(mouse_row)
 
         repeat_card = self._card(layout, "REPEAT")
-        repeat_card.layout().setContentsMargins(16, 9, 16, 9)
+        repeat_card.layout().setContentsMargins(16, 13, 16, 13)
         self.repeat_mode_group = QButtonGroup(self)
         self.repeat_mode_group.setExclusive(True)
         repeat_pill = QFrame(objectName="repeatModePill")
@@ -2693,17 +3122,6 @@ class TaskAssistantWindow(QMainWindow):
         self.repeat_count_field.setFixedWidth(150)
         count_row.addWidget(self.repeat_count_field)
         count_row.addStretch(1)
-        count_margins = count_row.contentsMargins()
-        repeat_option_width = min(
-            420,
-            self.repeat_count_mode.sizeHint().width()
-            + self.repeat_count_field.width()
-            + count_row.spacing()
-            + count_margins.left()
-            + count_margins.right()
-            + 2,
-        )
-        self.repeat_count_option_card.setFixedWidth(repeat_option_width)
         count_with_unit = QWidget()
         count_with_unit_row = QHBoxLayout(count_with_unit)
         count_with_unit_row.setContentsMargins(0, 0, 0, 0)
@@ -2715,7 +3133,6 @@ class TaskAssistantWindow(QMainWindow):
         count_with_unit_row.addStretch(1)
         repeat_options.addWidget(count_with_unit)
         self.repeat_until_option_card = QFrame(objectName="repeatOptionCard")
-        self.repeat_until_option_card.setFixedWidth(repeat_option_width)
         self.repeat_until_option_card.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.repeat_until_option_card.setMinimumHeight(44)
         until_row = QHBoxLayout(self.repeat_until_option_card)
@@ -2730,6 +3147,7 @@ class TaskAssistantWindow(QMainWindow):
         repeat_pill_layout.addLayout(repeat_options, 0)
         repeat_pill_layout.addStretch(1)
         repeat_card.layout().addWidget(repeat_pill)
+        self._refresh_repeat_option_widths()
         self.repeat_count_mode.toggled.connect(self._repeat_mode_changed)
         self.repeat_count_mode.toggled.connect(
             lambda checked: self.repeat_mode_switch.set_count_mode(True) if checked else None
@@ -2759,7 +3177,7 @@ class TaskAssistantWindow(QMainWindow):
         layout.removeItem(run_row)
         layout.insertLayout(0, run_row)
 
-        log_card = self._card(layout, "ACTION LOG")
+        log_card = self._card(layout, "ACTIVITY LOG")
         self.autoclick_log_card = log_card
         layout.removeWidget(log_card)
         self.autoclick_log_clip = self._height_clip(log_card, self.developer_enabled)
@@ -2796,12 +3214,13 @@ class TaskAssistantWindow(QMainWindow):
         guide_layout.setContentsMargins(4, 4, 8, 4)
         guide_layout.setSpacing(10)
         autoclicker_guide_items = (
-            ("Quick start", "Set a fixed delay or turn on a random delay range, choose the mouse button, then choose how many clicks to run. Start autoclicking to begin; Stop ends the run."),
-            ("Click interval", "Hours, minutes, seconds, and milliseconds set the fixed delay between clicks. When Use a random interval range is selected, each delay is chosen randomly between the minimum and maximum values in milliseconds, and the fixed interval is ignored."),
-            ("Mouse button", "Choose whether each click uses the left, right, or middle mouse button. Clicks are sent at the current pointer location."),
-            ("Repeat", "Repeat a set number of times stops after the chosen number of clicks. Repeat until stopped keeps running until you press Stop. Editing the count selects the set-number mode."),
-            ("Automatic actions", "When enabled, the autoclicker sends real mouse clicks. When disabled, it runs in monitor-only mode: it follows the interval and repeat settings but sends no clicks."),
-            ("Action log", "The log records when a run starts or stops, reports failures, and periodically shows progress for longer runs."),
+            ("Quick start", "Choose a fixed interval or turn on a random range, pick the mouse button, and choose Repeat. Press Start autoclicker to begin and Stop autoclicker to end the run. Clicks pause while RTA is in front and resume when you switch to another app."),
+            ("Click interval", "A fixed interval sets the hours, minutes, seconds, and milliseconds between clicks. With random interval range enabled, each delay is chosen between the minimum and maximum values in milliseconds, and the fixed interval is ignored."),
+            ("Mouse button", "Choose Left, Right, or Middle. Each click is sent at the pointer's current location."),
+            ("Repeat", "Repeat a set number of times stops after the chosen number of clicks. Repeat until stopped keeps running until you press Stop autoclicker. Editing the count switches to the set-number mode."),
+            ("Focus guard", "The autoclicker clicks only while another app is focused. If RTA comes to the front, the run pauses without counting a click and resumes when you switch away."),
+            ("Automatic actions", "When enabled, scheduled clicks are sent. When disabled, the autoclicker runs in monitor-only mode, following the timing and repeat settings without sending clicks."),
+            ("Activity log", "The log records starts, stops, pauses, resumes, failures, and progress updates for longer runs."),
         )
         for heading, detail in autoclicker_guide_items:
             item = QWidget(objectName="guideItem")
@@ -2969,14 +3388,15 @@ class TaskAssistantWindow(QMainWindow):
         guide_layout.setContentsMargins(4, 4, 8, 4)
         guide_layout.setSpacing(10)
         guide_items = (
-            ("Quick start", "Click Start recording, perform the actions you want to replay, then press Stop recording or your activation shortcut. Click Play recording to replay the macro. The playback countdown gives you time to switch back to the game."),
-            ("What gets recorded", "Keyboard presses and releases are recorded with their timing. With Record mouse input on, mouse movement, clicks, drags, and vertical wheel scrolling are recorded too. Turn it off for keyboard-only macros."),
-            ("Recording controls", "The activation shortcut starts or stops macro recording while the Macro Recorder tab is selected. The Stop recording button also works when the app has focus. Starting a macro stops task scanning and the autoclicker first so their synthetic input cannot leak into the recording."),
-            ("Playback", "Playback moves the real pointer, presses real mouse buttons, and sends real key presses. A three-second countdown starts before input is sent so you can focus the game. The optional Macro play shortcut (Developer tools, below) toggles playback start and stop from anywhere, just like the activation shortcut toggles recording. Stop playback, either shortcut, or closing RTA stops the run and releases any keys or mouse buttons the macro was holding."),
-            ("Loop and speed", "Loop playback repeats the macro until you stop it. Playback speed changes the recorded timing without changing the recorded events. Saved macros keep their event timings and can be replayed at a different speed."),
-            ("Save and load", "Save recording writes a JSON macro file that you can load again later or share with another RTA install. Loading replaces the current recording after confirmation. Screen coordinates are stored as recorded, so replaying on a very different display layout may need a new recording."),
-            ("Permissions", "On macOS, recording keyboard input needs Input Monitoring; recording or replaying mouse input and replaying keys need Accessibility. Use the macOS permissions dialog if a toggle looks enabled but RTA is still denied. On Windows, if Roblox runs elevated, run RTA at the same level or its input may be ignored."),
-            ("Limits and safety", "One recording can hold up to 50,000 events or 20 minutes, whichever comes first. RTA stops recording at that limit and keeps what was captured. Secure desktops, UAC prompts, lock screens, and some exclusive fullscreen or anti-cheat surfaces cannot be captured or controlled."),
+            ("Quick start", "Select Start recording, perform the actions you want to replay, then stop with Stop recording or the activation shortcut. Select Play recording to replay; a three-second countdown gives you time to switch to the game."),
+            ("What gets recorded", "Keyboard presses and releases are captured with their timing. With Record mouse input on, RTA also captures pointer movement, clicks, drags, and vertical wheel scrolling. Turn it off for keyboard-only macros."),
+            ("Recording controls", "The activation shortcut starts or stops recording while the Macro Recorder tab is selected. Stop recording also works when RTA is in front. Input aimed at RTA's own controls is ignored. Starting a recording or playback stops task scanning and the autoclicker first so their input cannot enter the macro."),
+            ("Focus guard", "Recording ignores input aimed at RTA's window so its controls are not captured, while still recording releases of keys pressed in the game. Playback pauses if RTA comes to the front, releases held inputs, excludes paused time from the timeline, and resumes when you switch away."),
+            ("Playback", "Playback moves the real pointer, clicks mouse buttons, and sends key presses. The optional Macro play shortcut in Developer tools toggles playback from anywhere. Stop playback, press either shortcut, or close RTA to stop the run and release any held keys or buttons."),
+            ("Loop and speed", "Loop playback repeats the macro until you stop it. Playback speed changes timing without altering the recorded events, and saved macros can be replayed at a different speed."),
+            ("Save and load", "Save recording writes a JSON macro file; recordings default to Documents/Radiant Task Assistant/Macros. Loading replaces the current recording after confirmation. Pointer coordinates are replayed as recorded, so a different display layout may require a new recording."),
+            ("Permissions", "On macOS, recording keyboard input needs Input Monitoring; recording or replaying mouse input and replaying keys need Accessibility. Use the macOS permissions dialog or Updates > Permissions if a toggle looks enabled but RTA is still denied. On Windows, Roblox and RTA must run at the same privilege level or Windows blocks synthetic clicks and keys."),
+            ("Limits and safety", "A recording can hold up to 50,000 events or 20 minutes, whichever comes first; RTA stops and keeps what was captured. Secure desktops, UAC prompts, lock screens, and some exclusive fullscreen or anti-cheat surfaces cannot be captured or controlled."),
         )
         for heading, detail in guide_items:
             item = QWidget(objectName="guideItem")
@@ -3036,8 +3456,7 @@ class TaskAssistantWindow(QMainWindow):
         if self.macro_guide_expanded:
             self.macro_guide_button.setText("Collapse  ⌃")
             self.macro_guide_scroll.setMinimumHeight(0)
-            self.macro_guide_scroll.setMaximumHeight(0)
-            start, end = 0, self._macro_guide_height()
+            start, end = self.macro_guide_scroll.height(), self._macro_guide_height()
         else:
             self.macro_guide_button.setText("Expand  ⌄")
             start, end = self.macro_guide_scroll.height(), 0
@@ -3112,6 +3531,11 @@ class TaskAssistantWindow(QMainWindow):
                 self.macro_status_detail.setText(
                     f"Starting in {self._macro_countdown_remaining} second(s). "
                     "Switch to the game now."
+                )
+            elif getattr(self, "_macro_playback_paused_at", None) is not None:
+                self.macro_status_label.setText("⏸ Paused · RTA is in front")
+                self.macro_status_detail.setText(
+                    "Playback resumes when you switch to another app."
                 )
             else:
                 elapsed = max(0.0, now - self._macro_playback_started)
@@ -3224,6 +3648,7 @@ class TaskAssistantWindow(QMainWindow):
         self.macro_record_buttons.clear()
         self.macro_record_last_mouse = None
         self._macro_limit_reason = ""
+        self._macro_last_press_was_suppressed = False
         self.macro_recording = True
         self._remove_hotkey_monitors()
         if not self._install_macro_recorder():
@@ -3242,7 +3667,11 @@ class TaskAssistantWindow(QMainWindow):
         return True
 
     def _stop_macro_recording_from_button(self, _checked=False):
-        self.stop_macro_recording(trim_stop_click=True)
+        # Clicking Stop while RTA is in front is already ignored by the focus
+        # guard. Only trim when a focus-transition race let the press through.
+        self.stop_macro_recording(
+            trim_stop_click=not self._macro_last_press_was_suppressed
+        )
 
     def _trim_macro_stop_click(self):
         """Drop the click pair produced by clicking Stop recording."""
@@ -3697,10 +4126,16 @@ class TaskAssistantWindow(QMainWindow):
         if action == "down":
             if key in self.macro_record_pressed:
                 return
+            if rta_app_is_frontmost():
+                # Typing inside RTA must not become part of the macro.
+                self._macro_last_press_was_suppressed = True
+                return
             self.macro_record_pressed.add(key)
         else:
             if key not in self.macro_record_pressed:
                 return
+            # A key pressed in the game still gets its key_up if focus moved
+            # to RTA before release, so the recording stays balanced.
             self.macro_record_pressed.discard(key)
         self._append_macro_event(now, {"kind": f"key_{action}", "key": key})
 
@@ -3708,7 +4143,7 @@ class TaskAssistantWindow(QMainWindow):
         if not self.macro_recording or not self._macro_capture_mouse:
             return
         now = time.perf_counter()
-        if now < self._macro_ignore_until:
+        if now < self._macro_ignore_until or rta_app_is_frontmost():
             return
         last = self.macro_record_last_mouse
         if last is not None:
@@ -3732,10 +4167,17 @@ class TaskAssistantWindow(QMainWindow):
         if action == "down":
             if button in self.macro_record_buttons:
                 return
+            if rta_app_is_frontmost():
+                # Clicking RTA's own controls must not become part of the macro.
+                self._macro_last_press_was_suppressed = True
+                return
             self.macro_record_buttons.add(button)
+            self._macro_last_press_was_suppressed = False
         else:
             if button not in self.macro_record_buttons:
                 return
+            # Keep releases of clicks recorded in the game even if focus moved
+            # to RTA before the button came up.
             self.macro_record_buttons.discard(button)
         self.macro_record_last_mouse = (now, float(x), float(y))
         self._append_macro_event(now, {
@@ -3747,7 +4189,7 @@ class TaskAssistantWindow(QMainWindow):
         if not self.macro_recording or not self._macro_capture_mouse:
             return
         now = time.perf_counter()
-        if now < self._macro_ignore_until:
+        if now < self._macro_ignore_until or rta_app_is_frontmost():
             return
         self._append_macro_event(now, {
             "kind": "scroll", "dx": round(float(dx), 3), "dy": round(float(dy), 3),
@@ -3786,6 +4228,8 @@ class TaskAssistantWindow(QMainWindow):
         )
         self._macro_playback_index = 0
         self._macro_playback_cycle = 1
+        self._macro_playback_paused_at = None
+        self._macro_playback_announced = False
         self._macro_countdown_remaining = MACRO_PLAYBACK_COUNTDOWN
         if self._macro_countdown_timer is None:
             self._macro_countdown_timer = QTimer(self)
@@ -3823,6 +4267,8 @@ class TaskAssistantWindow(QMainWindow):
         self._macro_playback_started = time.perf_counter()
         self._macro_playback_index = 0
         self._macro_playback_cycle = 1
+        self._macro_playback_paused_at = None
+        self._macro_playback_announced = False
         self.macro_playback_pressed.clear()
         self.macro_playback_buttons.clear()
         self.macro_playback_physical_pressed.clear()
@@ -3832,17 +4278,43 @@ class TaskAssistantWindow(QMainWindow):
             self.macro_playback_timer = QTimer(self)
             self.macro_playback_timer.setSingleShot(True)
             self.macro_playback_timer.timeout.connect(self._macro_playback_step)
-        mode = "sending input" if self.automatic else "monitor-only, no input sent"
-        loop = " Looping until stopped." if self.macro_loop_playback else ""
-        self._macro_log_event(
-            f"Playing {len(self.macro_events):,} event(s) at "
-            f"{self.macro_playback_speed:g}× ({mode}).{loop}"
-        )
         self._macro_playback_step()
+
+    def _pause_macro_playback_for_focus(self):
+        if self._macro_playback_paused_at is None:
+            # Release anything the macro was holding before giving the user
+            # back control of the app.
+            self._release_macro_playback_inputs()
+            self._macro_playback_paused_at = time.perf_counter()
+            self._macro_log_event(
+                "Playback paused while RTA is in front; it resumes when you switch to another app."
+            )
+        if self.macro_playback_timer is not None:
+            self.macro_playback_timer.start(FOCUS_GUARD_POLL_MS)
 
     def _macro_playback_step(self):
         if not self.macro_playing or self._macro_countdown_remaining > 0:
             return
+        if rta_app_is_frontmost():
+            self._pause_macro_playback_for_focus()
+            return
+        if self._macro_playback_paused_at is not None:
+            # Do not count time spent paused as playback time, so events that
+            # were due while RTA was in front still play once focus leaves RTA.
+            self._macro_playback_started += max(
+                0.0, time.perf_counter() - self._macro_playback_paused_at
+            )
+            self._macro_playback_paused_at = None
+            if self._macro_playback_announced:
+                self._macro_log_event("Playback resumed.")
+        if not self._macro_playback_announced:
+            self._macro_playback_announced = True
+            mode = "sending input" if self.automatic else "monitor-only, no input sent"
+            loop = " Looping until stopped." if self.macro_loop_playback else ""
+            self._macro_log_event(
+                f"Playing {len(self.macro_events):,} event(s) at "
+                f"{self.macro_playback_speed:g}× ({mode}).{loop}"
+            )
         try:
             speed = max(0.01, float(self.macro_playback_speed or 1.0))
             events = self.macro_events
@@ -4008,6 +4480,8 @@ class TaskAssistantWindow(QMainWindow):
         if self.macro_playback_timer is not None:
             self.macro_playback_timer.stop()
         self._macro_countdown_remaining = 0
+        self._macro_playback_paused_at = None
+        self._macro_playback_announced = False
         self._release_macro_playback_inputs()
         if completed:
             self._macro_log_event(
@@ -4242,6 +4716,25 @@ class TaskAssistantWindow(QMainWindow):
         layout.addWidget(clip)
         self.monitor_containers.append(clip)
 
+    def _refresh_repeat_option_widths(self):
+        """Match the repeat option cards to the styled radio label's width."""
+        if not hasattr(self, "repeat_count_mode"):
+            return
+        self.repeat_count_mode.ensurePolished()
+        count_row = self.repeat_count_row
+        count_margins = count_row.contentsMargins()
+        repeat_option_width = min(
+            420,
+            self.repeat_count_mode.sizeHint().width()
+            + self.repeat_count_field.width()
+            + count_row.spacing()
+            + count_margins.left()
+            + count_margins.right()
+            + 2,
+        )
+        self.repeat_count_option_card.setFixedWidth(repeat_option_width)
+        self.repeat_until_option_card.setFixedWidth(repeat_option_width)
+
     def _repeat_mode_changed(self, checked):
         self.repeat_count_field.setEnabled(True)
 
@@ -4299,8 +4792,7 @@ class TaskAssistantWindow(QMainWindow):
         if self.autoclicker_guide_expanded:
             self.autoclicker_guide_button.setText("Collapse  ⌃")
             self.autoclicker_guide_scroll.setMinimumHeight(0)
-            self.autoclicker_guide_scroll.setMaximumHeight(0)
-            start, end = 0, self._autoclicker_guide_height()
+            start, end = self.autoclicker_guide_scroll.height(), self._autoclicker_guide_height()
         else:
             self.autoclicker_guide_button.setText("Expand  ⌄")
             start, end = self.autoclicker_guide_scroll.height(), 0
@@ -4326,6 +4818,7 @@ class TaskAssistantWindow(QMainWindow):
         if self.macro_playing:
             self.stop_macro_playback(reason="Playback stopped for the autoclicker.")
         self.autoclicker_running = True
+        self.autoclicker_focus_paused = False
         self.autoclick_count = 0
         self._update_status_badge()
         self.autoclick_start_button.setEnabled(False)
@@ -4338,6 +4831,7 @@ class TaskAssistantWindow(QMainWindow):
         if not getattr(self, "autoclicker_running", False):
             return
         self.autoclicker_running = False
+        self.autoclicker_focus_paused = False
         self.autoclick_timer.stop()
         self._update_status_badge()
         self.autoclick_start_button.setEnabled(True)
@@ -4355,6 +4849,22 @@ class TaskAssistantWindow(QMainWindow):
     def _autoclick_tick(self):
         if not self.autoclicker_running:
             return
+        if rta_app_is_frontmost():
+            # Never click RTA's own window. Wait until another app is focused
+            # and then resume on the next tick without advancing the run.
+            if not getattr(self, "autoclicker_focus_paused", False):
+                self.autoclicker_focus_paused = True
+                self._autoclick_log_event(
+                    "Paused while RTA is in front; the autoclicker resumes when "
+                    "you switch to another app."
+                )
+                self._update_status_badge()
+            self.autoclick_timer.start(FOCUS_GUARD_POLL_MS)
+            return
+        if getattr(self, "autoclicker_focus_paused", False):
+            self.autoclicker_focus_paused = False
+            self._autoclick_log_event("Autoclicker resumed.")
+            self._update_status_badge()
         if self.automatic:
             button = {"Left": "left", "Right": "right", "Middle": "middle"}[self.mouse_button_combo.currentText()]
             prior_pause = pyautogui.PAUSE
@@ -4501,6 +5011,16 @@ class TaskAssistantWindow(QMainWindow):
         if previous is not None:
             previous.stop()
         if not visible and not section.isVisible():
+            if not section.isHidden():
+                # The card lives on a tab that is currently hidden. There is
+                # no visible animation to run, so close it now; otherwise that
+                # tab would still show the open SFX card when opened later.
+                section.setVisible(False)
+                section.setMinimumHeight(0)
+                section.setMaximumHeight(16777215)
+                content.setMinimumHeight(0)
+                content.setMaximumHeight(16777215)
+                self._refresh_widget_layouts(section)
             return
         margins = section.layout().contentsMargins()
         content_layout = content.layout()
@@ -4886,7 +5406,7 @@ class TaskAssistantWindow(QMainWindow):
         developer_row.addWidget(toggle)
         description = QVBoxLayout()
         description.addWidget(QLabel("Developer tools", objectName="strongText"))
-        description.addWidget(QLabel("Show restart controls and activity logs.", objectName="mutedText"))
+        description.addWidget(QLabel("Show Automatic actions, Restart, and Activity Log.", objectName="mutedText"))
         developer_row.addLayout(description, 1)
         card.layout().addLayout(developer_row)
 
@@ -4950,115 +5470,47 @@ class TaskAssistantWindow(QMainWindow):
             macro_play_value.setText("Keyboard shortcut support unavailable")
 
     def _switch_page(self, page):
-        """Collapse the current page upward, then expand the new page down."""
-        phase = getattr(self, "_page_phase", None)
+        """Fade the previous view over a fully laid-out destination."""
         if self.pages.currentWidget() is page:
-            if phase == "collapse":
-                # Clicking the tab that is currently collapsing cancels the
-                # switch and rolls the same page back down.
-                animation = getattr(self, "_page_animation", None)
-                if animation is not None:
-                    animation.stop()
-                self._page_target = page
-                self._start_page_expand(page, start_height=max(1, page.height()))
             return
-        self._page_target = page
-        if phase == "collapse":
-            # Let the running collapse finish, then expand the newest tab.
-            return
-        if phase == "expand":
-            animation = getattr(self, "_page_animation", None)
-            if animation is not None:
-                animation.stop()
-            self._page_phase = None
-        self._start_page_collapse()
-
-    def _start_page_collapse(self):
-        current = self.pages.currentWidget()
-        if current is None:
-            return
-        current.setMinimumHeight(0)
-        start_height = max(1, current.height())
-        animation = QPropertyAnimation(current, b"maximumHeight", self)
-        animation.setDuration(170)
-        animation.setStartValue(start_height)
-        animation.setEndValue(0)
-        animation.setEasingCurve(QEasingCurve.Type.InCubic)
-        animation.finished.connect(self._finish_page_collapse)
-        self._page_animation = animation
-        self._page_phase = "collapse"
-        animation.start()
-
-    def _finish_page_collapse(self):
-        if getattr(self, "_page_phase", None) != "collapse":
-            return
-        previous = self.pages.currentWidget()
-        target = getattr(self, "_page_target", None)
-        if target is None or self.pages.indexOf(target) < 0:
-            if previous is not None:
-                previous.setMaximumHeight(16777215)
-            self._page_animation = None
-            self._page_phase = None
-            return
-        target.setMinimumHeight(0)
-        target.setMaximumHeight(0)
-        self.pages.setCurrentWidget(target)
+        previous = getattr(self, '_page_cover', None)
         if previous is not None:
-            previous.setMaximumHeight(16777215)
-        self._refresh_widget_layouts(target)
-        self._start_page_expand(target, start_height=0)
-
-    def _start_page_expand(self, page, start_height=0):
-        page.setMinimumHeight(0)
-        page.setMaximumHeight(max(0, start_height))
-        page.show()
-        target_height = max(1, self.pages.height())
-        animation = QPropertyAnimation(page, b"maximumHeight", self)
-        animation.setDuration(240)
-        animation.setStartValue(max(0, start_height))
-        animation.setEndValue(target_height)
-        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
-        animation.finished.connect(self._finish_page_expand)
-        self._page_animation = animation
-        self._page_phase = "expand"
-        animation.start()
-
-    def _finish_page_expand(self):
-        if getattr(self, "_page_phase", None) != "expand":
+            previous.hide()
+            previous.deleteLater()
+            self._page_cover = None
+        origin = self.pages.mapTo(self, QPoint(0, 0))
+        snapshot = self.grab(QRect(origin, self.pages.size())) if self.isVisible() else None
+        self.pages.setCurrentWidget(page)
+        self._refresh_widget_layouts(page)
+        if snapshot is None:
             return
-        page = self.pages.currentWidget()
-        if page is not None:
-            page.setMinimumHeight(0)
-            page.setMaximumHeight(16777215)
-            self._refresh_widget_layouts(page)
-        self._page_animation = None
-        self._page_phase = None
+        cover = QLabel(self.pages)
+        cover.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        cover.setGeometry(self.pages.rect())
+        cover.setPixmap(snapshot)
+        effect = QGraphicsOpacityEffect(cover)
+        effect.setOpacity(1.0)
+        cover.setGraphicsEffect(effect)
+        self._page_cover = cover
+        cover.show()
+        cover.raise_()
+        fade = QPropertyAnimation(effect, b"opacity", cover)
+        fade.setDuration(230)
+        fade.setStartValue(1.0)
+        fade.setEndValue(0.0)
+        fade.setEasingCurve(QEasingCurve.Type.InOutSine)
+
+        def finish():
+            if self._page_cover is cover:
+                self._page_cover = None
+                cover.deleteLater()
+
+        fade.finished.connect(finish)
+        fade.start()
 
     def _fade_header_subtitle(self, text):
-        subtitle = self.main_header_subtitle
-        if subtitle is None:
-            return
-        previous = getattr(self, "_subtitle_animation", None)
-        if previous is not None:
-            previous.stop()
-        effect = QGraphicsOpacityEffect(subtitle)
-        subtitle.setGraphicsEffect(effect)
-        fade_out = QPropertyAnimation(effect, b"opacity", self)
-        fade_out.setDuration(100)
-        fade_out.setStartValue(1.0)
-        fade_out.setEndValue(0.0)
-        def update_text():
-            subtitle.setText(text)
-            fade_in = QPropertyAnimation(effect, b"opacity", self)
-            fade_in.setDuration(180)
-            fade_in.setStartValue(0.0)
-            fade_in.setEndValue(1.0)
-            fade_in.finished.connect(lambda: subtitle.setGraphicsEffect(None))
-            self._subtitle_animation = fade_in
-            fade_in.start()
-        fade_out.finished.connect(update_text)
-        self._subtitle_animation = fade_out
-        fade_out.start()
+        if self.main_header_subtitle is not None:
+            self._fade_label_text(self.main_header_subtitle, text)
 
     def _card(self, parent_layout, heading=None):
         card = QFrame(objectName="card")
@@ -5094,7 +5546,7 @@ class TaskAssistantWindow(QMainWindow):
             QMainWindow { background: #100B1A; }
             QWidget#backdrop { color: #F5ECFF; }
             QStackedWidget#tabPages { background: transparent; border: 0; }
-            QWidget#deskPage, QWidget#tabPage, QWidget#changelogPage { background: transparent; }
+            QWidget#deskPage, QWidget#tabPage, QWidget#changelogPage, QWidget#preReleaseHistoryPage { background: transparent; }
             QFrame#header {
                 border: 1px solid rgba(190, 155, 225, 85); border-radius: 20px;
                 background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #21172F, stop:1 #3A1D49);
@@ -5179,7 +5631,7 @@ class TaskAssistantWindow(QMainWindow):
             QScrollArea#mainScroll, QScrollArea#tabScroll, QWidget#mainScrollContent,
             QScrollArea#guideScroll, QScrollArea#guideScroll QWidget { background: transparent; border: 0; }
             QWidget#guideBody, QWidget#guideItem { background: transparent; }
-            QTextBrowser#changelogViewer { background: rgba(13, 9, 22, 185); color: #E8E0F0; border: 1px solid rgba(118, 89, 143, 125); border-radius: 10px; padding: 10px; font-size: 11px; }
+            QTextBrowser#changelogViewer, QTextBrowser#preReleaseHistoryViewer { background: rgba(13, 9, 22, 185); color: #E8E0F0; border: 1px solid rgba(118, 89, 143, 125); border-radius: 10px; padding: 10px; font-size: 11px; }
             QTextEdit#activityLog { background: rgba(13, 9, 22, 185); color: #E8E0F0; border: 1px solid rgba(118, 89, 143, 125); border-radius: 10px; padding: 9px; font-family: Menlo, monospace; font-size: 10px; }
             QScrollBar:vertical { width: 8px; background: transparent; margin: 4px 2px; border: none; }
             QScrollBar::handle:vertical { background: #76539A; border: none; border-radius: 4px; min-height: 30px; margin: 1px; }
@@ -5187,6 +5639,26 @@ class TaskAssistantWindow(QMainWindow):
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; width: 0; border: none; }
             QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; border: none; }
         """)
+
+    def _stabilize_header_clocks(self):
+        """Give both header clocks a fixed width and tabular digits.
+
+        The timers tick every 250 ms; proportional digits and auto-sized
+        labels made the pill and the header items beside it shift a pixel
+        every second, which read as constant jitter.
+        """
+        samples = (
+            (self.uptime_labels, 'Scanning 88:88:88', 20),
+            (self.session_uptime_labels, 'Up 88:88:88', 2),
+        )
+        for labels, sample, padding in samples:
+            for clock in labels:
+                clock.ensurePolished()
+                font = clock.font()
+                if hasattr(font, 'setFeature'):
+                    font.setFeature(QFont.Tag('tnum'), 1)
+                    clock.setFont(font)
+                clock.setFixedWidth(clock.fontMetrics().horizontalAdvance(sample) + padding)
 
     def _guide_height(self):
         return max(72, min(280, self.height() - 560))
@@ -5208,8 +5680,7 @@ class TaskAssistantWindow(QMainWindow):
         if self.guide_expanded:
             self.guide_button.setText("Collapse  ⌃")
             self.guide_scroll.setMinimumHeight(0)
-            self.guide_scroll.setMaximumHeight(0)
-            start, end = 0, self._guide_height()
+            start, end = self.guide_scroll.height(), self._guide_height()
         else:
             self.guide_button.setText("Expand  ⌄")
             start, end = self.guide_scroll.height(), 0
@@ -5289,10 +5760,11 @@ class TaskAssistantWindow(QMainWindow):
             else:
                 self.autoclicker_guide_scroll.setMinimumHeight(0)
                 self.autoclicker_guide_scroll.setMaximumHeight(target)
-        if getattr(self, "_page_phase", None) == "expand":
-            animation = getattr(self, "_page_animation", None)
-            if animation is not None:
-                animation.setEndValue(max(1, self.pages.height()))
+        cover = getattr(self, '_page_cover', None)
+        if cover is not None and cover.size() != self.pages.size():
+            cover.hide()
+            cover.deleteLater()
+            self._page_cover = None
         for dialog in self.findChildren(InWindowDialog):
             if dialog.isVisible():
                 dialog._prepare_geometry()
@@ -5322,34 +5794,102 @@ class TaskAssistantWindow(QMainWindow):
                 toggle.setCheckedSilently(checked)
         self.settings.setValue("developer_tools_enabled", checked)
 
-        # These controls live in several nested cards. Fading each clip while
-        # parent layouts are reflowing can leave a clip hidden after reactivation.
-        # Apply visibility once, synchronously, so the saved toggle is authoritative.
+        for clip in self._developer_clips():
+            self._set_developer_clip_visible(clip, checked)
+        self._set_restart_buttons_visible(checked)
+
+    def _developer_clips(self):
         clips = [self.automatic_clip, self.log_clip, *self.monitor_containers]
         for clip_name in ("autoclick_log_clip", "macro_log_clip"):
             clip = getattr(self, clip_name, None)
             if clip is not None:
                 clips.append(clip)
-        for clip in clips:
-            animation = self._visibility_fade_animations.pop(clip, None)
-            if animation is not None:
-                animation.stop()
-            clip.setGraphicsEffect(None)
-            clip.setVisible(checked)
-            self._refresh_widget_layouts(clip.parentWidget())
-        for button in self.restart_buttons:
-            animation = self._restart_fade_animations.pop(button, None)
-            if animation is not None:
-                animation.stop()
-            button.setGraphicsEffect(None)
-            button.setVisible(checked)
+        return clips
+
+    def _set_developer_clip_visible(self, clip, visible):
+        """Reveal or collapse a developer-only section with a height animation."""
+        animations = self._developer_content_animations
+        previous = animations.pop(clip, None)
+        if previous is not None:
+            previous.stop()
+        parent = clip.parentWidget()
+        layout = clip.layout()
+        inner = layout.itemAt(0).widget() if layout is not None and layout.count() else None
+        context_visible = (
+            self.isVisible()
+            and parent is not None
+            and parent.isVisibleTo(self)
+        )
+        if not context_visible or clip.isHidden() == (not visible):
+            clip.setMinimumHeight(0)
+            clip.setMaximumHeight(16777215)
+            if inner is not None:
+                inner.setMinimumHeight(0)
+            clip.setVisible(bool(visible))
+            self._refresh_widget_layouts(parent or clip)
+            return
+
+        was_hidden = clip.isHidden()
+        start_height = 0 if was_hidden else max(0, clip.height())
+        if inner is not None:
+            natural_height = max(1, inner.sizeHint().height())
+        else:
+            natural_height = max(1, clip.sizeHint().height())
+
+        # Measure the fully open layout, including stretch space on tall
+        # windows, then constrain it back to the starting height before paint.
+        clip.setMinimumHeight(0)
+        clip.setMaximumHeight(16777215)
+        clip.setVisible(True)
+        if inner is not None:
+            inner.setMinimumHeight(natural_height)
+        self._refresh_widget_layouts(clip)
+        end_height = max(natural_height, clip.height()) if visible else 0
+        clip.setMaximumHeight(start_height)
+        self._refresh_widget_layouts(clip)
+
+        if start_height == end_height:
+            finish_height = bool(end_height) and visible
+            clip.setVisible(finish_height)
+            clip.setMinimumHeight(0)
+            clip.setMaximumHeight(16777215)
+            if inner is not None:
+                inner.setMinimumHeight(0)
+            self._refresh_widget_layouts(parent or clip)
+            return
+
+        animation = QPropertyAnimation(clip, b"maximumHeight", self)
+        animation.setDuration(320)
+        animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        animation.setStartValue(start_height)
+        animation.setEndValue(end_height)
+
+        def finish():
+            if animations.get(clip) is not animation:
+                return
+            animations.pop(clip, None)
+            clip.setVisible(bool(visible))
+            clip.setMinimumHeight(0)
+            clip.setMaximumHeight(16777215)
+            if inner is not None:
+                inner.setMinimumHeight(0)
+            self._refresh_widget_layouts(parent or clip)
+
+        animation.finished.connect(finish)
+        animations[clip] = animation
+        animation.start()
 
     def _set_restart_buttons_visible(self, visible):
         """Fade restart controls with the developer-tools transition."""
+        visible = bool(visible)
         for button in self.restart_buttons:
             previous = self._restart_fade_animations.pop(button, None)
             if previous is not None:
                 previous.stop()
+            if not self.isVisible():
+                button.setGraphicsEffect(None)
+                button.setVisible(visible)
+                continue
             if visible:
                 if button.isVisible() and button.graphicsEffect() is None:
                     continue
@@ -5358,7 +5898,7 @@ class TaskAssistantWindow(QMainWindow):
                 if not isinstance(effect, QGraphicsOpacityEffect):
                     effect = QGraphicsOpacityEffect(button)
                     button.setGraphicsEffect(effect)
-                effect.setOpacity(0.0)
+                    effect.setOpacity(0.0)
                 end_opacity = 1.0
             else:
                 if not button.isVisible():
@@ -5371,6 +5911,7 @@ class TaskAssistantWindow(QMainWindow):
                 end_opacity = 0.0
             animation = QPropertyAnimation(effect, b"opacity", self)
             animation.setDuration(220)
+            animation.setEasingCurve(QEasingCurve.Type.OutCubic)
             animation.setStartValue(effect.opacity())
             animation.setEndValue(end_opacity)
 
@@ -5378,9 +5919,9 @@ class TaskAssistantWindow(QMainWindow):
                 if self._restart_fade_animations.get(button) is not animation:
                     return
                 self._restart_fade_animations.pop(button, None)
-                if not visible:
-                    button.hide()
-                    button.setGraphicsEffect(None)
+                effect.setOpacity(1.0 if visible else 0.0)
+                button.setVisible(visible)
+                button.setGraphicsEffect(None)
 
             animation.finished.connect(finish)
             self._restart_fade_animations[button] = animation
@@ -5868,17 +6409,65 @@ class TaskAssistantWindow(QMainWindow):
         self.start_button.setEnabled(text not in {"Running", "Stopping"})
         self.stop_button.setEnabled(text == "Running")
 
+    def _fade_label_text(self, label, text, *, out_ms=90, in_ms=170):
+        """Swap a label's text and fade it in place without moving the layout.
+
+        Paint-level opacity keeps the glyphs and any pill background fixed,
+        unlike an opacity effect which rasterises the widget into a pixmap and
+        makes letters appear to shift while the fade runs.
+        """
+        if label.text() == text:
+            return
+        previous = getattr(label, "_text_fade", None)
+        if previous is not None:
+            previous.stop()
+            previous.deleteLater()
+            label._text_fade = None
+        label.setText(text)
+        if not hasattr(label, "_set_fade_alpha"):
+            return
+        start = label._fade_alpha if label._fade_alpha < 0.95 else 0.4
+        animation = QPropertyAnimation(label, b"textAlpha", self)
+        animation.setDuration(max(1, in_ms))
+        animation.setStartValue(start)
+        animation.setEndValue(1.0)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        def finish():
+            if getattr(label, "_text_fade", None) is animation:
+                label._set_fade_alpha(1.0)
+                label._text_fade = None
+
+        animation.finished.connect(finish)
+        label._text_fade = animation
+        animation.start()
+
+    def _set_active_tab(self, tab_name):
+        """Highlight one tab button (or none); the page crossfade carries the switch."""
+        for name, button in self.tab_buttons.items():
+            active = name == tab_name
+            desired = "activeTab" if active else "tabButton"
+            if button.objectName() != desired:
+                button.setObjectName(desired)
+                button.style().unpolish(button)
+                button.style().polish(button)
+
     def _update_status_badge(self):
         if getattr(self, "macro_recording", False):
             text = "Recording"
         elif getattr(self, "macro_playing", False):
-            text = "Starting" if self._macro_countdown_remaining > 0 else "Playing"
+            if self._macro_countdown_remaining > 0:
+                text = "Starting"
+            elif getattr(self, "_macro_playback_paused_at", None) is not None:
+                text = "Paused"
+            else:
+                text = "Playing"
         elif getattr(self, "autoclicker_running", False):
-            text = "Running"
+            text = "Paused" if getattr(self, "autoclicker_focus_paused", False) else "Running"
         else:
             text = self._scanner_status
         for badge in getattr(self, "status_badges", []):
-            badge.setText(f"●  {text}")
+            self._fade_label_text(badge, f"●  {text}", out_ms=70, in_ms=150)
 
     def _scanner_is_active(self):
         thread = getattr(self.assistant, "thread", None)
@@ -5925,15 +6514,80 @@ class TaskAssistantWindow(QMainWindow):
         for label in getattr(self, "session_uptime_labels", []):
             label.setText(session_text)
 
+    def _log_html(self, stamp, message):
+        return f"<span style='color:#9F8EAF'>{stamp}</span>  {html.escape(message)}"
+
+    def append_log(self, stamp, message):
+        """Record one message and show it, keeping the whole session readable."""
+        self.log_history.append(stamp, message)
+        self.log_box.append(self._log_html(stamp, message))
+        self.log_more_button.setEnabled(self.log_history.can_load_more())
+
+    def _top_visible_entry(self):
+        """Return the index of the history entry at the top of the visible area.
+
+        The log is rebuilt from history whenever more entries are shown, so the
+        view must be re-anchored on the line the reader was looking at rather
+        than on a scrollbar pixel value, which changes with the document length.
+        """
+        block = self.log_box.cursorForPosition(QPoint(0, 0)).block()
+        return max(0, min(block.blockNumber(), len(self.log_history.visible()) - 1))
+
+    def _restore_top_entry(self, index):
+        """Scroll so the entry at index sits at the top of the viewport."""
+        entries = self.log_history.visible()
+        if not entries:
+            return
+        index = max(0, min(index, len(entries) - 1))
+        scrollbar = self.log_box.verticalScrollBar()
+        block = self.log_box.document().findBlockByNumber(index)
+        while not block.isValid() and index > 0:
+            index -= 1
+            block = self.log_box.document().findBlockByNumber(index)
+        if not block.isValid():
+            scrollbar.setValue(0)
+            return
+        layout = self.log_box.document().documentLayout()
+        # A scrollbar value of exactly the block's top still leaves the previous
+        # line's bottom edge in view, so start just past it.
+        target = int(layout.blockBoundingRect(block).top()) + 1
+        for _attempt in range(4):
+            scrollbar.setValue(max(0, min(target, scrollbar.maximum())))
+            first = self.log_box.cursorForPosition(QPoint(0, 0)).block().blockNumber()
+            if first == index:
+                return
+            target += 1 if first < index else -1
+
+    def load_earlier_log(self):
+        """Widen the visible window and keep the reader where they were."""
+        if not self.log_history.can_load_more():
+            return
+        scrollbar = self.log_box.verticalScrollBar()
+        at_bottom = scrollbar.value() >= scrollbar.maximum() - 2
+        before = len(self.log_history.visible())
+        top_index = self._top_visible_entry()
+        self.log_history.load_more()
+        self.log_box.document().setMaximumBlockCount(self.log_history.limit)
+        self.log_box.clear()
+        for stamp, message in self.log_history.visible():
+            self.log_box.append(self._log_html(stamp, message))
+        if at_bottom:
+            scrollbar = self.log_box.verticalScrollBar()
+            scrollbar.setValue(scrollbar.maximum())
+        else:
+            # The same line is now further down the document because older
+            # entries were prepended; keep it under the reader's eyes.
+            added = len(self.log_history.visible()) - before
+            self._restore_top_entry(top_index + max(0, added))
+        self.log_more_button.setEnabled(self.log_history.can_load_more())
+
     def _drain_events(self):
         try:
             while True:
                 message = self.events.get_nowait()
                 stamp = time.strftime("[%H:%M:%S]")
-                self.log_box.append(
-                    f"<span style='color:#9F8EAF'>{stamp}</span>  {html.escape(message)}"
-                )
-                self.current_label.setText(message)
+                self.append_log(stamp, message)
+                self._fade_label_text(self.current_label, message, out_ms=80, in_ms=160)
                 self.current_label.setToolTip(message)
                 if message.startswith("Tesseract was not found") and not self.tesseract_install_prompted:
                     self.tesseract_install_prompted = True
@@ -5952,6 +6606,25 @@ class TaskAssistantWindow(QMainWindow):
                         self.events.put(detail)
                         if not opened:
                             show_app_alert(self, "Install Tesseract", detail)
+                if (
+                    message.startswith(WINDOWS_UIPI_MESSAGE_PREFIX)
+                    and not self.windows_uipi_prompted
+                ):
+                    self.windows_uipi_prompted = True
+                    answer = ask_app_confirmation(
+                        self,
+                        "Windows blocks clicks and E",
+                        "Roblox is running as administrator while RTA is not. "
+                        "Windows silently blocks RTA's clicks and E key when the "
+                        "two run at different privilege levels.\n\n"
+                        "Restart RTA as administrator to match Roblox? Windows will "
+                        "ask for permission. Alternatively, close Roblox and reopen "
+                        "it without administrator rights.",
+                        "Restart as administrator",
+                        "Not now",
+                    )
+                    if answer:
+                        self.restart_as_administrator()
                 alive = bool(self.assistant.thread and self.assistant.thread.is_alive())
                 if message == "Stopped.":
                     self._set_status("Stopped")
@@ -5998,6 +6671,23 @@ class TaskAssistantWindow(QMainWindow):
         self.restart_timer.stop()
         os.execv(sys.executable, [sys.executable, *sys.argv])
 
+    def restart_as_administrator(self):
+        """Relaunch elevated on Windows so UIPI allows clicks and E to Roblox."""
+        if sys.platform != "win32":
+            return False
+        ok, detail = windows_restart_as_administrator()
+        if not ok:
+            show_app_alert(
+                self,
+                "Restart as administrator",
+                detail + "\n\nClose RTA, right-click its shortcut, and choose "
+                "Run as administrator.",
+            )
+            return False
+        self._restarting_for_elevation = True
+        self.close()
+        return True
+
     def closeEvent(self, event):
         self._stop_sound_playback()
         self.stop_macro_recording()
@@ -6009,7 +6699,11 @@ class TaskAssistantWindow(QMainWindow):
         if thread and thread.is_alive():
             thread.join(timeout=0.8)
         pending_update = str(self.settings.value("pending_update_archive", "") or "")
-        if pending_update and Path(pending_update).is_file():
+        if (
+            pending_update
+            and Path(pending_update).is_file()
+            and not self._restarting_for_elevation
+        ):
             if schedule_install_and_restart(pending_update):
                 self.settings.remove("pending_update_archive")
         event.accept()
@@ -6097,6 +6791,7 @@ def main():
     def initialize_main_window():
         window = None
         skip_permission_prompt = False
+        splash.set_stage("Checking screen capture", 0.22)
         try:
             capture_screen()
         except Exception as exc:
@@ -6132,8 +6827,10 @@ def main():
                 return
 
         if window is None:
-            window = TaskAssistantWindow()
+            splash.set_stage("Loading interface", 0.42)
+            window = TaskAssistantWindow(startup_progress=splash.set_stage)
             startup_state["window"] = window
+            splash.set_stage("Finishing startup", 0.95)
 
         def finish_startup():
             splash._timer.stop()
@@ -6166,7 +6863,7 @@ def main():
             else:
                 window.events.put("Automatic updates are off. Use Releases at the bottom to update manually.")
 
-        remaining = max(0, 900 - int((time.monotonic() - splash._started) * 1000))
+        remaining = max(0, 1400 - int((time.monotonic() - splash._started) * 1000))
         QTimer.singleShot(remaining, finish_startup)
 
     QTimer.singleShot(70, initialize_main_window)
