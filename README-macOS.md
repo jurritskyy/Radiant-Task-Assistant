@@ -1,6 +1,6 @@
 # Radiant Task Assistant
 
-**Radiant Task Assistant (RTA)** is a desktop helper for the E prompts and desk tasks in the Roblox game **Southwest Florida**. Those detection and task-response features are specific to that game. The Autoclicker is a separate configurable tool, and the Macro Recorder is its own feature area. On macOS, RTA uses Apple Vision fast OCR with Tesseract for focused checks and fallback; on Windows, it uses built-in Windows OCR with Tesseract as fallback. Text positions and task rules locate dialogue, choices, and labelled action prompts. The scanner is experimental; use monitor-only mode first and supervise it while it runs. RTA is an unofficial helper and is not affiliated with Roblox Corporation; automation may violate the game's rules and risk your account. Screen reading happens locally on your Mac; the only network activity is optional update checks against GitHub releases.
+**Radiant Task Assistant (RTA)** is a desktop helper for the E prompts and supported desk tasks in the Roblox game **Southwest Florida**. It also includes separate **Autoclicker** and **Macro Recorder** tools on their own tabs. RTA is an unofficial helper and is not affiliated with Roblox Corporation; automation may violate the game's rules and risk your account. Screen reading happens locally on your Mac; the only network activity is optional update checks against GitHub releases.
 
 ## Requirements
 
@@ -50,7 +50,22 @@ Run the copy in **Applications**. Older builds in `dist/` share the same bundle 
 
 ## Launch
 
-After setup, open `Open Radiant Task Assistant.command` in Finder. You can also launch it from an activated environment:
+Double-click `Open Radiant Task Assistant.command` in Finder. It checks and installs everything the scanner needs before starting:
+
+1. a Python 3.12 or newer interpreter (it opens the download page if none is found),
+2. the `.venv` environment, created on first run,
+3. the pinned packages from `requirements.txt`, installed only when that file changes,
+4. Tesseract OCR, installed with Homebrew when it is missing,
+5. a reminder if macOS Screen Recording access is still not granted.
+
+The window stays open on errors so the message can be read. Two options are available if you run it from Terminal:
+
+```bash
+./Open\ Radiant\ Task\ Assistant.command --check      # install everything, do not start the app
+./Open\ Radiant\ Task\ Assistant.command --reinstall  # rebuild .venv from scratch
+```
+
+You can also launch it from an activated environment:
 
 ```bash
 source .venv/bin/activate
@@ -65,20 +80,34 @@ To build locally, run `build_macos_app.command` to create `dist/Radiant Task Ass
 
 ## Use
 
-1. Open Roblox and bring the task dialogue or action prompt into view.
-2. Start the assistant and keep Roblox in the foreground. The assistant will wait if another app is active.
-3. Turn on the standalone **Developer tools** pill to show the **Automatic actions** card, Restart button, Activity Log, and shortcut sound controls. For a first run, turn **Automatic actions** off to monitor what it recognizes; turn it on only when you want clicks and key presses. Use **Record** there to save a modifier-plus-key shortcut. The app uses native macOS key monitoring and requires Input Monitoring permission for global shortcuts. Pick an optional MP3 to play on shortcut toggles; the Dock briefly indicates the same action.
-4. Watch **Current Activity** for detections and wait states. Use **Start task scanning** and **Stop task scanning** for the Southwest Florida feature. When Developer tools is off, the Automatic actions card, Restart controls, and Activity Log are hidden. Autoclicker and Macro Recorder have their own tabs and controls.
+1. Open Roblox and bring the task card or E prompt into view.
+2. Select **Start task scanning** and keep Roblox in the foreground. RTA waits if another app is active.
+3. Turn on **Developer tools** to show **Automatic actions**, shortcut and sound controls, the **Restart** button, and the **Activity Log**. For a first run, turn **Automatic actions** off to monitor detections, then turn it on when you want clicks and key presses. Use **Record** there to save a modifier-plus-key shortcut. The app uses native macOS key monitoring and requires Input Monitoring permission for global shortcuts. Pick an optional MP3 to play on shortcut toggles; the Dock briefly indicates the same action.
+4. Watch **Current Activity** for detections and wait states. Use **Stop task scanning** to pause. Autoclicker and Macro Recorder have their own tabs and controls.
 
-The scanner runs one Vision fast OCR pass on the play area below the top HUD strip and uses returned text boxes to identify task and response text. The E-key badge is small and can be hard to read, so it confirms likely supported labels with a focused Tesseract scan. RTA looks for Tesseract in standard Homebrew locations even when launched from Finder. The packaged app includes a prebuilt Vision helper; in source runs, Swift command line tools are used to compile the native helper in the background. The assistant uses Tesseract while that helper builds and continues to use it if Vision cannot start. Task scans run every 0.35 seconds. After it selects a supported desk-task reply, it pauses briefly and makes one fast scan for the task-specific E prompt. If the label is not found, it sends E anyway because that follow-up is guaranteed. New email and call prompts require a supported prompt label; a clear Answer Call label can still trigger E if OCR misses its badge. If it recognizes a desk task but cannot read a safe positive reply clearly, it leaves the task alone.
+## How it works
 
-## What it handles
+### Desk Assistant
 
-- **Desk requests:** supported PC restarts, payment and checkout checks, chargebacks, merchant onboarding reminders, and customer-receipt resends. It selects a clearly positive reply (for example, **Sure thing**, **Will do**, or **On it**), then sends the expected E hold after the reply closes, without depending on the changing task-action label. At the desk it still checks the labelled **Answer Email** or **Answer Call** prompt before opening the next request. The E badge scan now retries multiple localized OCR readings to handle UI scaling and translucent prompt backgrounds; ordinary task-message words such as “update” are not treated as an action prompt. It holds E for 3 seconds, then rechecks the same crop and retries up to three times while the prompt is unchanged. Keys are posted from a HID event source; if another app holds macOS Secure Input, RTA reports that instead of claiming E was sent.
-- **Highlighted-text shortcut:** selects **Ctrl+C** and stops; if the broad OCR pass misses the buttons, it re-reads the response area with a focused scan. It does not press E.
-- **Walking-task dismissal:** for printing, copies, reports, shredding, and server or UPS errands, it clicks only a clearly recognized decline or non-walking alternative. Screenshot-confirmed choices include **Maybe later**, **Nah**, **I'm on break**, **I'm a little busy at the moment**, **It's probably fine**, **I'll keep the copy**, **I'll just email the PDF**, and **I'll delete the report**. It does not accept the errand or send E for it. If no clear dismissal is visible, it leaves the task untouched.
-- **Fintech task loop:** prefer desk tasks. After a task completes and its green confirmation clears, sit at a different second-floor desk to get a new task immediately instead of waiting at the same one.
-- **Unclear tasks or replies:** left untouched rather than guessed. Destructive or refusal options are not treated as positive replies.
+- **Task detection:** Apple Vision performs fast full-frame scans of the play area below the HUD; Tesseract handles focused checks and fallback. RTA remembers where it found a prompt so later scans are faster, and rescans the full play area when a cached crop misses. AFK mode checks cached monitor and phone crops first. The packaged app includes the Apple Vision helper, so no Swift command line tools are needed; source runs compile the helper in the background and use Tesseract while it builds.
+- **Desk requests:** PC restarts, payment and checkout checks, chargebacks, merchant onboarding reminders, and receipt resends are handled at the desk. RTA selects a clearly positive reply, makes one quick scan for the task's E prompt, then sends the expected E hold even if the changing label is unreadable. At the desk it still requires a supported **Answer Call** or **Answer Email** prompt before opening the next request.
+- **E prompts:** Prompt labels change with the task, so RTA reads the current label instead of expecting one fixed phrase. It holds E for three seconds, rechecks the prompt, and retries up to three times while it remains unchanged. E releases immediately if scanning stops, **Automatic actions** is turned off, or Roblox loses focus. Keys are posted from a HID event source; if another app holds macOS Secure Input, RTA reports that instead of claiming E was sent.
+- **Walking tasks:** For printing, copies, reports, shredding, and server or UPS errands, RTA clicks only a clearly recognized dismissal or non-walking alternative. It never accepts the errand or sends E. If no safe response is readable, it leaves the task untouched. Recognized choices include **Maybe later**, **Nah**, **I'm on break**, **I'm a little busy at the moment**, **It's probably fine**, **I'll keep the copy**, **I'll just email the PDF**, and **I'll delete the report**.
+- **Shortcut copy:** For the highlighted-text copy question, RTA selects **Ctrl+C** and stops without pressing E.
+- **Faster task loop:** Prefer desk tasks. After a task completes and its green confirmation clears, sit at a different second-floor desk to get a new task immediately instead of waiting at the same one.
+- **Unclear tasks:** If the task or reply cannot be read clearly, RTA waits and leaves it untouched rather than guessing. Destructive or refusal options are not treated as positive replies.
+
+### Autoclicker
+
+- Choose a fixed interval or random range, pick the left, right, or middle mouse button, and use a set click count or repeat-until-stopped.
+- Clicks pause without counting while RTA is in front and resume when you switch to another app.
+- With **Automatic actions** off, it runs in monitor-only mode without sending clicks.
+
+### Macro Recorder
+
+- Records keyboard presses and releases with timing, plus optional mouse movement, clicks, drags, and vertical wheel scrolling.
+- Plays back after a three-second countdown with adjustable speed and optional looping. Playback pauses if RTA comes to the front, releases held inputs, excludes paused time from the timeline, and resumes when you switch away.
+- Saves and loads JSON macros in `Documents/Radiant Task Assistant/Macros` by default. Starting a recording or playback stops task scanning and the autoclicker first. See the in-app guide for focus behavior, permissions, and limits.
 
 ## Troubleshooting
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.11 — One-click setup and a full Activity Log (2026-12-23)
+
+- Make the double-click launcher install what the scanner needs. On macOS it finds Python 3.12 or newer, creates `.venv`, installs `requirements.txt` only when that file changed, installs Tesseract with Homebrew when it is missing, warns when Screen Recording is not granted, and then starts the app. The Windows launcher does the same with `py -3` and `winget`, and both accept `--check` to set up without launching and `--reinstall` to rebuild the environment.
+- Keep the whole session's Activity Log. The log still shows the newest entries so it stays fast, but every message is retained in memory and a **Load earlier** button in the log header brings older ones back, so a message that scrolled out is no longer lost.
+- Keep your place when loading earlier messages. The view re-anchors on the line you were reading instead of snapping to the bottom, and new messages no longer move the view while you are scrolled up.
+- Re-dispatch the release build when GitHub leaves the macOS job queued with no runner and cancels it, so a release publishes without manual retries.
+
 ## 1.0.10 — Focus guard, Windows updater and input fixes (2026-12-23)
 
 - Autoclicker and Macro Recorder now act only while RTA is not focused. The autoclicker pauses without advancing its run and resumes when another app is focused; macro recording ignores input aimed at RTA while still recording releases of inputs pressed in the game; macro playback pauses, releases keys and buttons it was holding, excludes paused time from the timeline, and resumes when focus leaves RTA. Status badges and guide text explain the paused states.

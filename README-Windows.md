@@ -1,6 +1,6 @@
 # Radiant Task Assistant on Windows
 
-The **Desk Assistant** is the Southwest Florida specific feature. The Autoclicker is a separate configurable tool; the Macro Recorder is its own feature area. RTA is an unofficial helper and is not affiliated with Roblox Corporation; automation may violate the game's rules and risk your account, so supervise it while it runs. Screen reading happens locally on your PC; the only network activity is optional update checks against GitHub releases.
+The **Desk Assistant** is a desktop helper for supported desk tasks and labelled E prompts in the Roblox game **Southwest Florida**. It includes separate **Autoclicker** and **Macro Recorder** tools on their own tabs. RTA is an unofficial helper and is not affiliated with Roblox Corporation; automation may violate the game's rules and risk your account, so supervise it while it runs. Screen reading happens locally on your PC; the only network activity is optional update checks against GitHub releases.
 
 ## Requirements
 
@@ -30,7 +30,17 @@ The app can check for and download public GitHub releases without a saved GitHub
 
 ## Run from source
 
-Open PowerShell in this folder and run (use Python 3.12 or later; if you have several Python versions, pass yours explicitly, for example `py -3.12 -m venv .venv`):
+Double-click `Open Radiant Task Assistant.bat`. It checks and installs everything the scanner needs before starting:
+
+1. Python 3.12 or newer (`py -3` or `python`; it opens the download page if none is found),
+2. the `.venv` environment, created on first run,
+3. the pinned packages from `requirements.txt`, installed only when that file changes,
+4. Tesseract OCR through `winget` when Windows OCR is not enough and Tesseract is missing,
+5. then the app itself.
+
+The window stays open on errors so the message can be read. From a Command Prompt you can also pass `--check` to install everything without starting the app, or `--reinstall` to rebuild `.venv` from scratch.
+
+To do it by hand instead (use Python 3.12 or later; if you have several Python versions, pass yours explicitly, for example `py -3.12 -m venv .venv`):
 
 ```powershell
 py -3 -m venv .venv
@@ -38,8 +48,6 @@ py -3 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\python roblox_task_assistant_qt.py
 ```
-
-You can also double-click `Open Radiant Task Assistant.bat` after setup.
 
 ## Install or build
 
@@ -49,20 +57,40 @@ To build locally, run `build_windows.bat`. It creates a portable app folder at `
 
 ## Screen reading and input on Windows
 
-- RTA uses the built-in Windows OCR engine for fast full-frame scans and Tesseract for focused checks and fallback. Windows OCR runs in a worker thread, reads the game area, and maps recognized words back to screenshot pixels.
-- Screenshots capture the monitor that contains the Roblox window, so secondary monitors, negative monitor origins, and mixed display scaling keep OCR coordinates aligned.
-- Clicks use Windows `SendInput` in absolute virtual-desktop coordinates. RTA moves the pointer, checks it with `GetCursorPos`, pauses briefly, confirms the cursor stayed on the reply, then presses and releases the left mouse button with a short hold. E is sent by scan code.
-- Keep Roblox in the foreground while scanning. RTA waits when another app is active and releases E if Roblox loses focus. The anti-idle pointer nudge stays inside the virtual desktop.
-- Windows silently blocks synthetic input from a normal app to an app running as administrator (a UIPI elevation mismatch); the cursor can still move while clicks and E are ignored. RTA checks for this before clicking or holding E and offers to restart itself as administrator so both apps run at the same level.
-- Switching tabs clears cached scan regions and retry state so scanning starts fresh when you return to the Desk Assistant.
+### Desk Assistant
 
-## Shortcuts and input
+- **Task detection:** Built-in Windows OCR performs fast full-frame scans of the play area below the HUD; Tesseract handles focused checks and fallback. RTA remembers where it found a prompt so later scans are faster, and rescans the full play area when a cached crop misses. AFK mode checks cached monitor and phone crops first.
+- **Desk requests:** PC restarts, payment and checkout checks, chargebacks, merchant onboarding reminders, and receipt resends are handled at the desk. RTA selects a clearly positive reply, makes one quick scan for the task's E prompt, then sends the expected E hold even if the changing label is unreadable. At the desk it still requires a supported **Answer Call** or **Answer Email** prompt before opening the next request.
+- **E prompts:** Prompt labels change with the task, so RTA reads the current label instead of expecting one fixed phrase. It holds E for three seconds, rechecks the prompt, and retries up to three times while it remains unchanged. E releases immediately if scanning stops, **Automatic actions** is turned off, or Roblox loses focus.
+- **Walking tasks:** For printing, copies, reports, shredding, and server or UPS errands, RTA clicks only a clearly recognized dismissal or non-walking alternative. It never accepts the errand or sends E. If no safe response is readable, it leaves the task untouched.
+- **Shortcut copy:** For the highlighted-text copy question, RTA selects **Ctrl+C** and stops without pressing E.
+- **Faster task loop:** Prefer desk tasks. After a task completes and its green confirmation clears, sit at a different second-floor desk to get a new task immediately instead of waiting at the same one.
+- **Unclear tasks:** If the task or reply cannot be read clearly, RTA waits and leaves it untouched rather than guessing.
 
-Windows global shortcut recording uses `pynput`; the app monitors keyboard input while it is open. Keep the app and Roblox in the same interactive desktop session. Windows secure desktops, such as UAC prompts and lock screens, cannot be captured or controlled. The app can check for and download public GitHub releases without sign-in; update checking is optional and does not block startup.
+### Autoclicker
+
+- Choose a fixed interval or random range, pick the left, right, or middle mouse button, and use a set click count or repeat-until-stopped.
+- Clicks pause without counting while RTA is in front and resume when you switch to another app.
+- With **Automatic actions** off, it runs in monitor-only mode without sending clicks.
+
+### Macro Recorder
+
+- Records keyboard presses and releases with timing, plus optional mouse movement, clicks, drags, and vertical wheel scrolling.
+- Plays back after a three-second countdown with adjustable speed and optional looping. Playback pauses if RTA comes to the front, releases held inputs, excludes paused time from the timeline, and resumes when you switch away.
+- Saves and loads JSON macros in `Documents\Radiant Task Assistant\Macros` by default. Starting a recording or playback stops task scanning and the autoclicker first. See the in-app guide for focus behavior, permissions, and limits.
+
+### Windows input details
+
+- RTA captures the monitor containing the Roblox window, so secondary monitors, negative monitor origins, and mixed display scaling keep OCR coordinates aligned.
+- Clicks use Windows `SendInput` in absolute virtual-desktop coordinates: RTA moves the pointer, confirms it with `GetCursorPos`, hovers briefly, confirms the cursor stayed on the reply, then clicks. E is sent by scan code and released if Roblox loses focus.
+- Windows silently blocks synthetic input from a normal app to an elevated app (UIPI). Before clicking or holding E, RTA detects the elevation mismatch and offers to restart itself as administrator so both apps run at the same privilege level.
+- Keep Roblox and RTA in the same interactive desktop session. Windows secure desktops such as UAC prompts and lock screens cannot be captured or controlled.
+- Global shortcut recording uses `pynput`. Switching tabs clears cached scan regions and retry state so scanning starts fresh when you return to the Desk Assistant.
+- The scanner relies on the built-in Windows OCR language pack (normally English). If Windows OCR is unavailable, RTA falls back to Tesseract.
 
 ## Safety and use
 
-Start with **Automatic actions** turned off to review detections. Turn it on only when you want the app to click or send keys. Keep Roblox in the foreground while the Desk Assistant is running. It waits instead of acting when another app is active.
+Start with **Automatic actions** turned off to review detections. Turn it on only when you want the app to click or send keys. Keep Roblox in the foreground while the Desk Assistant is running; it waits instead of acting when another app is active.
 
 **Fintech tip:** prefer desk tasks. After a task completes and its green confirmation clears, sit at a different second-floor desk to get a new task immediately instead of waiting at the same one.
 

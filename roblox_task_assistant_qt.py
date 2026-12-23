@@ -103,7 +103,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor, QDesktopServices, QFont, QImage, QLinearGradient, QPainter, QPainterPath,
-    QPen, QPixmap,
+    QPen, QPixmap, QTextCursor,
 )
 from PySide6.QtWidgets import (
     QApplication, QAbstractSpinBox, QBoxLayout, QCheckBox, QDialog, QFileDialog, QFrame,
@@ -1989,7 +1989,7 @@ class TaskAssistantWindow(QMainWindow):
         self.guide_card = self._card(layout)
         self.guide_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         guide_header = QHBoxLayout()
-        guide_header.addWidget(QLabel("HOW IT HANDLES TASKS", objectName="sectionTitle"), 1)
+        guide_header.addWidget(QLabel("HOW THE DESK ASSISTANT WORKS", objectName="sectionTitle"), 1)
         self.guide_button = QPushButton("Expand  ⌄", objectName="textButton")
         self.guide_button.clicked.connect(self.toggle_guide)
         guide_header.addWidget(self.guide_button)
@@ -2010,24 +2010,44 @@ class TaskAssistantWindow(QMainWindow):
         guide_layout.setContentsMargins(4, 4, 8, 4)
         guide_layout.setSpacing(10)
         if sys.platform == "win32":
-            quick_start = "1. Open Roblox and leave it visible in your normal desktop session. 2. Turn on Developer tools to show Automatic actions and shortcut settings. 3. Turn Automatic actions off to monitor without input, or on to allow clicks and key presses. 4. Start scanning and keep Roblox in front."
-            screen_reading = "Windows reads the screen with built-in Windows OCR for fast full-frame scans, with Tesseract for focused checks and fallback. RTA searches common Tesseract install locations automatically. If it is missing, choose Install when prompted to install it with winget, or use the linked installer page if winget is unavailable."
+            quick_start = (
+                "1. Open Roblox and keep it visible. "
+                "2. Turn on Developer tools to show Automatic actions, shortcut controls, and the Activity Log. "
+                "3. Leave Automatic actions off to monitor without input or turn it on to allow clicks and key presses. "
+                "Select Start task scanning and keep Roblox in front."
+            )
+            screen_reading = (
+                "Windows OCR reads the play area for fast full-frame scans, while Tesseract handles focused checks and fallback. "
+                "RTA finds standard Tesseract install locations automatically and can offer a winget install if it is missing. "
+                "Restart RTA after installing Tesseract."
+            )
         else:
-            quick_start = "1. Open Roblox and leave it visible. 2. Allow screen capture and input access for RTA in System Settings > Privacy & Security: Screen Recording, Accessibility, and Input Monitoring for global shortcuts. Quit and reopen RTA after changing permissions. 3. Turn on Developer tools to show Automatic actions and shortcut settings. 4. Turn Automatic actions off to monitor without input, or on to allow clicks and key presses. 5. Start scanning and keep Roblox in front."
-            screen_reading = "Apple Vision reads the full screen, with Tesseract for focused checks and fallback. RTA searches common Homebrew locations automatically, including when launched from Finder. If Tesseract is missing, choose Install when prompted to install it with Homebrew."
+            quick_start = (
+                "1. Open Roblox and keep it visible. "
+                "2. In System Settings > Privacy & Security, allow Screen Recording and Accessibility for RTA "
+                "(or your terminal when running from source), plus Input Monitoring for the activation shortcut or Macro Recorder. "
+                "Then quit and reopen it. "
+                "3. Turn on Developer tools, leave Automatic actions off to monitor without input or turn it on to allow clicks and key presses, "
+                "select Start task scanning, and keep Roblox in front."
+            )
+            screen_reading = (
+                "Apple Vision reads the play area for fast full-frame scans, while Tesseract handles focused checks and fallback. "
+                "RTA finds common Homebrew locations automatically and can offer an install when Tesseract is missing. "
+                "Restart RTA after installing Tesseract."
+            )
         guide_items = (
             ("Quick start", quick_start),
-            ("What you’ll see", "Current Activity shows the latest detected task or wait state. Turn on the standalone Developer tools pill to show Automatic actions, the Activity Log, and Restart controls. If nothing is detected, make sure the Southwest Florida task prompt is visible and Roblox is foregrounded."),
-            ("1. Find the task", "The Task Assistant feature is specific to Roblox Southwest Florida. It checks the middle of the screen for supported desk tasks or labelled E action prompts. When it finds a prompt, it remembers that area to check it faster on the next scan."),
+            ("What you'll see", "Current Activity shows the latest detection or wait state. Developer tools reveals Automatic actions, shortcut and sound controls, the Restart button, and the Activity Log. If nothing is detected, confirm Roblox is in front and the task card or E prompt is fully visible."),
+            ("Finding tasks", "RTA checks the play area below the HUD for supported desk requests and labelled E prompts. When it finds one, it remembers the region so later checks are faster. If a cached crop misses, it scans the full play area again."),
             ("Screen reading", screen_reading),
-            ("AFK mode", "Use AFK mode when you plan to leave your camera still. It reuses cached screen crops for the monitor and phone prompts and checks those first. If neither crop finds a prompt, it scans the full task area and refreshes the cached locations when it finds the prompt again."),
-            ("2. Accept supported desk requests", "PC restarts, payment and checkout checks, chargebacks, merchant onboarding reminders, and customer receipt resends are handled at the desk. The assistant selects a positive reply, makes one quick scan for the task-specific E action, then presses E even if the varying label is unreadable."),
-            ("3. Follow the live action prompt", "The prompt text can change with the task, so the assistant reads the current E label instead of expecting one fixed phrase. It holds E for 3 seconds, then rechecks the prompt and retries up to three times while it stays unchanged."),
-            ("Shortcut copy", "For the highlighted-text copy question, the assistant selects the Ctrl+C response and stops. It does not press E for this task."),
-            ("Walking tasks", "For printing, copies, reports, shredding, and server or UPS errands, it clicks only a clearly recognized dismissal or non-walking alternative. If none is legible, it leaves the task untouched and sends no E action."),
-            ("Faster task loop", "Prefer desk tasks. After a task completes and its confirmation clears, sit at a different second-floor desk to get a new task immediately instead of waiting at the same one."),
-            ("Unclear tasks", "If the task text or response is unclear, the assistant leaves it alone rather than guessing. The activity log records what it detected and what it is waiting for."),
-            ("Automatic actions and safety", "With Automatic actions on, clicks and key presses are enabled. Turn it off to monitor without sending input. The saved activation shortcut starts or stops scanning, briefly draws attention to RTA, and can play your selected MP3. Roblox must be the foreground app before the assistant acts; if another app is in front, it waits."),
+            ("AFK mode", "Use AFK mode when the camera stays still. It checks cached monitor and phone crops first, then falls back to a full-area scan if neither matches. A successful full scan refreshes the cached crops."),
+            ("Desk requests", "PC restarts, payment and checkout checks, chargebacks, merchant onboarding reminders, and receipt resends are handled at the desk. RTA selects a clearly positive reply, makes one quick scan for the task's E prompt, then sends the expected E hold even if the changing label is unreadable. At the desk it still waits for a supported Answer Call or Answer Email prompt before opening the next request."),
+            ("E prompts", "E prompts change with the task, so RTA reads the current label instead of expecting a fixed phrase. It holds E for three seconds, rechecks the prompt, and retries up to three times while it remains. E releases immediately if scanning stops, Automatic actions is turned off, or Roblox loses focus."),
+            ("Walking tasks", "For printing, copies, reports, shredding, and server or UPS errands, RTA clicks only a clearly recognized dismissal or non-walking alternative. It never accepts the errand or sends E. If no safe response is readable, it leaves the task untouched."),
+            ("Shortcut copy", "When the task asks how to copy highlighted text, RTA selects the Ctrl+C reply and stops. It does not press E for this task."),
+            ("Faster task loop", "Prefer desk tasks. After a task completes and its green confirmation clears, sit at a different second-floor desk to receive a new task immediately instead of waiting at the same one."),
+            ("Unclear tasks", "If the task or reply cannot be read clearly, RTA waits and leaves it untouched rather than guessing. The Activity Log records what was detected and what it is waiting for."),
+            ("Automatic actions and safety", "Automatic actions controls whether RTA sends clicks and key presses; turn it off to monitor only. Roblox must stay in the foreground before RTA acts, and it waits when another app is in front. The activation shortcut starts or stops scanning, briefly draws attention to RTA, and can play your chosen sound. On Windows, RTA warns before acting if Roblox is elevated and Windows would block input."),
         )
         for heading, detail in guide_items:
             item = QWidget(objectName="guideItem")
@@ -2914,12 +2934,13 @@ class TaskAssistantWindow(QMainWindow):
         guide_layout.setContentsMargins(4, 4, 8, 4)
         guide_layout.setSpacing(10)
         autoclicker_guide_items = (
-            ("Quick start", "Set a fixed delay or turn on a random delay range, choose the mouse button, then choose how many clicks to run. Start autoclicking to begin; Stop ends the run. Clicks pause while RTA is in front and resume when you switch to another app."),
-            ("Click interval", "Hours, minutes, seconds, and milliseconds set the fixed delay between clicks. When Use a random interval range is selected, each delay is chosen randomly between the minimum and maximum values in milliseconds, and the fixed interval is ignored."),
-            ("Mouse button", "Choose whether each click uses the left, right, or middle mouse button. Clicks are sent at the current pointer location."),
-            ("Repeat", "Repeat a set number of times stops after the chosen number of clicks. Repeat until stopped keeps running until you press Stop. Editing the count selects the set-number mode."),
-            ("Automatic actions", "When enabled, the autoclicker sends real mouse clicks. When disabled, it runs in monitor-only mode: it follows the interval and repeat settings but sends no clicks."),
-            ("Action log", "The log records when a run starts or stops, reports failures, and periodically shows progress for longer runs."),
+            ("Quick start", "Choose a fixed interval or turn on a random range, pick the mouse button, and choose Repeat. Press Start autoclicker to begin and Stop autoclicker to end the run. Clicks pause while RTA is in front and resume when you switch to another app."),
+            ("Click interval", "A fixed interval sets the hours, minutes, seconds, and milliseconds between clicks. With random interval range enabled, each delay is chosen between the minimum and maximum values in milliseconds, and the fixed interval is ignored."),
+            ("Mouse button", "Choose Left, Right, or Middle. Each click is sent at the pointer's current location."),
+            ("Repeat", "Repeat a set number of times stops after the chosen number of clicks. Repeat until stopped keeps running until you press Stop autoclicker. Editing the count switches to the set-number mode."),
+            ("Focus guard", "The autoclicker clicks only while another app is focused. If RTA comes to the front, the run pauses without counting a click and resumes when you switch away."),
+            ("Automatic actions", "When enabled, scheduled clicks are sent. When disabled, the autoclicker runs in monitor-only mode, following the timing and repeat settings without sending clicks."),
+            ("Activity log", "The log records starts, stops, pauses, resumes, failures, and progress updates for longer runs."),
         )
         for heading, detail in autoclicker_guide_items:
             item = QWidget(objectName="guideItem")
@@ -3087,14 +3108,15 @@ class TaskAssistantWindow(QMainWindow):
         guide_layout.setContentsMargins(4, 4, 8, 4)
         guide_layout.setSpacing(10)
         guide_items = (
-            ("Quick start", "Click Start recording, perform the actions you want to replay, then press Stop recording or your activation shortcut. Click Play recording to replay the macro. The playback countdown gives you time to switch back to the game."),
-            ("What gets recorded", "Keyboard presses and releases are recorded with their timing. With Record mouse input on, mouse movement, clicks, drags, and vertical wheel scrolling are recorded too. Turn it off for keyboard-only macros."),
-            ("Recording controls", "The activation shortcut starts or stops macro recording while the Macro Recorder tab is selected. The Stop recording button also works when the app has focus. Input while RTA is in front is ignored so clicks on RTA's own controls are not captured. Starting a macro stops task scanning and the autoclicker first so their synthetic input cannot leak into the recording."),
-            ("Playback", "Playback moves the real pointer, presses real mouse buttons, and sends real key presses. A three-second countdown starts before input is sent so you can focus the game. Playback pauses if RTA comes to the front, releasing anything it was holding, and resumes when you switch to another app. The optional Macro play shortcut (Developer tools, below) toggles playback start and stop from anywhere, just like the activation shortcut toggles recording. Stop playback, either shortcut, or closing RTA stops the run and releases any keys or mouse buttons the macro was holding."),
-            ("Loop and speed", "Loop playback repeats the macro until you stop it. Playback speed changes the recorded timing without changing the recorded events. Saved macros keep their event timings and can be replayed at a different speed."),
-            ("Save and load", "Save recording writes a JSON macro file that you can load again later or share with another RTA install. Loading replaces the current recording after confirmation. Screen coordinates are stored as recorded, so replaying on a very different display layout may need a new recording."),
-            ("Permissions", "On macOS, recording keyboard input needs Input Monitoring; recording or replaying mouse input and replaying keys need Accessibility. Use the macOS permissions dialog if a toggle looks enabled but RTA is still denied. On Windows, if Roblox runs elevated, run RTA at the same level or Windows silently blocks clicks and E; RTA offers to restart as administrator when it detects the mismatch."),
-            ("Limits and safety", "One recording can hold up to 50,000 events or 20 minutes, whichever comes first. RTA stops recording at that limit and keeps what was captured. Secure desktops, UAC prompts, lock screens, and some exclusive fullscreen or anti-cheat surfaces cannot be captured or controlled."),
+            ("Quick start", "Select Start recording, perform the actions you want to replay, then stop with Stop recording or the activation shortcut. Select Play recording to replay; a three-second countdown gives you time to switch to the game."),
+            ("What gets recorded", "Keyboard presses and releases are captured with their timing. With Record mouse input on, RTA also captures pointer movement, clicks, drags, and vertical wheel scrolling. Turn it off for keyboard-only macros."),
+            ("Recording controls", "The activation shortcut starts or stops recording while the Macro Recorder tab is selected. Stop recording also works when RTA is in front. Input aimed at RTA's own controls is ignored. Starting a recording or playback stops task scanning and the autoclicker first so their input cannot enter the macro."),
+            ("Focus guard", "Recording ignores input aimed at RTA's window so its controls are not captured, while still recording releases of keys pressed in the game. Playback pauses if RTA comes to the front, releases held inputs, excludes paused time from the timeline, and resumes when you switch away."),
+            ("Playback", "Playback moves the real pointer, clicks mouse buttons, and sends key presses. The optional Macro play shortcut in Developer tools toggles playback from anywhere. Stop playback, press either shortcut, or close RTA to stop the run and release any held keys or buttons."),
+            ("Loop and speed", "Loop playback repeats the macro until you stop it. Playback speed changes timing without altering the recorded events, and saved macros can be replayed at a different speed."),
+            ("Save and load", "Save recording writes a JSON macro file; recordings default to Documents/Radiant Task Assistant/Macros. Loading replaces the current recording after confirmation. Pointer coordinates are replayed as recorded, so a different display layout may require a new recording."),
+            ("Permissions", "On macOS, recording keyboard input needs Input Monitoring; recording or replaying mouse input and replaying keys need Accessibility. Use the macOS permissions dialog or Updates > Permissions if a toggle looks enabled but RTA is still denied. On Windows, Roblox and RTA must run at the same privilege level or Windows blocks synthetic clicks and keys."),
+            ("Limits and safety", "A recording can hold up to 50,000 events or 20 minutes, whichever comes first; RTA stops and keeps what was captured. Secure desktops, UAC prompts, lock screens, and some exclusive fullscreen or anti-cheat surfaces cannot be captured or controlled."),
         )
         for heading, detail in guide_items:
             item = QWidget(objectName="guideItem")
@@ -6130,21 +6152,62 @@ class TaskAssistantWindow(QMainWindow):
         self.log_box.append(self._log_html(stamp, message))
         self.log_more_button.setEnabled(self.log_history.can_load_more())
 
+    def _top_visible_entry(self):
+        """Return the index of the history entry at the top of the visible area.
+
+        The log is rebuilt from history whenever more entries are shown, so the
+        view must be re-anchored on the line the reader was looking at rather
+        than on a scrollbar pixel value, which changes with the document length.
+        """
+        block = self.log_box.cursorForPosition(QPoint(0, 0)).block()
+        return max(0, min(block.blockNumber(), len(self.log_history.visible()) - 1))
+
+    def _restore_top_entry(self, index):
+        """Scroll so the entry at index sits at the top of the viewport."""
+        entries = self.log_history.visible()
+        if not entries:
+            return
+        index = max(0, min(index, len(entries) - 1))
+        scrollbar = self.log_box.verticalScrollBar()
+        block = self.log_box.document().findBlockByNumber(index)
+        while not block.isValid() and index > 0:
+            index -= 1
+            block = self.log_box.document().findBlockByNumber(index)
+        if not block.isValid():
+            scrollbar.setValue(0)
+            return
+        layout = self.log_box.document().documentLayout()
+        # A scrollbar value of exactly the block's top still leaves the previous
+        # line's bottom edge in view, so start just past it.
+        target = int(layout.blockBoundingRect(block).top()) + 1
+        for _attempt in range(4):
+            scrollbar.setValue(max(0, min(target, scrollbar.maximum())))
+            first = self.log_box.cursorForPosition(QPoint(0, 0)).block().blockNumber()
+            if first == index:
+                return
+            target += 1 if first < index else -1
+
     def load_earlier_log(self):
-        """Widen the visible window and redraw from the session history."""
+        """Widen the visible window and keep the reader where they were."""
         if not self.log_history.can_load_more():
             return
         scrollbar = self.log_box.verticalScrollBar()
         at_bottom = scrollbar.value() >= scrollbar.maximum() - 2
+        before = len(self.log_history.visible())
+        top_index = self._top_visible_entry()
         self.log_history.load_more()
         self.log_box.document().setMaximumBlockCount(self.log_history.limit)
         self.log_box.clear()
         for stamp, message in self.log_history.visible():
             self.log_box.append(self._log_html(stamp, message))
         if at_bottom:
-            self.log_box.verticalScrollBar().setValue(
-                self.log_box.verticalScrollBar().maximum()
-            )
+            scrollbar = self.log_box.verticalScrollBar()
+            scrollbar.setValue(scrollbar.maximum())
+        else:
+            # The same line is now further down the document because older
+            # entries were prepended; keep it under the reader's eyes.
+            added = len(self.log_history.visible()) - before
+            self._restore_top_entry(top_index + max(0, added))
         self.log_more_button.setEnabled(self.log_history.can_load_more())
 
     def _drain_events(self):

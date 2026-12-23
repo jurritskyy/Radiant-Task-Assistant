@@ -1,0 +1,80 @@
+name: Retry a stuck release build
+
+# GitHub sometimes leaves the macOS job queued with no runner for many minutes
+# and then cancels it with zero steps run. That is a capacity problem on their
+# side, not a configuration one, so the fix is to keep submitting the build
+# until every job has a runner. This workflow does that on a timer for the
+# newest tag, and stops as soon as that release is published.
+
+on:
+  schedule:
+    # Every 15 minutes. GitHub may delay scheduled runs under load, which is
+    # fine: the next successful tick retries again.
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: retry-release
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Re-dispatch the newest release while it is unpublished
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          tag="$(git describe --tags --abbrev=0)"
+          echo "Newest tag: $tag"
+
+          if gh release view "$tag" --json isDraft --jq '.isDraft' > /tmp/draft 2>/dev/null; then
+            if [ "$(cat /tmp/draft)" = "false" ]; then
+              echo "$tag is published; nothing to retry."
+              exit 0
+            fi
+            echo "$tag exists as a draft; build still needs to finish."
+          else
+            echo "No release object yet for $tag."
+          fi
+
+          state="$(gh run list --workflow=release.yml --limit 40 \
+            --json databaseId,headBranch,status,conclusion,createdAt \
+            --jq "[.[] | select(.headBranch == \"$tag\" or .event == \"workflow_dispatch\")]
+                  | sort_by(.createdAt) | last
+                  | \"\\(.status) \\(.conclusion // \"-\") \\(.databaseId)\"" \
+            2>/dev/null || true)"
+          echo "Latest run for $tag: ${state:-none}"
+
+          status="$(echo "$state" | awk '{print $1}')"
+          conclusion="$(echo "$state" | awk '{print $2}')"
+          run_id="$(echo "$state" | awk '{print $3}')"
+
+          case "$status" in
+            queued|in_progress|waiting|pending|requested)
+              # A run is already underway. Give it time; a queued job that never
+              # gets a runner will end as cancelled and be handled next tick.
+              echo "A run is already $status; leaving it alone."
+              exit 0
+              ;;
+          esac
+
+          if [ "$status" = "completed" ] && [ "$conclusion" = "success" ]; then
+            echo "The last run finished successfully but the release is still a draft; re-dispatching to publish it."
+          elif [ -n "$run_id" ]; then
+            echo "Last run ended as ${conclusion:-unknown}; re-dispatching the build for $tag."
+          fi
+
+          gh workflow run release.yml -f release_tag="$tag"
+          echo "Dispatched a fresh build for $tag."

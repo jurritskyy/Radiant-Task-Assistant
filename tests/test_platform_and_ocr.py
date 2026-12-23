@@ -1054,17 +1054,27 @@ class SleepBlockerTests(unittest.TestCase):
         blocker = rta_platform.SleepBlocker(lambda _m: None)
         if not blocker.start():
             self.skipTest("This environment does not allow IOPM assertions")
+        # Match this process only: another RTA instance on the machine may hold
+        # an assertion with the same name.
+        ours = f"pid {os.getpid()}("
         try:
             listed = subprocess.run(
                 ["pmset", "-g", "assertions"], capture_output=True, text=True,
             ).stdout
-            self.assertIn("Radiant Task Assistant is scanning", listed)
+            mine = [
+                line for line in listed.splitlines()
+                if ours in line and "Radiant Task Assistant is scanning" in line
+            ]
+            self.assertTrue(mine, listed)
         finally:
             blocker.stop()
         after = subprocess.run(
             ["pmset", "-g", "assertions"], capture_output=True, text=True,
         ).stdout
-        self.assertNotIn("Radiant Task Assistant is scanning", after)
+        self.assertFalse([
+            line for line in after.splitlines()
+            if ours in line and "Radiant Task Assistant is scanning" in line
+        ])
 
 
 class EHoldCancellationTests(unittest.TestCase):
@@ -2310,6 +2320,37 @@ class BuildConfigurationTests(unittest.TestCase):
             workflow.index("name: Frozen OCR smoke check"),
             workflow.index("name: Build Windows installer"),
         )
+
+
+class LauncherSetupTests(unittest.TestCase):
+    """The double-click launchers install what the scanner needs."""
+
+    def setUp(self):
+        self.root = Path(__file__).resolve().parents[1]
+
+    def test_macos_launcher_installs_environment_packages_and_tesseract(self):
+        script = (self.root / "Open Radiant Task Assistant.command").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("-m venv .venv", script)
+        self.assertIn("pip install -r requirements.txt", script)
+        self.assertIn("brew", script)
+        self.assertIn("tesseract", script)
+        # zsh ties $path to $PATH, so a variable of that name breaks lookups.
+        self.assertNotRegex(script, r"(?m)^\s*path=")
+        self.assertIn("--check", script)
+
+    def test_windows_launcher_installs_environment_packages_and_tesseract(self):
+        script = (self.root / "Open Radiant Task Assistant.bat").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("-m venv .venv", script)
+        self.assertIn("pip install -r requirements.txt", script)
+        self.assertIn("winget install", script)
+        self.assertIn("--check", script)
+        # Batch files need CRLF endings or cmd.exe misreads labels and blocks.
+        raw = (self.root / "Open Radiant Task Assistant.bat").read_bytes()
+        self.assertIn(b"\r\n", raw)
 
 
 if __name__ == "__main__":
