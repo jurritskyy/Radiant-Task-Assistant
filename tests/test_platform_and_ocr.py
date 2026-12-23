@@ -666,6 +666,52 @@ class TaskAssistantBackendTests(unittest.TestCase):
         self.assertEqual(fast_ocr.reads, [])
         self.assertEqual(assistant.capture_rect, (0, 0, 1920, 1080))
 
+    def test_copy_task_guard_skips_brief_e_prompt_then_allows_fresh_one(self):
+        assistant = make_assistant()
+        now = 100.0
+        assistant.copy_task_completed = True
+        assistant.copy_task_completed_at = now
+
+        self.assertFalse(assistant.allow_e_prompt("E open email", now + 0.5))
+        self.assertTrue(assistant.copy_task_completed)
+        self.assertTrue(
+            assistant.allow_e_prompt(
+                "E open email", now + rta.COPY_TASK_E_GRACE_SECONDS
+            )
+        )
+        self.assertFalse(assistant.copy_task_completed)
+        self.assertEqual(assistant.copy_task_completed_at, 0.0)
+
+    def test_copy_task_guard_allows_answer_prompt_immediately(self):
+        assistant = make_assistant()
+        now = 100.0
+        assistant.copy_task_completed = True
+        assistant.copy_task_completed_at = now
+
+        self.assertTrue(assistant.allow_e_prompt("E answer call", now + 0.3))
+        self.assertFalse(assistant.copy_task_completed)
+
+    def test_start_clears_previous_copy_task_guard(self):
+        assistant = make_assistant()
+        assistant.copy_task_completed = True
+        assistant.copy_task_completed_at = 100.0
+        assistant.pending_monitor_interaction = True
+        assistant.e_prompt_latched = True
+        assistant.last_e_prompt = "E open email"
+        assistant.sleep_blocker.start = lambda: True
+        assistant.sleep_blocker.stop = lambda: None
+
+        with patch.object(assistant, "loop", lambda: None):
+            assistant.start()
+            assistant.thread.join(2.0)
+            assistant.stop()
+
+        self.assertFalse(assistant.copy_task_completed)
+        self.assertEqual(assistant.copy_task_completed_at, 0.0)
+        self.assertFalse(assistant.pending_monitor_interaction)
+        self.assertFalse(assistant.e_prompt_latched)
+        self.assertEqual(assistant.last_e_prompt, "")
+
     def test_scan_result_defaults(self):
         result = rta_model.ScanResult()
         self.assertIsNone(result.snapshot)
@@ -885,6 +931,42 @@ class FrameGateTests(unittest.TestCase):
         ticking[10:60, 40:260] = 240
         self.assertIsNotNone(assistant.reusable_fast_scan(ticking))
         self.assertEqual(assistant.frame_gate_skips, 1)
+
+    def test_small_prompt_badge_is_not_hidden_by_the_gate(self):
+        """An E badge is a few dozen pixels on a Retina frame; it must trip the gate."""
+        assistant = self._assistant()
+        frame = np.full((1964, 3024, 3), 42, dtype=np.uint8)
+        assistant.reusable_fast_scan(frame)
+        # Seed the cached scan against this exact frame.
+        assistant.last_fast_scan_sample = rta_ocr.sample_frame_region(frame)
+        assistant.note_fast_scan(rta.ScanResult(
+            snapshot=rta.OCRSnapshot("Will do", [], frame, (0, 0, 3024, 1964)),
+            category="desk", visible=True, prompt=None,
+            prompt_region_checked=True, fast_ocr_used=True,
+        ))
+        with_badge = frame.copy()
+        with_badge[820:852, 1280:1320] = 235
+        with_badge[826:846, 1330:1430] = 225
+        self.assertIsNone(assistant.reusable_fast_scan(with_badge))
+        self.assertEqual(assistant.frame_gate_skips, 0)
+
+    def test_slow_fade_is_detected_on_the_first_step(self):
+        """Compared with the cached frame, not the previous one, so a fade accumulates."""
+        assistant = self._assistant()
+        frame = np.full((1000, 1600, 3), 42, dtype=np.uint8)
+        assistant.reusable_fast_scan(frame)
+        assistant.last_fast_scan_sample = rta_ocr.sample_frame_region(frame)
+        assistant.note_fast_scan(rta.ScanResult(
+            snapshot=rta.OCRSnapshot("", [], frame, (0, 0, 1600, 1000)),
+            category="desk", visible=False, prompt=None,
+            prompt_region_checked=True, fast_ocr_used=True,
+        ))
+        # A card fading in over five steps: each step alone is small, but it is
+        # measured against the cached frame, so the first step already differs.
+        for value in (54, 66, 78, 90, 102):
+            step = frame.copy()
+            step[300:700, 500:1100] = value
+            self.assertIsNone(assistant.reusable_fast_scan(step))
 
     def test_heartbeat_forces_a_real_read(self):
         assistant = self._assistant()
@@ -1147,6 +1229,52 @@ class EHoldCancellationTests(unittest.TestCase):
             assistant.handle_e("E follow-up action", expected_followup=True)
         self.assertEqual(sent, [])
         self.assertFalse(assistant.e_prompt_latched)
+
+    def _run_hold_with_focus(self, states, hold_seconds=0.9):
+        """Run one E hold whose foreground query returns each state in turn."""
+        assistant = self._assistant(automatic=True)
+        events = []
+        started = time.monotonic()
+        index = {"value": 0}
+
+        def foreground_state():
+            state = states[min(index["value"], len(states) - 1)]
+            index["value"] += 1
+            return state, None
+
+        with patch("roblox_task_assistant.sys.platform", "win32"), patch.object(
+            assistant, "check_frontmost", lambda: True
+        ), patch.object(rta, "windows_input_blocked_by_uipi", lambda: False), patch.object(
+            rta, "foreground_roblox_state", foreground_state
+        ), patch.object(
+            rta, "set_e_key", lambda down, process_id=None: events.append(
+                (down, round(time.monotonic() - started, 2))
+            )
+        ), patch.object(rta, "macos_secure_input_pid", lambda: 0), patch.object(
+            rta, "E_HOLD_MIN_SECONDS", hold_seconds
+        ), patch.object(rta, "E_MAX_ATTEMPTS", 1):
+            assistant.handle_e("E answer call")
+        return events, time.monotonic() - started
+
+    def test_unreadable_foreground_poll_does_not_abort_the_hold(self):
+        """A single failed focus query must not release E mid-press."""
+        events, elapsed = self._run_hold_with_focus(
+            [True, True, None, True, True, True, True, True, True, True, True, True]
+        )
+        self.assertEqual([down for down, _t in events], [True, False])
+        self.assertGreaterEqual(elapsed, 0.85)
+
+    def test_sustained_unreadable_focus_releases_e(self):
+        events, _elapsed = self._run_hold_with_focus([True] + [None] * 40, hold_seconds=1.5)
+        self.assertEqual([down for down, _t in events], [True, False])
+        # Released once the unknown window (0.5 s) elapsed, not at the full 1.5 s.
+        self.assertLess(events[-1][1], 1.2)
+
+    def test_another_app_in_front_releases_e_immediately(self):
+        events, _elapsed = self._run_hold_with_focus([True, False, False], hold_seconds=1.5)
+        self.assertEqual([down for down, _t in events], [True, False])
+        # The key-up time, not the whole call: the post-release probe adds to elapsed.
+        self.assertLess(events[-1][1], 0.4)
 
     def test_e_is_not_sent_when_uipi_blocks_windows_input(self):
         assistant = self._assistant(automatic=True)

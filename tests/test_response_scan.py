@@ -297,6 +297,18 @@ class ContextualReplyInferenceTests(unittest.TestCase):
                 self.assertLessEqual(abs(point[0] - centers[1][0]), 2)
                 self.assertLessEqual(abs(point[1] - centers[1][1]), 2)
 
+    def test_middle_of_something_counts_as_dismissal(self):
+        self.assertTrue(rta.is_dismissal_reply("I'm in the middle of something!"))
+        self.assertFalse(rta.is_positive("I'm in the middle of something!"))
+        snap, centers = build_reply_card([
+            None,
+            "I'm in the middle of something!",
+        ])
+        point = rta.find_response(snap, "desk")
+        self.assertIsNotNone(point)
+        self.assertEqual(point[2], rta.INFERRED_POSITIVE_LABEL)
+        self.assertLessEqual(abs(point[1] - centers[0][1]), 2)
+
     def test_disputes_busy_enough_counts_as_third_dismissal(self):
         self.assertTrue(rta.is_dismissal_reply("Disputes is busy enough."))
         snap, centers = build_reply_card([

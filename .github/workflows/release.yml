@@ -1,4 +1,5 @@
 name: Build and publish desktop releases
+run-name: ${{ inputs.release_tag || github.ref_name }}
 
 on:
   push:
@@ -20,10 +21,10 @@ permissions:
 jobs:
   macos:
     needs: [prepare-release]
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: pip
@@ -98,8 +99,8 @@ jobs:
     needs: [prepare-release]
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: pip
@@ -121,7 +122,7 @@ jobs:
       - name: Prepare Windows icon
         run: python assets\make_windows_icon.py
       - name: Build app folder
-        run: python -m PyInstaller --clean --noconfirm --windowed --onedir --name "Radiant Task Assistant" --icon "assets\RadiantTaskAssistant.ico" --add-data "CHANGELOG.md;." --add-data "assets\RTA-transparent.png;assets" --add-data "assets\activation-default.mp3;assets" --collect-data certifi --collect-submodules pynput --collect-submodules playsound3 --hidden-import winrt --hidden-import winrt.windows.foundation --hidden-import winrt.windows.foundation.collections --hidden-import winrt.windows.globalization --hidden-import winrt.windows.graphics.imaging --hidden-import winrt.windows.media.ocr --hidden-import winrt.windows.storage.streams roblox_task_assistant_qt.py
+        run: python -m PyInstaller --clean --noconfirm --windowed --onedir --name "Radiant Task Assistant" --icon "assets\RadiantTaskAssistant.ico" --add-data "CHANGELOG.md;." --add-data "CHANGELOG-PRE-RELEASE.md;." --add-data "assets\RTA-transparent.png;assets" --add-data "assets\activation-default.mp3;assets" --collect-data certifi --collect-submodules pynput --collect-submodules playsound3 --hidden-import winrt --hidden-import winrt.windows.foundation --hidden-import winrt.windows.foundation.collections --hidden-import winrt.windows.globalization --hidden-import winrt.windows.graphics.imaging --hidden-import winrt.windows.media.ocr --hidden-import winrt.windows.storage.streams roblox_task_assistant_qt.py
       - name: Frozen OCR smoke check
         shell: pwsh
         run: |
@@ -167,17 +168,50 @@ jobs:
   prepare-release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: softprops/action-gh-release@v2
+      - uses: actions/checkout@v7
+      - name: Derive release name from the Changelog
+        run: |
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          version = os.environ["RELEASE_TAG"].lstrip("v")
+          lines = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+          prefix = f"## {version}"
+          heading = next(
+              (
+                  line
+                  for line in lines
+                  if line.startswith(prefix)
+                  and (len(line) <= len(prefix) + 1 or line[len(prefix)] in " —-")
+              ),
+              None,
+          )
+          assert heading is not None, f"CHANGELOG.md has no section for {version}"
+          title = heading[3:].strip()
+          title = re.sub(r"\s*\(\d{4}-\d{2}-\d{2}\)\s*$", "", title).strip()
+          if title.startswith(f"{version} "):
+              title = f"v{version}{title[len(version):]}"
+          elif title == version:
+              title = f"v{version}"
+          else:
+              title = f"v{version} — {title}"
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              env_file.write(f"RELEASE_NAME={title}\n")
+          print(f"Release title: {title}")
+          PY
+      - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ env.RELEASE_NAME }}
           draft: true
 
   publish:
     runs-on: ubuntu-latest
     needs: [prepare-release, macos, windows]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.RELEASE_TAG }}
       - name: Fill in release notes from the Changelog
@@ -185,6 +219,7 @@ jobs:
           python3 - <<'PY'
           import os
           import pathlib
+          import re
 
           tag = os.environ["RELEASE_TAG"].lstrip("v")
           lines = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8").splitlines()
@@ -205,10 +240,20 @@ jobs:
           )
           body = "\n".join(lines[start + 1 : end]).strip() + "\n"
           pathlib.Path("release-notes.md").write_text(body, encoding="utf-8")
-          print(f"Wrote release notes for {tag} ({len(body)} chars).")
+          title = lines[start][3:].strip()
+          title = re.sub(r"\s*\(\d{4}-\d{2}-\d{2}\)\s*$", "", title).strip()
+          if title.startswith(f"{tag} "):
+              title = f"v{tag}{title[len(tag):]}"
+          elif title == tag:
+              title = f"v{tag}"
+          else:
+              title = f"v{tag} — {title}"
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              env_file.write(f"RELEASE_NAME={title}\n")
+          print(f"Wrote release notes for {tag} ({len(body)} chars); title: {title}")
           PY
       - name: Publish completed release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit "$RELEASE_TAG" --notes-file release-notes.md --draft=false
+        run: gh release edit "$RELEASE_TAG" --title "$RELEASE_NAME" --notes-file release-notes.md --draft=false

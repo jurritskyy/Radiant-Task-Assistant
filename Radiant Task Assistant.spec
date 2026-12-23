@@ -2,7 +2,7 @@
 from PyInstaller.utils.hooks import collect_data_files
 from PyInstaller.utils.hooks import collect_submodules
 
-datas = [('vision_ocr.swift', '.'), ('CHANGELOG.md', '.'), ('assets/RTA-transparent.png', 'assets'), ('assets/activation-default.mp3', 'assets')]
+datas = [('vision_ocr.swift', '.'), ('CHANGELOG.md', '.'), ('CHANGELOG-PRE-RELEASE.md', '.'), ('assets/RTA-transparent.png', 'assets'), ('assets/activation-default.mp3', 'assets')]
 hiddenimports = ['AppKit', 'Quartz', 'HIServices']
 datas += collect_data_files('certifi')
 hiddenimports += collect_submodules('playsound3')

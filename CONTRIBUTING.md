@@ -1,7 +1,7 @@
 # Contributing to Radiant Task Assistant
 
-Thanks for wanting to help. Bug reports and feature ideas are always welcome —
-those need no paperwork. Code contributions need one extra step.
+Thanks for wanting to help. Bug reports and feature ideas are always welcome,
+and so are code, documentation, and asset pull requests.
 
 ## Reporting bugs and asking for features
 
@@ -13,18 +13,8 @@ Please don't attach screenshots or files that contain private information.
 
 ## Contributing code
 
-Code, documentation, and asset pull requests require signing the
-[Contributor License Agreement](CLA.md). It takes one comment:
-
-1. Open the pull request.
-2. The CLA Assistant bot comments on it.
-3. Reply with: `I have read the CLA Document and I hereby sign the CLA`
-
-You only sign once; it covers all your future contributions. The CLA keeps you
-as the copyright owner of your work while letting the project stay able to
-change its license in the future (for example, shipping a commercial build).
-
-Pull requests that haven't been signed can't be merged.
+Open a pull request with your focused change, and follow the guidelines below.
+No contributor agreement or paperwork is required.
 
 ## Pull request guidelines
 

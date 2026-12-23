@@ -117,7 +117,11 @@ OCR_TIMEOUT_SECONDS = 2.2
 # make the whole screen look busy and never trip the gate.
 FRAME_GATE_ROI = (0.02, 0.16, 0.98, 0.98)
 FRAME_GATE_STRIDE = 24
-FRAME_GATE_CHANGE_THRESHOLD = 0.2
+# Reuse the last read only when at most this many sampled points moved by more
+# than FRAME_GATE_SAMPLE_DELTA. Two tolerates capture noise on an otherwise
+# identical frame while still catching a single small UI element appearing.
+FRAME_GATE_MAX_CHANGED_SAMPLES = 2
+FRAME_GATE_SAMPLE_DELTA = 10
 FRAME_GATE_HEARTBEAT_SECONDS = 0.9
 
 
@@ -149,6 +153,25 @@ def frame_change_score(previous, current) -> float:
     if getattr(previous, "shape", None) != getattr(current, "shape", None):
         return math.inf
     return float(np.abs(current - previous).mean())
+
+
+def frame_change_count(previous, current, delta=FRAME_GATE_SAMPLE_DELTA):
+    """Count sampled points that changed by more than delta.
+
+    A mean over the whole frame dilutes small UI changes: an E badge covers only
+    a handful of sampled points on a Retina screen, so its average contribution
+    sat below any useful threshold and the prompt was skipped until the next
+    heartbeat. Counting changed points instead detects changes of one or two
+    samples. Returns None when the two samples cannot be compared.
+    """
+    if previous is None or current is None:
+        return None
+    if getattr(previous, "shape", None) != getattr(current, "shape", None):
+        return None
+    difference = np.abs(current - previous)
+    if difference.ndim == 3:
+        difference = difference.max(axis=2)
+    return int(np.count_nonzero(difference > delta))
 
 
 def _write_pipe_all(stream, payload: bytes, timeout: float) -> None:

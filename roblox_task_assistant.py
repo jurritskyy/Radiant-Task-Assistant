@@ -57,13 +57,13 @@ from rta_model import (
 )
 from rta_ocr import (
     MAX_OCR_WIDTH, OCR_TIMEOUT_SECONDS, OcrEngine, PROMPT_ROI, RESPONSE_ROI,
-    RESPONSE_FALLBACK_ROIS, DIALOGUE_FALLBACK_ROI, FRAME_GATE_CHANGE_THRESHOLD,
-    FRAME_GATE_HEARTBEAT_SECONDS, ROI_BOTTOM, ROI_LEFT,
+    RESPONSE_FALLBACK_ROIS, DIALOGUE_FALLBACK_ROI, FRAME_GATE_HEARTBEAT_SECONDS,
+    FRAME_GATE_MAX_CHANGED_SAMPLES, ROI_BOTTOM, ROI_LEFT,
     ROI_RIGHT, ROI_TOP, VISION_OCR_RETRY_SECONDS, WINDOWS_OCR_DEFAULT_ROI,
     WINDOWS_OCR_INIT_TIMEOUT_SECONDS, WINDOWS_OCR_LARGE_CROP_PIXELS,
     WINDOWS_OCR_MAX_SCALE, WINDOWS_OCR_RESTART_SECONDS,
     WINDOWS_OCR_RETRY_SECONDS, WINDOWS_OCR_TIMEOUT_SECONDS, VisionOCR,
-    WindowsOCR, create_fast_ocr, fast_ocr_name, frame_change_score,
+    WindowsOCR, create_fast_ocr, fast_ocr_name, frame_change_count,
     read_screen, sample_frame_region,
     windows_ocr_scale, windows_ocr_words_from_result,
 )
@@ -72,7 +72,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 
 APP_NAME = "Radiant Task Assistant"
-APP_VERSION = "1.0.11"
+APP_VERSION = "1.1.0"
 MACOS_BUNDLE_ID = "com.robloxtaskassistant.rta"
 MACOS_PACKAGED_PERMISSION_HELP = (
     "Opening the app in Finder only allows it to launch; it does not grant screen access.\n\n"
@@ -111,11 +111,18 @@ RESPONSE_MAX_ATTEMPTS = 3
 TASK_FOLLOWUP_DELAY = 0.20
 E_HOLD_MIN_SECONDS = 3.0
 E_HOLD_MAX_SECONDS = 5.0
+# An unreadable foreground app for longer than this is treated as lost focus so
+# E cannot stay held in another window; shorter gaps are ordinary query hiccups.
+E_HOLD_UNKNOWN_FOCUS_SECONDS = 0.5
 E_PROMPT_POLL_SECONDS = 0.24
 E_PROMPT_CROP_INTERVAL = 0.45
 E_PROMPT_OCR_TIMEOUT = 1.8
 E_RETRY_DELAY_SECONDS = 1.25
 E_MAX_ATTEMPTS = 3
+# After Ctrl+C completes a copy task, ignore an E prompt only while the game
+# transition settles. A persistent prompt (for example "E open email" at the
+# next desk) is a fresh interaction and must not stay blocked.
+COPY_TASK_E_GRACE_SECONDS = 1.5
 LOG_THROTTLE_SECONDS = 3.0
 # Roblox drops a client after 20 minutes without any input. A one-pixel
 # pointer move every few minutes resets that timer without clicking anything.
@@ -193,6 +200,7 @@ DESK_DISMISSAL_CUES = (
     "no way",
     "not interested",
     "not now",
+    "in the middle of something",
     "not today",
     "not my job",
     "not my problem",
@@ -1243,24 +1251,52 @@ WINDOWS_ROBLOX_PROCESS_NAMES = frozenset({
 WINDOWS_UIPI_MESSAGE_PREFIX = "Windows elevation mismatch:"
 
 
-def frontmost_app_is_roblox() -> bool:
-    """Check whether Roblox is foregrounded on macOS or Windows."""
+def foreground_roblox_state() -> tuple[Optional[bool], Optional[int]]:
+    """Return (is_roblox, pid) for the foreground app.
+
+    None means "could not tell", which is different from "another app is in
+    front": Windows can fail to identify a process (an elevated game, a UAC
+    prompt, or a transient query error) and macOS can fail to read the frontmost
+    application. Callers must not treat that as a focus loss, or a single failed
+    query aborts an E hold halfway through and the key never registers.
+    """
     if sys.platform == "win32":
-        # Only accept known game-client executables. Window titles and
-        # substring matches would also accept a browser, Studio, or an
-        # installer, which must never authorize automatic input.
         process_name = windows_foreground_process_name().strip().lower()
-        if process_name:
-            process_name = process_name.replace("\\", "/").rsplit("/", 1)[-1]
-        return process_name in WINDOWS_ROBLOX_PROCESS_NAMES
+        if not process_name:
+            return None, None
+        process_name = process_name.replace("\\", "/").rsplit("/", 1)[-1]
+        return process_name in WINDOWS_ROBLOX_PROCESS_NAMES, None
+    if NSWorkspace is None:
+        return None, None
     try:
-        app = NSWorkspace.sharedWorkspace().frontmostApplication() if NSWorkspace else None
-        if app is not None:
-            name = (app.localizedName() or app.bundleIdentifier() or "").lower()
-            if name:
-                return "roblox" in name
+        app = NSWorkspace.sharedWorkspace().frontmostApplication()
+        if app is None:
+            return None, None
+        name = (app.localizedName() or app.bundleIdentifier() or "").lower()
+        if not name:
+            return None, None
+        if "roblox" in name:
+            try:
+                return True, int(app.processIdentifier())
+            except Exception:
+                return True, None
+        return False, None
     except Exception:
-        pass
+        return None, None
+
+
+def frontmost_app_is_roblox() -> bool:
+    """Check whether Roblox is foregrounded on macOS or Windows.
+
+    Only a positive answer authorizes input, so an unreadable foreground app
+    returns False here. Use foreground_roblox_state() where "unknown" must be
+    told apart from "another app".
+    """
+    state, _pid = foreground_roblox_state()
+    if state is not None:
+        return state
+    if sys.platform == "win32":
+        return False
     try:
         result = subprocess.run(
             ["osascript", "-e",
@@ -1438,6 +1474,7 @@ class TaskAssistant:
         self.stable_count = 0
         self.pending_monitor_interaction = False
         self.copy_task_completed = False
+        self.copy_task_completed_at = 0.0
         self.e_prompt_latched = False
         self.last_e_prompt = ""
         self.last_prompt_roi = None
@@ -1469,6 +1506,7 @@ class TaskAssistant:
         self.fast_ocr_ready_reported = False
         self.last_fast_scan: Optional[ScanResult] = None
         self.last_fast_scan_time = 0.0
+        self.last_fast_scan_sample = None
         self.last_frame_sample = None
         self.frame_gate_skips = 0
         self.last_idle_nudge = time.monotonic()
@@ -1484,6 +1522,14 @@ class TaskAssistant:
         self._foreground_wait_logged = False
         self.last_idle_nudge = time.monotonic()
         self.clear_scan_caches()
+        # A new scan session must not inherit an in-flight interaction or the
+        # copy-task E guard from a previous session.
+        self.pending_monitor_interaction = False
+        self.copy_task_completed = False
+        self.copy_task_completed_at = 0.0
+        self.e_prompt_latched = False
+        self.last_e_prompt = ""
+        self.last_action = 0.0
         # A sleeping machine freezes this thread and drops the game connection,
         # so hold an assertion for as long as a scan session runs.
         self.sleep_blocker.start()
@@ -1586,6 +1632,7 @@ class TaskAssistant:
         # with the other caches; the next cycle reads the screen again.
         self.last_fast_scan = None
         self.last_fast_scan_time = 0.0
+        self.last_fast_scan_sample = None
         self.last_frame_sample = None
 
     def request_scan_refresh(self, reason: str = "Switched tabs"):
@@ -1635,11 +1682,34 @@ class TaskAssistant:
         except Exception:
             pass
 
+    def allow_e_prompt(self, prompt: Optional[str], now: float) -> bool:
+        """Return whether a labelled E prompt may run after a copy task.
+
+        The Ctrl+C reply completes the copy task, so an E prompt still fading
+        in right after it is skipped briefly. A fresh phone prompt or any
+        prompt that persists past the transition is a new interaction.
+        """
+        if not self.copy_task_completed:
+            return True
+        if not prompt:
+            return False
+        prompt_text = norm(prompt)
+        if (
+            "answer call" in prompt_text
+            or "answer email" in prompt_text
+            or now - self.copy_task_completed_at >= COPY_TASK_E_GRACE_SECONDS
+        ):
+            self.copy_task_completed = False
+            self.copy_task_completed_at = 0.0
+            return True
+        return False
+
     def reset_scan_state(self, message: str):
         """Drop cached crops and retry state after a long unproductive stretch."""
         self.clear_scan_caches()
         self.pending_monitor_interaction = False
         self.copy_task_completed = False
+        self.copy_task_completed_at = 0.0
         self.e_prompt_latched = False
         self.last_e_prompt = ""
         self.emit(message)
@@ -1797,13 +1867,18 @@ class TaskAssistant:
         """
         previous = self.last_fast_scan
         sample = sample_frame_region(image)
-        score = frame_change_score(self.last_frame_sample, sample)
+        # Compare against the frame the cached scan was read from, not the frame
+        # before this one. Against the previous frame a prompt that fades in, or
+        # a badge that is only a few dozen pixels, changes too little per cycle
+        # to ever cross the threshold, so the gate kept reusing a stale snapshot
+        # and the prompt was missed until the next heartbeat.
+        changed = frame_change_count(self.last_fast_scan_sample, sample)
         self.last_frame_sample = sample
         if not self.fast_ocr.ready or previous is None or previous.snapshot is None:
             return None
         if time.monotonic() - self.last_fast_scan_time >= FRAME_GATE_HEARTBEAT_SECONDS:
             return None
-        if score >= FRAME_GATE_CHANGE_THRESHOLD:
+        if changed is None or changed > FRAME_GATE_MAX_CHANGED_SAMPLES:
             return None
         self.frame_gate_skips += 1
         return ScanResult(
@@ -1816,9 +1891,10 @@ class TaskAssistant:
         )
 
     def note_fast_scan(self, scan: ScanResult):
-        """Remember a fresh fast scan so an unchanged frame can reuse it."""
+        """Remember a fresh fast scan and the frame sample it was read from."""
         self.last_fast_scan = scan
         self.last_fast_scan_time = time.monotonic()
+        self.last_fast_scan_sample = self.last_frame_sample
 
     def click(self, point, snapshot: OCRSnapshot, label: str, category: str = "") -> bool:
         if not self.get_automatic():
@@ -2252,6 +2328,7 @@ class TaskAssistant:
             if point and self.click(point, snapshot, "Ctrl+C", "copy"):
                 self.pending_monitor_interaction = False
                 self.copy_task_completed = True
+                self.copy_task_completed_at = time.monotonic()
                 self.emit("Ctrl+C selected. Copy task complete; skipping E interaction.")
                 self.note_response_click(signature)
             else:
@@ -2463,13 +2540,16 @@ class TaskAssistant:
         )
         retry_limit = E_MAX_ATTEMPTS
 
-        def lost_roblox_focus() -> bool:
-            if sys.platform == "win32":
-                return not frontmost_app_is_roblox()
-            return (
-                target_process_id is not None
-                and frontmost_roblox_process_id() != target_process_id
-            )
+        def focus_state() -> Optional[bool]:
+            """True when Roblox is in front, False when another app is, None if unknown."""
+            state, pid = foreground_roblox_state()
+            if state is None:
+                return None
+            if not state:
+                return False
+            if target_process_id is not None and pid is not None and pid != target_process_id:
+                return False
+            return True
 
         while attempt < retry_limit and not self.stop_event.is_set():
             attempt += 1
@@ -2491,7 +2571,14 @@ class TaskAssistant:
                 # hold, so this hold is not a latency budget to trim; releasing
                 # early cancels the interaction. It is still released
                 # immediately if the user stops the scanner, turns off
-                # Automatic actions, or moves focus away from Roblox.
+                # Automatic actions, or another app takes the foreground.
+                #
+                # An unreadable foreground app (elevated Roblox, a UAC prompt, a
+                # transient query failure) is not the same as losing focus: a
+                # single failed query used to release E mid-hold and the key
+                # never registered. Unknown is tolerated for a moment, then
+                # treated as lost so E cannot sit held in someone else's window.
+                unknown_since = None
                 while time.monotonic() - started < E_HOLD_MIN_SECONDS:
                     if self.stop_event.is_set():
                         break
@@ -2501,9 +2588,20 @@ class TaskAssistant:
                             "Automatic actions were turned off while E was held; releasing E immediately."
                         )
                         break
-                    if lost_roblox_focus():
+                    state = focus_state()
+                    if state is False:
                         self.emit("Roblox lost foreground focus; releasing E immediately.")
                         break
+                    if state is None:
+                        if unknown_since is None:
+                            unknown_since = time.monotonic()
+                        elif time.monotonic() - unknown_since >= E_HOLD_UNKNOWN_FOCUS_SECONDS:
+                            self.emit(
+                                "Could not confirm Roblox still had focus; releasing E."
+                            )
+                            break
+                    else:
+                        unknown_since = None
                     time.sleep(min(
                         0.10,
                         E_HOLD_MIN_SECONDS - (time.monotonic() - started),
@@ -2908,13 +3006,6 @@ class TaskAssistant:
                 if self.afk_mode and prompt:
                     self.cache_e_prompt_roi(snapshot, prompt)
 
-                # Ctrl+C completes the copy prompt itself, but a newly returned
-                # phone prompt is a fresh interaction even if it appeared
-                # without an OCR-visible blank frame in between.
-                prompt_text = norm(prompt or "")
-                if "answer call" in prompt_text or "answer email" in prompt_text:
-                    self.copy_task_completed = False
-
                 # Reset retry state when a prompt disappears or the dialogue advances.
                 if not prompt and self.e_retry_signature:
                     self.e_retry_signature = ""
@@ -2962,6 +3053,7 @@ class TaskAssistant:
                     # trigger the E prompt that may appear after its dialogue.
                     if category != "copy" and self.copy_task_completed:
                         self.copy_task_completed = False
+                        self.copy_task_completed_at = 0.0
                     if self.stable(category, snapshot.text):
                         self.handle_dialogue(snapshot, category)
                 else:
@@ -2971,7 +3063,7 @@ class TaskAssistant:
 
                 # At the desk, email/call prompts still need their E badge and
                 # a supported label before opening the next request.
-                if prompt and not visible and not self.copy_task_completed:
+                if prompt and not visible and self.allow_e_prompt(prompt, now):
                     self.handle_e(prompt)
 
             except pytesseract.pytesseract.TesseractNotFoundError:

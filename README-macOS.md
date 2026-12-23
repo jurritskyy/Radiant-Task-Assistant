@@ -118,7 +118,7 @@ To build locally, run `build_macos_app.command` to create `dist/Radiant Task Ass
 
 ## Release notes
 
-The app includes a **Changelog** button at the bottom of the main window. The full release history is also in [CHANGELOG.md](CHANGELOG.md).
+The app includes a **Changelog** button at the bottom of the main window. Its **Pre-release history** link opens the detailed pre-1.0 notes on a separate page. The same notes are also in [CHANGELOG.md](CHANGELOG.md) and [CHANGELOG-PRE-RELEASE.md](CHANGELOG-PRE-RELEASE.md).
 
 ## Updating
 

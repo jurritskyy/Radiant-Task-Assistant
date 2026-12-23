@@ -51,7 +51,7 @@
 3. Select **Start task scanning**, or use the **Autoclicker** or **Macro Recorder** tab for those tools.
 4. Watch **Current Activity** for detections and wait states, and open the **Activity Log** when you need details.
 
-See [CHANGELOG.md](CHANGELOG.md) for release notes.
+See [CHANGELOG.md](CHANGELOG.md) for release notes and [CHANGELOG-PRE-RELEASE.md](CHANGELOG-PRE-RELEASE.md) for detailed pre-1.0 development history.
 
 ## Updating
 
@@ -66,5 +66,3 @@ Please open a [GitHub issue](https://github.com/jurritskyy/Radiant-Task-Assistan
 RTA is released under the [MIT License](LICENSE).
 
 The license covers the source code. The "Radiant Task Assistant" name and logo are not licensed, so forks and reuploads should ship under their own name and icon.
-
-Code contributions require signing the [Contributor License Agreement](CLA.md); see [CONTRIBUTING.md](CONTRIBUTING.md) for the one-comment process.
