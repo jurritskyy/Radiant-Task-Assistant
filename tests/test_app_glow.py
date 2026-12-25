@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtWidgets import QApplication
 
 import roblox_task_assistant_qt as qt
@@ -72,6 +73,39 @@ class GlowAccentTests(unittest.TestCase):
         self.app.processEvents()
         self.assertFalse(badge._timer.isActive())
         badge.deleteLater()
+
+    def test_active_status_badge_does_not_clip_recording_label(self):
+        badge = qt.StatusBadge("●  Recording")
+        badge.setFixedSize(118, 40)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        badge.ensurePolished()
+        badge._glow_level = 1.0
+        plain = qt.FadeLabel("●  Recording", objectName="statusBadge", pill=True)
+        plain.setFixedSize(118, 40)
+        plain.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        plain.ensurePolished()
+
+        def render(widget):
+            image = QImage(118, 40, QImage.Format.Format_ARGB32_Premultiplied)
+            image.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(image)
+            painter.setFont(widget.font())
+            painter.setPen(widget.palette().color(widget.foregroundRole()))
+            widget._paint_text(painter)
+            painter.end()
+            return image
+
+        def right_edge(image):
+            return max(
+                x
+                for x in range(image.width())
+                for y in range(image.height())
+                if QColor.fromRgba(image.pixel(x, y)).alpha() > 0
+            )
+
+        self.assertEqual(right_edge(render(badge)), right_edge(render(plain)))
+        badge.deleteLater()
+        plain.deleteLater()
 
     def test_window_header_and_cards_use_glow_accents(self):
         settings = _FakeSettings({"developer_tools_enabled": True})
