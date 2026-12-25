@@ -94,6 +94,29 @@ class DeveloperControlsAnimationTests(unittest.TestCase):
         self.assertIsNone(restart.graphicsEffect())
         self.assertNotIn(clip, window._developer_content_animations)
 
+    def test_reversing_collapse_resumes_from_current_height(self):
+        window = self._window(True)
+        clip = window.automatic_clip
+        expanded_height = clip.height()
+
+        window.developer_check.setChecked(False)
+        QTest.qWait(160)
+        interrupted_height = clip.height()
+        self.assertGreater(interrupted_height, 0)
+        self.assertLess(interrupted_height, expanded_height)
+
+        window.developer_check.setChecked(True)
+        self.app.processEvents()
+        self.assertIn(clip, window._developer_content_animations)
+        self.assertLessEqual(abs(clip.height() - interrupted_height), 1)
+        self.assertLessEqual(clip.maximumHeight(), interrupted_height + 1)
+
+        QTest.qWait(400)
+        self.assertTrue(clip.isVisible())
+        self.assertEqual(clip.height(), expanded_height)
+        self.assertEqual(clip.maximumHeight(), 16777215)
+        self.assertNotIn(clip, window._developer_content_animations)
+
     def test_inactive_tab_sections_update_without_waiting_for_animation(self):
         window = self._window(True)
         window.open_tab("Autoclicker")

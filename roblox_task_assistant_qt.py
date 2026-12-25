@@ -113,7 +113,7 @@ from PySide6.QtWidgets import (
     QStackedLayout, QStackedWidget, QTextBrowser, QTextEdit, QVBoxLayout, QWidget, QSizePolicy,
     QSpinBox, QComboBox, QRadioButton, QButtonGroup, QSlider, QStyle, QStyleOptionSlider,
 )
-from PySide6.QtCore import QRect, QRectF
+from PySide6.QtCore import QPointF, QRect, QRectF
 
 from roblox_task_assistant import (
     APP_NAME, APP_VERSION, MACOS_BUNDLE_ID, TaskAssistant,
@@ -1070,24 +1070,157 @@ class FadeLabel(QLabel):
 
     textAlpha = Property(float, _get_fade_alpha, _set_fade_alpha)
 
+    def _paint_pill_background(self, painter):
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(18, 12, 28, 145))
+        painter.drawRoundedRect(QRectF(self.rect()), 17, 17)
+
     def paintEvent(self, event):
         if self._fade_alpha >= 0.999 and not self._pill:
             super().paintEvent(event)
             return
         painter = QPainter(self)
         if self._pill:
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(18, 12, 28, 145))
-            painter.drawRoundedRect(QRectF(self.rect()), 17, 17)
+            self._paint_pill_background(painter)
         painter.setOpacity(self._fade_alpha)
         painter.setFont(self.font())
         painter.setPen(self.palette().color(self.foregroundRole()))
+        self._paint_text(painter)
+        painter.end()
+
+    def _paint_text(self, painter):
         flags = int(self.alignment().value)
         if self.wordWrap():
             flags |= int(Qt.TextFlag.TextWordWrap.value)
         painter.drawText(self.contentsRect(), flags, self.text())
-        painter.end()
+
+
+class StatusBadge(FadeLabel):
+    """Status pill with the splash-style violet glow while work is active."""
+
+    ACTIVE_LABELS = {
+        "Running", "Stopping", "Restarting", "Recording", "Playing", "Starting",
+    }
+    UPDATE_MS = 45
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, objectName="statusBadge", pill=True, parent=parent)
+        self._glow_active = False
+        self._glow_level = 0.0
+        self._glow_clock = time.monotonic()
+        self._timer = QTimer(self)
+        self._timer.setInterval(self.UPDATE_MS)
+        self._timer.timeout.connect(self._advance_glow)
+
+    def set_active(self, active):
+        active = bool(active)
+        if active == self._glow_active:
+            return
+        self._glow_active = active
+        if active:
+            self._glow_clock = time.monotonic()
+        if self.isVisible() and not self._timer.isActive():
+            self._timer.start()
+        self.update()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if (self._glow_active or self._glow_level > 0.001) and not self._timer.isActive():
+            self._timer.start()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._timer.stop()
+
+    def _advance_glow(self):
+        target = 1.0 if self._glow_active else 0.0
+        if abs(target - self._glow_level) > 0.004:
+            self._glow_level += (target - self._glow_level) * 0.22
+        else:
+            self._glow_level = target
+        if not self._glow_active and self._glow_level <= 0.004:
+            self._glow_level = 0.0
+            self._timer.stop()
+        self.update()
+
+    def _paint_pill_background(self, painter):
+        super()._paint_pill_background(painter)
+        if self._glow_level <= 0.001:
+            return
+        bounds = QRectF(self.rect())
+        elapsed = time.monotonic() - self._glow_clock
+        pulse = 0.5 + 0.5 * math.sin(elapsed * 2.4)
+        level = self._glow_level
+        glow = QRadialGradient(bounds.center(), self.width() * 0.62)
+        glow.setColorAt(
+            0.0, QColor(168, 121, 255, round((85 + 50 * pulse) * level))
+        )
+        glow.setColorAt(
+            0.55, QColor(139, 92, 246, round((42 + 26 * pulse) * level))
+        )
+        glow.setColorAt(1.0, QColor(139, 92, 246, 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(glow)
+        painter.drawRoundedRect(bounds, 17, 17)
+        rim = QColor(214, 190, 255, round((80 + 100 * pulse) * level))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(rim, 1.1))
+        painter.drawRoundedRect(bounds.adjusted(0.55, 0.55, -0.55, -0.55), 16.5, 16.5)
+
+    def _paint_text(self, painter):
+        text = self.text()
+        alignment = int(self.alignment().value)
+        if (
+            self._glow_level <= 0.001
+            or not text.startswith("●")
+            or self.wordWrap()
+            or not (alignment & int(Qt.AlignmentFlag.AlignHCenter.value))
+        ):
+            super()._paint_text(painter)
+            return
+        bounds = QRectF(self.contentsRect())
+        metrics = painter.fontMetrics()
+        full_width = metrics.horizontalAdvance(text)
+        dot = "●"
+        dot_width = metrics.horizontalAdvance(dot)
+        left = bounds.x() + max(0.0, (bounds.width() - full_width) / 2.0)
+        elapsed = time.monotonic() - self._glow_clock
+        pulse = 0.5 + 0.5 * math.sin(elapsed * 2.4)
+        level = self._glow_level
+        center = QPointF(left + dot_width / 2.0, bounds.center().y())
+        radius = 8.0 + 2.5 * pulse
+        halo = QRadialGradient(center, radius)
+        halo.setColorAt(
+            0.0, QColor(180, 140, 255, round((150 + 70 * pulse) * level))
+        )
+        halo.setColorAt(
+            0.55, QColor(139, 92, 246, round((70 + 40 * pulse) * level))
+        )
+        halo.setColorAt(1.0, QColor(139, 92, 246, 0))
+        painter.save()
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(halo)
+        painter.drawEllipse(center, radius, radius)
+        painter.restore()
+        normal = painter.pen().color()
+        active = _blend_color(QColor(167, 139, 250), QColor(216, 180, 254), pulse)
+        painter.setPen(_blend_color(normal, active, level))
+        flags = int(Qt.AlignmentFlag.AlignLeft.value) | int(Qt.AlignmentFlag.AlignVCenter.value)
+        painter.drawText(
+            QRectF(left, bounds.y(), dot_width, bounds.height()), flags, dot
+        )
+        painter.setPen(normal)
+        painter.drawText(
+            QRectF(
+                left + dot_width,
+                bounds.y(),
+                bounds.width() - left - dot_width,
+                bounds.height(),
+            ),
+            flags,
+            text[1:],
+        )
 
 
 class HoverRestartButton(QPushButton):
@@ -1179,6 +1312,27 @@ def _generate_stars(count, rng):
     ]
 
 
+def _blend_color(first, second, amount):
+    amount = max(0.0, min(1.0, float(amount)))
+    return QColor(
+        round(first.red() + (second.red() - first.red()) * amount),
+        round(first.green() + (second.green() - first.green()) * amount),
+        round(first.blue() + (second.blue() - first.blue()) * amount),
+        round(first.alpha() + (second.alpha() - first.alpha()) * amount),
+    )
+
+
+def _paint_pulse_glow(painter, center, radius, pulse):
+    """Paint the soft violet halo used by the splash logo and header accents."""
+    glow = QRadialGradient(center, radius)
+    glow.setColorAt(0.0, QColor(168, 121, 255, round(95 + 45 * pulse)))
+    glow.setColorAt(0.55, QColor(139, 92, 246, round(35 + 22 * pulse)))
+    glow.setColorAt(1.0, QColor(139, 92, 246, 0))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(glow)
+    painter.drawEllipse(center, radius, radius)
+
+
 class StarBackdrop(QWidget):
     """Paint a midnight gradient and a randomized, gently twinkling star field."""
     STAR_COUNT = 240
@@ -1214,8 +1368,26 @@ class StarBackdrop(QWidget):
         gradient.setColorAt(0.0, QColor("#100B1A"))
         gradient.setColorAt(1.0, QColor("#1B1227"))
         painter.fillRect(self.rect(), gradient)
-        painter.setPen(Qt.PenStyle.NoPen)
         elapsed = time.monotonic() - self._started
+        width = max(1, self.width())
+        height = max(1, self.height())
+        span = max(width, height)
+        painter.setPen(Qt.PenStyle.NoPen)
+        # Broad, slow violet auras echo the splash halo across every page.
+        auras = (
+            (QPointF(width * 0.10, height * 0.04), span * 0.50,
+             0.5 + 0.5 * math.sin(elapsed * 0.55), 34, 18),
+            (QPointF(width * 0.92, height * 0.94), span * 0.55,
+             0.5 + 0.5 * math.sin(elapsed * 0.43 + 2.2), 28, 14),
+        )
+        for center, radius, pulse, core_alpha, mid_alpha in auras:
+            strength = 0.55 + 0.45 * pulse
+            aura = QRadialGradient(center, radius)
+            aura.setColorAt(0.0, QColor(168, 121, 255, round(core_alpha * strength)))
+            aura.setColorAt(0.5, QColor(139, 92, 246, round(mid_alpha * strength)))
+            aura.setColorAt(1.0, QColor(139, 92, 246, 0))
+            painter.setBrush(aura)
+            painter.drawEllipse(center, radius, radius)
         for (x, y, radius, alpha), phase, speed in zip(
             self.stars, self._star_phases, self._star_speeds
         ):
@@ -1224,8 +1396,57 @@ class StarBackdrop(QWidget):
             twinkle = 0.78 + 0.22 * math.sin(elapsed * speed + phase)
             painter.setBrush(QColor(190, 165, 225, max(14, round(alpha * twinkle))))
             diameter = max(1, round(radius * 2))
-            cx, cy = int(x * self.width()), int(y * self.height())
+            cx, cy = int(x * width), int(y * height)
             painter.drawEllipse(cx - diameter // 2, cy - diameter // 2, diameter, diameter)
+        painter.end()
+
+
+class GlowLogo(QWidget):
+    """Header app mark with the same slow pulsing halo as the boot splash."""
+
+    UPDATE_MS = 45
+    LOGO_SIZE = 30
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setFixedSize(42, 42)
+        app_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+        self._logo = QPixmap(str(app_root / "assets" / "RTA-transparent.png"))
+        self._started = time.monotonic()
+        self._timer = QTimer(self)
+        self._timer.setInterval(self.UPDATE_MS)
+        self._timer.timeout.connect(self.update)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._timer.isActive():
+            self._started = time.monotonic()
+            self._timer.start()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._timer.stop()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        elapsed = time.monotonic() - self._started
+        pulse = 0.5 + 0.5 * math.sin(elapsed * 2.4)
+        center = QPointF(self.width() / 2, self.height() / 2)
+        radius = 18.0 + 4.0 * pulse
+        _paint_pulse_glow(painter, center, radius, pulse)
+        if not self._logo.isNull():
+            scale = 1.0 + 0.03 * math.sin(elapsed * 3.2)
+            size = self.LOGO_SIZE * scale
+            painter.save()
+            painter.translate(center)
+            painter.drawPixmap(
+                QRectF(-size / 2, -size / 2, size, size),
+                self._logo,
+                QRectF(self._logo.rect()),
+            )
+            painter.restore()
         painter.end()
 
 
@@ -1937,6 +2158,7 @@ class TaskAssistantWindow(QMainWindow):
         self._relaunching_for_permission_repair = False
         self._scanner_status = "Stopped"
         self.status_badges = []
+        self.header_logos = []
         self.main_header_subtitle = None
         self.restart_buttons = []
         self.header_layouts = []
@@ -2329,6 +2551,9 @@ class TaskAssistantWindow(QMainWindow):
         header.setFixedHeight(78)
         header_row = QHBoxLayout(header)
         header_row.setContentsMargins(20, 12, 18, 12)
+        header_logo = GlowLogo()
+        self.header_logos.append(header_logo)
+        header_row.addWidget(header_logo, 0, Qt.AlignmentFlag.AlignVCenter)
         if back_button is not None:
             header_row.addWidget(back_button)
         title_col = QVBoxLayout()
@@ -2372,7 +2597,7 @@ class TaskAssistantWindow(QMainWindow):
         restart_slot_layout.addWidget(
             restart, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
-        status = FadeLabel(f"●  {self._scanner_status}", objectName="statusBadge", pill=True)
+        status = StatusBadge(f"●  {self._scanner_status}")
         status.setFixedSize(118, 40)
         status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         controls = QWidget(header)
@@ -3491,10 +3716,20 @@ class TaskAssistantWindow(QMainWindow):
         recording = self.macro_recording
         playing = self.macro_playing
         has_recording = bool(self.macro_events)
-        self.macro_start_record_button.setEnabled(not recording and not playing)
-        self.macro_stop_record_button.setEnabled(recording)
-        self.macro_play_button.setEnabled(has_recording and not recording and not playing)
-        self.macro_stop_playback_button.setEnabled(playing)
+        self._apply_button_states(
+            (
+                self.macro_start_record_button,
+                self.macro_stop_record_button,
+                self.macro_play_button,
+                self.macro_stop_playback_button,
+            ),
+            (
+                not recording and not playing,
+                recording,
+                has_recording and not recording and not playing,
+                playing,
+            ),
+        )
         self.macro_save_button.setEnabled(has_recording and not recording and not playing)
         self.macro_load_button.setEnabled(not recording and not playing)
         self.macro_clear_button.setEnabled(has_recording and not recording and not playing)
@@ -4810,6 +5045,37 @@ class TaskAssistantWindow(QMainWindow):
         hours, minutes, seconds, milliseconds = (field.value() for field in self.interval_fields)
         return max(1, (((hours * 60 + minutes) * 60 + seconds) * 1000) + milliseconds)
 
+    def _apply_button_states(self, buttons, desired):
+        """Apply enabled states without letting focus jump to a distant log.
+
+        Disabling the focused button makes Qt advance focus to the next
+        focusable widget, which can be a read-only Activity Log far below the
+        fold and drag the page scroll area down with it. Enable the buttons
+        that are becoming available first, then hand focus to one of them
+        before disabling the focused button.
+        """
+        states = list(zip(buttons, (bool(enabled) for enabled in desired)))
+        focused = self.focusWidget()
+        for button, enabled in states:
+            if enabled:
+                button.setEnabled(True)
+        for button, enabled in states:
+            if enabled:
+                continue
+            if button is focused:
+                fallback = next(
+                    (
+                        other for other, other_enabled in states
+                        if other_enabled and other is not button
+                    ),
+                    None,
+                )
+                if fallback is not None:
+                    fallback.setFocus(Qt.FocusReason.OtherFocusReason)
+                else:
+                    button.clearFocus()
+            button.setEnabled(False)
+
     def start_autoclicker(self):
         if self.autoclicker_running:
             return
@@ -4820,9 +5086,13 @@ class TaskAssistantWindow(QMainWindow):
         self.autoclicker_running = True
         self.autoclicker_focus_paused = False
         self.autoclick_count = 0
+        self._program_active_seconds["Autoclicker"] = 0.0
+        self._refresh_uptime_labels()
         self._update_status_badge()
-        self.autoclick_start_button.setEnabled(False)
-        self.autoclick_stop_button.setEnabled(True)
+        self._apply_button_states(
+            (self.autoclick_start_button, self.autoclick_stop_button),
+            (False, True),
+        )
         mode = "clicking" if self.automatic else "monitor-only (no clicks sent)"
         self._autoclick_log_event(f"Started in {mode} mode.")
         self._autoclick_tick()
@@ -4833,10 +5103,16 @@ class TaskAssistantWindow(QMainWindow):
         self.autoclicker_running = False
         self.autoclicker_focus_paused = False
         self.autoclick_timer.stop()
+        self._program_active_seconds["Autoclicker"] = 0.0
+        self._refresh_uptime_labels()
         self._update_status_badge()
-        self.autoclick_start_button.setEnabled(True)
-        self.autoclick_stop_button.setEnabled(False)
-        self._autoclick_log_event(reason or f"Stopped after {self.autoclick_count} scheduled click(s).")
+        self._apply_button_states(
+            (self.autoclick_start_button, self.autoclick_stop_button),
+            (True, False),
+        )
+        if not isinstance(reason, str) or not reason:
+            reason = f"Stopped after {self.autoclick_count} scheduled click(s)."
+        self._autoclick_log_event(reason)
 
     def _autoclick_log_event(self, message):
         if not hasattr(self, "autoclick_log"):
@@ -5521,9 +5797,9 @@ class TaskAssistantWindow(QMainWindow):
         if heading:
             card_layout.addWidget(QLabel(heading, objectName="sectionTitle"))
         shadow = QGraphicsDropShadowEffect(card)
-        shadow.setBlurRadius(16)
-        shadow.setOffset(0, 3)
-        shadow.setColor(QColor(0, 0, 0, 45))
+        shadow.setBlurRadius(20)
+        shadow.setOffset(0, 4)
+        shadow.setColor(QColor(139, 92, 246, 62))
         card.setGraphicsEffect(shadow)
         parent_layout.addWidget(card)
         return card
@@ -5722,6 +5998,8 @@ class TaskAssistantWindow(QMainWindow):
             ):
                 responsive_row.setDirection(direction)
         compact_window = self.width() < 720
+        for logo in self.header_logos:
+            logo.setVisible(not compact_window)
         for header_row, controls, header, status in self.header_layouts:
             # Keep status/restart beside the title at compact widths instead
             # of dropping the status badge onto a second row.
@@ -5820,7 +6098,9 @@ class TaskAssistantWindow(QMainWindow):
             and parent is not None
             and parent.isVisibleTo(self)
         )
-        if not context_visible or clip.isHidden() == (not visible):
+        if not context_visible or (
+            previous is None and clip.isHidden() == (not visible)
+        ):
             clip.setMinimumHeight(0)
             clip.setMaximumHeight(16777215)
             if inner is not None:
@@ -6406,8 +6686,10 @@ class TaskAssistantWindow(QMainWindow):
     def _set_status(self, text):
         self._scanner_status = text
         self._update_status_badge()
-        self.start_button.setEnabled(text not in {"Running", "Stopping"})
-        self.stop_button.setEnabled(text == "Running")
+        self._apply_button_states(
+            (self.start_button, self.stop_button),
+            (text not in {"Running", "Stopping"}, text == "Running"),
+        )
 
     def _fade_label_text(self, label, text, *, out_ms=90, in_ms=170):
         """Swap a label's text and fade it in place without moving the layout.
@@ -6467,6 +6749,8 @@ class TaskAssistantWindow(QMainWindow):
         else:
             text = self._scanner_status
         for badge in getattr(self, "status_badges", []):
+            if hasattr(badge, "set_active"):
+                badge.set_active(text in StatusBadge.ACTIVE_LABELS)
             self._fade_label_text(badge, f"●  {text}", out_ms=70, in_ms=150)
 
     def _scanner_is_active(self):
@@ -6501,7 +6785,7 @@ class TaskAssistantWindow(QMainWindow):
         }
         tooltips = {
             "Desk Assistant": "Total time task scanning has been running this session.",
-            "Autoclicker": "Total time the autoclicker has been running this session.",
+            "Autoclicker": "Time the autoclicker has been running in the current run.",
             "Macro Recorder": "Total time recording or playing macros this session.",
         }
         session = uptime_clock_text(now - self._session_started_at)

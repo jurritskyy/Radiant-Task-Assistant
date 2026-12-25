@@ -32,12 +32,14 @@ Release notes for Radiant Task Assistant. Versions before 1.0.0 were private dev
 
 - Shows detailed pre-1.0 history on its own page, opened from the Changelog's Pre-release history link, with the full notes bundled in `CHANGELOG-PRE-RELEASE.md`.
 - Adds a randomized field of 240 background stars that changes on every launch and twinkles gently. The startup splash gets its own twinkling starfield, pulsing logo glow, and smooth progress bar tied to real startup stages, with at least 1.4 seconds on screen.
-- Restores the Developer tools transition, with developer-only sections expanding and collapsing smoothly and Restart buttons fading in and out.
+- Brings the startup glow into the main window: a pulsing halo behind the header logo, soft violet auras around cards and across the backdrop, and a status pill that lights up while scanning, recording, or playing.
+- Restores the Developer tools transition, with developer-only sections expanding, collapsing, and reversing direction smoothly and Restart buttons fading in and out.
 - Keeps the whole session's Activity Log. Recent messages still appear instantly, while a **Load earlier** button brings older entries back instead of discarding them.
 - Preserves your scroll position when loading earlier messages, and stops new messages from moving the view while you are scrolled up.
 - Unifies Activity Log and Developer tools labels across all three tabs, with even card spacing on the Autoclicker tab.
 - Smoothes fades for the status badge, Current Activity, and header subtitle without shifting text or layout, crossfades page switches over a fully laid-out view, and keeps dialogs centered while they fade in.
 - Gives the header uptime clocks fixed-width tabular digits so they do not jitter every second, and keeps Sound effects cards closed on inactive tabs when SFX is turned off.
+- Keeps the page from scrolling to the bottom when starting or stopping the autoclicker or scan controls, and resets the autoclicker header clock when a run starts or stops.
 
 ### Project
 
