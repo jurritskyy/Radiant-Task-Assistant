@@ -577,6 +577,67 @@ def windows_shell_execute_runas(
     return False, detail + "."
 
 
+def macos_capture_display(quartz) -> tuple[int, Optional[tuple[int, int, int, int]]]:
+    """Return (display_id, rect) for the display holding the Roblox window.
+
+    The Windows path already screenshots the monitor with the Roblox window;
+    doing the same on macOS keeps scans and clicks correct when Roblox runs on
+    a secondary display. rect is the display's (left, top, width, height) in
+    screen points, the same space clicks use; (main display, None) keeps the
+    previous main-display fallback when window or display info is unavailable.
+    """
+    main = quartz.CGMainDisplayID()
+    try:
+        windows = quartz.CGWindowListCopyWindowInfo(
+            quartz.kCGWindowListOptionOnScreenOnly
+            | quartz.kCGWindowListExcludeDesktopElements,
+            quartz.kCGNullWindowID,
+        ) or []
+    except Exception:
+        windows = []
+    center = None
+    best_area = 0.0
+    for window in windows:
+        try:
+            owner = str(window.get(quartz.kCGWindowOwnerName, "") or "")
+            if "roblox" not in owner.lower():
+                continue
+            bounds = window.get(quartz.kCGWindowBounds) or {}
+            width = float(bounds.get("Width", 0) or 0)
+            height = float(bounds.get("Height", 0) or 0)
+            left = float(bounds.get("X", 0) or 0)
+            top = float(bounds.get("Y", 0) or 0)
+        except Exception:
+            continue
+        if width < 40 or height < 40:
+            continue
+        area = width * height
+        if area > best_area:
+            best_area = area
+            center = (left + width / 2.0, top + height / 2.0)
+    if center is None:
+        return main, None
+    try:
+        result = quartz.CGGetActiveDisplayList(64, None, None)
+        ids = result[1] if len(result) > 1 and result[1] is not None else ()
+        count = int(result[2]) if len(result) > 2 and result[2] else len(ids)
+        for index in range(min(count, len(ids))):
+            display_id = int(ids[index])
+            bounds = quartz.CGDisplayBounds(display_id)
+            left, top = float(bounds.origin.x), float(bounds.origin.y)
+            width, height = float(bounds.size.width), float(bounds.size.height)
+            if width <= 0 or height <= 0:
+                continue
+            if left <= center[0] < left + width and top <= center[1] < top + height:
+                return display_id, (
+                    int(round(left)), int(round(top)),
+                    int(round(width)), int(round(height)),
+                )
+    except Exception:
+        return main, None
+    return main, None
+
+
 def capture_screen_with_rect() -> tuple[np.ndarray, Optional[tuple[int, int, int, int]]]:
     """Capture the active display and return its screen rect on Windows."""
     if sys.platform == "darwin":
@@ -601,10 +662,11 @@ def capture_screen_with_rect() -> tuple[np.ndarray, Optional[tuple[int, int, int
         from AppKit import NSBitmapImageRep
         from Foundation import NSAutoreleasePool
 
+        display_id, display_rect = macos_capture_display(Quartz)
         cg_image = bitmap = pixels = rgba = None
         pool = NSAutoreleasePool.alloc().init()
         try:
-            cg_image = Quartz.CGDisplayCreateImage(Quartz.CGMainDisplayID())
+            cg_image = Quartz.CGDisplayCreateImage(display_id)
             if cg_image is None:
                 raise RuntimeError("CoreGraphics could not capture the main display.")
             bitmap = NSBitmapImageRep.alloc().initWithCGImage_(cg_image)
@@ -617,7 +679,7 @@ def capture_screen_with_rect() -> tuple[np.ndarray, Optional[tuple[int, int, int
             rgba = pixels[:, :width * 4].reshape(height, width, 4)
             # cvtColor returns an owning copy, so it stays valid after the
             # bitmap, CGImage, and pool are released in the finally block.
-            return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR), None
+            return cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR), display_rect
         finally:
             rgba = pixels = bitmap = cg_image = None
             # Deallocating the pool drains it. Do not call pool.drain() too:

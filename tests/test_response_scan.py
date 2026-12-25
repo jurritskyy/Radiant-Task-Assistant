@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -402,6 +403,105 @@ class VisionHelperProtocolTests(unittest.TestCase):
             # A truncated body must be refused without crashing the helper.
             self.assertIn("decode", self._ask(helper, raw[:400]))
             self.assertIn("decode", self._ask(helper, b"\x09nonsense"))
+
+    def test_helper_accepts_a_trailing_quality_flag(self):
+        """The accurate flag rides after the pixels, where old helpers stop reading."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            helper = self._build(Path(temp_dir))
+            width, height = 240, 160
+            raw = struct.pack(">BII", 1, width, height) + bytes([180]) * (width * height)
+            self.assertNotIn("decode", self._ask(helper, raw))
+            self.assertNotIn("decode", self._ask(helper, raw + b"\x01"))
+            self.assertNotIn("decode", self._ask(helper, raw + b"\x00"))
+
+
+class AlternateReadingTests(unittest.TestCase):
+    def test_line_readings_add_one_word_substitutions(self):
+        words = [
+            rta.OCRWord("Will", 100, 300, 60, 24, 60, ("Wlll", "Wil")),
+            rta.OCRWord("do", 170, 300, 40, 24, 60),
+        ]
+        line = rta.group_words_into_lines(words, 8)[0]
+        readings = line.readings()
+        self.assertEqual(readings[0], "Will do")
+        self.assertIn("Wlll do", readings)
+        self.assertIn("Wil do", readings)
+        self.assertLessEqual(len(readings), 5)
+
+    def test_runner_up_reading_recovers_a_garbled_positive_reply(self):
+        words = [
+            rta.OCRWord("Wlll", 950, 590, 80, 24, 20, ("W", "Will")),
+            rta.OCRWord("do", 1040, 590, 50, 24, 20),
+        ]
+        lines = rta.group_words_into_lines(words, 8)
+        snapshot = rta.OCRSnapshot(
+            "\n".join(line.text for line in lines), words, IMAGE, (0, 0, 2000, 1000)
+        )
+        with mock.patch(
+            "roblox_task_assistant._find_button_bars", return_value=[]
+        ):
+            point = rta.find_response(snapshot, "desk", min_confidence=8)
+        self.assertIsNotNone(point)
+        self.assertNotEqual(rta.norm(point[2]), rta.norm(rta.INFERRED_POSITIVE_LABEL))
+
+    def test_runner_up_reading_recovers_a_garbled_task_category(self):
+        words = [
+            rta.OCRWord("Can", 700, 280, 60, 24, 60),
+            rta.OCRWord("you", 770, 280, 60, 24, 60),
+            rta.OCRWord("pint", 840, 280, 70, 24, 20, ("print",)),
+            rta.OCRWord("the", 920, 280, 60, 24, 60),
+            rta.OCRWord("report", 1000, 280, 90, 24, 60),
+        ]
+        lines = rta.group_words_into_lines(words, 8)
+        snapshot = rta.OCRSnapshot(
+            "\n".join(line.text for line in lines), words, IMAGE, (0, 0, 2000, 1000)
+        )
+        # "pint" is two edits from "print", outside the fuzzy word match, but
+        # the engine's runner-up reading identifies the walking task.
+        self.assertEqual(rta.classify_task(snapshot.text), "unknown")
+        self.assertEqual(rta.classify_snapshot_text(snapshot), "walking")
+
+    def test_garbled_prompt_labels_still_resolve(self):
+        cases = {
+            "Restart PC": "restart pc",
+            "Reslart PC": "restart pc",
+            "Open Email": "open email",
+            "open emaii": "open email",
+            "answar emall": "answer email",
+            "resend receipl": "resend receipt",
+        }
+        for reading, expected in cases.items():
+            self.assertEqual(rta.clean_prompt_label(reading), expected, reading)
+        # Ordinary dialogue or reply prose must never become an E label.
+        for text in (
+            "That sounds pretty complicated",
+            "I'm in the middle of something",
+            "Disputes is busy enough",
+            "the report was printed already",
+            "PC",
+        ):
+            self.assertIsNone(rta.clean_prompt_label(text), text)
+
+    def test_conjugated_prompt_like_prose_is_not_an_e_label(self):
+        for text in (
+            "Answering calls",
+            "Answered calls",
+            "Answers phone",
+            "Opened email",
+            "Opening emails",
+            "Restarted PC",
+            "Restarting workstation",
+            "Resending receipts",
+            "Resent receipts",
+        ):
+            self.assertIsNone(rta.clean_prompt_label(text), text)
+
+    def test_runner_up_readings_do_not_invent_a_category_without_alternatives(self):
+        words = [rta.OCRWord("random hud 99", 700, 280, 200, 24, 60)]
+        snapshot = rta.OCRSnapshot(
+            "random hud 99", words, IMAGE, (0, 0, 2000, 1000)
+        )
+        self.assertEqual(rta.classify_snapshot_text(snapshot), "unknown")
 
 
 @unittest.skipUnless(

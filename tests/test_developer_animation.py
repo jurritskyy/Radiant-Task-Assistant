@@ -138,6 +138,10 @@ class DeveloperControlsAnimationTests(unittest.TestCase):
         previous = None
         for _ in range(30):
             QTest.qWait(15)
+            # Deliver any pending layout request from the last animation tick
+            # before sampling, so a slow frame cannot compare new clip height
+            # with the previous card height.
+            self.app.processEvents()
             current = (
                 clip.height(), card.height(), log_clip.height(), content.height()
             )

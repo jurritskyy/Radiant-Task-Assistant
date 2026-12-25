@@ -17,6 +17,7 @@ class OCRWord:
     w: int
     h: int
     conf: float
+    alternatives: tuple[str, ...] = ()
 
     @property
     def right(self): return self.x + self.w
@@ -44,6 +45,29 @@ class OCRLine:
     def cy(self): return self.y + self.h // 2
     @property
     def bottom(self): return self.y + self.h
+
+    def readings(self) -> list[str]:
+        """Return the line text plus runner-up readings of its words.
+
+        Engines report their top guess only; for faint italic labels that guess
+        is often a garbled variant. Substituting one word at a time with its
+        runner-up gives the matchers a second chance without accepting a
+        reading that changed every word at once.
+        """
+        base = [word.text for word in self.words] or [self.text]
+        results = [self.text]
+        seen = {self.text}
+        for index, word in enumerate(self.words):
+            for alternative in word.alternatives[:2]:
+                tokens = list(base)
+                tokens[index] = alternative
+                candidate = " ".join(tokens)
+                if candidate not in seen:
+                    seen.add(candidate)
+                    results.append(candidate)
+            if len(results) >= 5:
+                break
+        return results
 
 
 @dataclass

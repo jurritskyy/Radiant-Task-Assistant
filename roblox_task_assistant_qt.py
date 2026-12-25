@@ -1937,20 +1937,27 @@ class BootSplash(QWidget):
 
 
 class UptimeBadge(QLabel):
-    """Header timer pill painted directly so its corners always stay round.
+    """Clickable header timer pill painted directly so its corners stay round.
 
     A stylesheet border-radius is unreliable on a short translucent QLabel, so
-    the pill is drawn here at exactly half the widget height.
+    the pill is drawn here at exactly half the widget height. Clicking it (or
+    pressing Enter/Space while focused) resets the active tab's timer.
     """
+
+    reset_requested = Signal()
 
     def __init__(self, text="", parent=None):
         super().__init__(text, parent)
         self.setObjectName("uptimeBadge")
+        self._hovered = False
+        self._pressed = False
         font = QFont(self.font())
         font.setPixelSize(10)
         font.setWeight(QFont.Weight.Bold)
         self.setFont(font)
         self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
     def sizeHint(self):
         base = super().sizeHint()
@@ -1961,16 +1968,70 @@ class UptimeBadge(QLabel):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         bounds = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         radius = min(bounds.height() / 2, 9.0)
-        painter.setPen(QPen(QColor(173, 139, 205, 75), 1))
-        painter.setBrush(QColor(18, 12, 28, 130))
+        highlighted = self._hovered or self._pressed or self.hasFocus()
+        painter.setPen(
+            QPen(QColor(190, 155, 235, 165) if highlighted else QColor(173, 139, 205, 75), 1)
+        )
+        painter.setBrush(
+            QColor(30, 20, 46, 185) if highlighted else QColor(18, 12, 28, 130)
+        )
         painter.drawRoundedRect(bounds, radius, radius)
-        painter.setPen(QColor("#D8C5F5"))
+        icon_rect = QRectF(bounds.x() + 5, bounds.y(), 13, bounds.height())
+        painter.setPen(QColor("#D8B4FE") if highlighted else QColor("#A78BFA"))
         painter.drawText(
-            bounds.adjusted(8, 0, -8, 0),
+            icon_rect,
+            Qt.AlignmentFlag.AlignCenter,
+            "↺",
+        )
+        painter.setPen(QColor("#F3ECFF") if highlighted else QColor("#D8C5F5"))
+        painter.drawText(
+            bounds.adjusted(20, 0, -8, 0),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
             self.text(),
         )
         painter.end()
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self._pressed = False
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(
+            event.position().toPoint()
+        ):
+            self._pressed = True
+            self.update()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        was_pressed = self._pressed and self.rect().contains(
+            event.position().toPoint()
+        )
+        self._pressed = False
+        self.update()
+        if was_pressed and event.button() == Qt.MouseButton.LeftButton:
+            self.reset_requested.emit()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (
+            Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space,
+        ):
+            self.reset_requested.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 class LogBuffer:
@@ -2428,9 +2489,10 @@ class TaskAssistantWindow(QMainWindow):
                 "Select Start task scanning and keep Roblox in front."
             )
             screen_reading = (
-                "Windows OCR reads the play area for fast full-frame scans, while Tesseract handles focused checks and fallback. "
-                "RTA finds standard Tesseract install locations automatically and can offer a winget install if it is missing. "
-                "Restart RTA after installing Tesseract."
+                "Windows OCR reads the play area for fast full-frame scans, and re-reads the task card and reply buttons "
+                "with a larger, more detailed crop whenever the fast pass misses them. Tesseract stays available as a "
+                "throttled fallback. RTA finds standard Tesseract install locations automatically and can offer a winget "
+                "install if it is missing. Restart RTA after installing Tesseract."
             )
         else:
             quick_start = (
@@ -2442,14 +2504,15 @@ class TaskAssistantWindow(QMainWindow):
                 "select Start task scanning, and keep Roblox in front."
             )
             screen_reading = (
-                "Apple Vision reads the play area for fast full-frame scans, while Tesseract handles focused checks and fallback. "
-                "RTA finds common Homebrew locations automatically and can offer an install when Tesseract is missing. "
-                "Restart RTA after installing Tesseract."
+                "Apple Vision reads the play area for fast full-frame scans, and re-reads the task card and reply buttons "
+                "with its accurate model whenever the fast pass misses them. Tesseract stays available as a throttled "
+                "fallback. RTA finds common Homebrew locations automatically and can offer an install when Tesseract is "
+                "missing. Restart RTA after installing Tesseract."
             )
         guide_items = (
             ("Quick start", quick_start),
             ("What you'll see", "Current Activity shows the latest detection or wait state. Developer tools reveals Automatic actions, shortcut and sound controls, the Restart button, and the Activity Log. If nothing is detected, confirm Roblox is in front and the task card or E prompt is fully visible."),
-            ("Finding tasks", "RTA checks the play area below the HUD for supported desk requests and labelled E prompts. When it finds one, it remembers the region so later checks are faster. If a cached crop misses, it scans the full play area again."),
+            ("Finding tasks", "RTA checks the play area below the HUD for supported desk requests and labelled E prompts. A still screen is not read again until it changes, so scanning stays light when nothing is happening. When it finds a task, it remembers the region so later checks are faster. If a cached crop misses, it scans the full play area again."),
             ("Screen reading", screen_reading),
             ("AFK mode", "Use AFK mode when the camera stays still. It checks cached monitor and phone crops first, then falls back to a full-area scan if neither matches. A successful full scan refreshes the cached crops."),
             ("Desk requests", "PC restarts, payment and checkout checks, chargebacks, merchant onboarding reminders, and receipt resends are handled at the desk. RTA selects a clearly positive reply, makes one quick scan for the task's E prompt, then sends the expected E hold even if the changing label is unreadable. At the desk it still waits for a supported Answer Call or Answer Email prompt before opening the next request."),
@@ -2571,8 +2634,9 @@ class TaskAssistantWindow(QMainWindow):
         subtitle_label = FadeLabel(subtitle, objectName="subtitle")
         subtitle_row.addWidget(subtitle_label, 1)
         uptime = UptimeBadge()
-        uptime.setAccessibleName("Program uptime")
-        uptime.setToolTip("Total active time for this program this session")
+        uptime.setAccessibleName("Program uptime; activate to reset")
+        uptime.setToolTip("Total active time for this tab. Click to reset.")
+        uptime.reset_requested.connect(self.reset_uptime)
         subtitle_row.addWidget(uptime, 0)
         session_uptime = QLabel("", objectName="sessionUptime")
         session_uptime.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -5955,7 +6019,7 @@ class TaskAssistantWindow(QMainWindow):
         every second, which read as constant jitter.
         """
         samples = (
-            (self.uptime_labels, 'Scanning 88:88:88', 20),
+            (self.uptime_labels, '↺ Scanning 88:88:88', 20),
             (self.session_uptime_labels, 'Up 88:88:88', 2),
         )
         for labels, sample, padding in samples:
@@ -6805,6 +6869,20 @@ class TaskAssistantWindow(QMainWindow):
             and not self.assistant.stop_event.is_set()
         )
 
+    def _uptime_tab_name(self):
+        tab = self.active_tab_name
+        if tab not in self._program_active_seconds:
+            tab = "Desk Assistant"
+        return tab
+
+    def reset_uptime(self, tab_name=None):
+        """Reset the active tab's header timer (or a named tab's)."""
+        tab = tab_name or self._uptime_tab_name()
+        if tab not in self._program_active_seconds:
+            return
+        self._program_active_seconds[tab] = 0.0
+        self._refresh_uptime_labels()
+
     def _tick_uptime(self, now=None):
         now = time.monotonic() if now is None else now
         elapsed = max(0.0, now - self._uptime_last_sample)
@@ -6819,18 +6897,22 @@ class TaskAssistantWindow(QMainWindow):
 
     def _refresh_uptime_labels(self, now=None):
         now = time.monotonic() if now is None else now
-        tab = self.active_tab_name
-        if tab not in self._program_active_seconds:
-            tab = "Desk Assistant"
+        tab = self._uptime_tab_name()
         metric_names = {
             "Desk Assistant": "Scanning",
             "Autoclicker": "Clicking",
             "Macro Recorder": "Active",
         }
         tooltips = {
-            "Desk Assistant": "Total time task scanning has been running this session.",
-            "Autoclicker": "Time the autoclicker has been running in the current run.",
-            "Macro Recorder": "Total time recording or playing macros this session.",
+            "Desk Assistant": (
+                "Total time task scanning has been running this session. Click to reset."
+            ),
+            "Autoclicker": (
+                "Time the autoclicker has been running in the current run. Click to reset."
+            ),
+            "Macro Recorder": (
+                "Total time recording or playing macros this session. Click to reset."
+            ),
         }
         session = uptime_clock_text(now - self._session_started_at)
         active = uptime_clock_text(self._program_active_seconds[tab])

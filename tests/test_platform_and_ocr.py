@@ -317,6 +317,109 @@ class WindowsMonitorSelectionTests(unittest.TestCase):
             )
 
 
+class MacOSMonitorSelectionTests(unittest.TestCase):
+    def _quartz(self, windows, displays, fail_window_list=False):
+        class Origin:
+            def __init__(self, x, y):
+                self.x, self.y = x, y
+
+        class Size:
+            def __init__(self, width, height):
+                self.width, self.height = width, height
+
+        class Rect:
+            def __init__(self, x, y, width, height):
+                self.origin = Origin(x, y)
+                self.size = Size(width, height)
+
+        class FakeQuartz:
+            kCGWindowListOptionOnScreenOnly = 1
+            kCGWindowListExcludeDesktopElements = 2
+            kCGNullWindowID = 0
+            kCGWindowOwnerName = "kCGWindowOwnerName"
+            kCGWindowBounds = "kCGWindowBounds"
+
+            @staticmethod
+            def CGMainDisplayID():
+                return 1
+
+            @staticmethod
+            def CGWindowListCopyWindowInfo(_options, _window_id):
+                if fail_window_list:
+                    raise RuntimeError("window server unavailable")
+                return windows
+
+            @staticmethod
+            def CGGetActiveDisplayList(_maximum, _output, _count):
+                ids = tuple(displays)
+                return 0, ids, len(ids)
+
+            @staticmethod
+            def CGDisplayBounds(display_id):
+                return Rect(*displays[display_id])
+
+        return FakeQuartz
+
+    @staticmethod
+    def _roblox_window(x, y, width, height, owner="Roblox"):
+        return {
+            "kCGWindowOwnerName": owner,
+            "kCGWindowBounds": {
+                "X": x, "Y": y, "Width": width, "Height": height,
+            },
+        }
+
+    def test_roblox_window_selects_its_secondary_display_and_rect(self):
+        displays = {
+            1: (0, 0, 1920, 1080),
+            2: (1920, 0, 2560, 1440),
+        }
+        quartz = self._quartz(
+            [self._roblox_window(3000, 200, 1200, 800)], displays
+        )
+        self.assertEqual(
+            rta_platform.macos_capture_display(quartz),
+            (2, (1920, 0, 2560, 1440)),
+        )
+
+    def test_largest_roblox_window_wins_and_small_windows_are_ignored(self):
+        displays = {
+            1: (0, 0, 1920, 1080),
+            2: (-1920, 0, 1920, 1080),
+        }
+        windows = [
+            self._roblox_window(100, 100, 800, 600),
+            self._roblox_window(-1500, 100, 1000, 700),
+            self._roblox_window(-1000, 200, 20, 20),
+            self._roblox_window(200, 200, 1600, 900, owner="Finder"),
+        ]
+        quartz = self._quartz(windows, displays)
+        self.assertEqual(
+            rta_platform.macos_capture_display(quartz),
+            (2, (-1920, 0, 1920, 1080)),
+        )
+
+    def test_missing_or_invalid_roblox_window_falls_back_to_main_display(self):
+        displays = {1: (0, 0, 1920, 1080)}
+        for windows in (
+            [],
+            [self._roblox_window(100, 100, 20, 20)],
+            [self._roblox_window(100, 100, 800, 600, owner="Finder")],
+        ):
+            with self.subTest(windows=windows):
+                quartz = self._quartz(windows, displays)
+                self.assertEqual(
+                    rta_platform.macos_capture_display(quartz), (1, None)
+                )
+        failing = self._quartz(
+            [self._roblox_window(100, 100, 800, 600)], displays,
+            fail_window_list=True,
+        )
+        self.assertEqual(
+            rta_platform.macos_capture_display(failing), (1, None)
+        )
+
+
 class WindowsUipiTests(unittest.TestCase):
     def test_elevated_foreground_with_non_elevated_rta_is_blocked(self):
         with patch.object(
@@ -494,6 +597,23 @@ class WindowsOcrHelperTests(unittest.TestCase):
         self.assertAlmostEqual(
             rta.windows_ocr_scale(3000, 2000, 1000),
             1000 / 3000,
+        )
+
+    def test_detailed_scale_upscales_larger_focused_crops(self):
+        # A 4K reply-card crop is above the normal large-crop cut-off, so it
+        # stays native for a full-frame pass; a detailed pass upscales it as
+        # far as the bitmap budget allows.
+        self.assertEqual(rta.windows_ocr_scale(3000, 1500, 0), 1.0)
+        detailed = rta.windows_ocr_scale(3000, 1500, 0, detailed=True)
+        self.assertGreater(detailed, 1.0)
+        self.assertLessEqual(detailed, rta_ocr.WINDOWS_OCR_MAX_SCALE)
+        budget = rta_ocr.WINDOWS_OCR_DETAILED_CROP_PIXELS
+        self.assertLessEqual(3000 * detailed * 1500 * detailed, budget * 1.01)
+        # Small crops already reach 2x, so the detail hint changes nothing.
+        self.assertEqual(rta.windows_ocr_scale(1000, 500, 0, detailed=True), 2.0)
+        # The engine's own dimension cap still wins.
+        self.assertAlmostEqual(
+            rta.windows_ocr_scale(3000, 1500, 2000, detailed=True), 2000 / 3000
         )
 
     def test_windows_ocr_words_map_back_to_screenshot_pixels(self):
@@ -1025,6 +1145,247 @@ class FrameGateTests(unittest.TestCase):
         self.assertIsNotNone(sample)
         self.assertLess(sampling, encoding / 4)
 
+    def test_an_unknown_screen_is_cached_for_the_gate(self):
+        """An idle screen with no recognised text must reuse the gate too."""
+        assistant = self._assistant()
+        frame = self._frame()
+        assistant.reusable_fast_scan(frame)
+        assistant.note_fast_scan(rta.ScanResult(
+            snapshot=rta.OCRSnapshot("", [], frame, (0, 0, 800, 400)),
+            category="unknown", visible=False, prompt=None,
+            prompt_region_checked=True, fast_ocr_used=True,
+        ))
+        reused = assistant.reusable_fast_scan(frame)
+        self.assertIsNotNone(reused)
+        self.assertEqual(reused.category, "unknown")
+        self.assertEqual(assistant.frame_gate_skips, 1)
+
+    def test_small_prompt_badge_is_sampled_by_the_finer_stride(self):
+        """A 16 px badge cannot fall between sample rows at the 12 px stride."""
+        self.assertEqual(rta_ocr.FRAME_GATE_STRIDE, 12)
+        assistant = self._assistant()
+        frame = np.full((1964, 3024, 3), 42, dtype=np.uint8)
+        assistant.reusable_fast_scan(frame)
+        assistant.last_fast_scan_sample = rta_ocr.sample_frame_region(frame)
+        assistant.note_fast_scan(rta.ScanResult(
+            snapshot=rta.OCRSnapshot("", [], frame, (0, 0, 3024, 1964)),
+            category="unknown", visible=False, prompt=None,
+            prompt_region_checked=True, fast_ocr_used=True,
+        ))
+        for top in (820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831):
+            badge = frame.copy()
+            badge[top:top + 16, 1280:1320] = 235
+            self.assertIsNone(
+                assistant.reusable_fast_scan(badge),
+                f"badge at row {top} was hidden by the gate",
+            )
+
+
+class ScanThrottleTests(unittest.TestCase):
+    def test_tesseract_fallback_is_throttled_while_native_is_healthy(self):
+        assistant = make_assistant(fast_ocr=FakeFastOCR(ready=True))
+        now = time.monotonic()
+        self.assertTrue(assistant.tesseract_fallback_due(now))
+        assistant.last_frame_sample = np.zeros((4, 4, 3), np.int16)
+        assistant.mark_tesseract_fallback(now)
+        self.assertFalse(assistant.tesseract_fallback_due(now + 0.5))
+        later = now + rta.TESSERACT_FALLBACK_INTERVAL + 0.1
+        # The same sampled screen already had its rescue pass.
+        self.assertFalse(assistant.tesseract_fallback_due(later))
+        # A changed screen may use it again once the interval has elapsed.
+        assistant.last_frame_sample = np.full((4, 4, 3), 90, np.int16)
+        self.assertTrue(assistant.tesseract_fallback_due(later))
+
+    def test_tesseract_fallback_is_immediate_without_native_or_after_a_failure(self):
+        now = time.monotonic()
+        no_native = make_assistant(fast_ocr=FakeFastOCR(ready=False))
+        no_native.last_tesseract_fallback = now
+        self.assertTrue(no_native.tesseract_fallback_due(now))
+        failing = make_assistant(fast_ocr=FakeFastOCR(ready=True))
+        failing.last_tesseract_fallback = now
+        failing.last_native_failure = now - 0.5
+        self.assertTrue(failing.tesseract_fallback_due(now))
+
+    def test_scoped_fallback_misses_do_not_suppress_the_full_rescue(self):
+        now = time.monotonic()
+        assistant = make_assistant(fast_ocr=FakeFastOCR(ready=True))
+        assistant.last_frame_sample = np.zeros((4, 4, 3), np.int16)
+        assistant.mark_tesseract_fallback(now, scope="prompt")
+        self.assertFalse(assistant.tesseract_fallback_due(now, scope="prompt"))
+        self.assertTrue(assistant.tesseract_fallback_due(now, scope="full"))
+        self.assertTrue(assistant.tesseract_fallback_due(now, scope="response"))
+        assistant.mark_tesseract_fallback(now, scope="response")
+        self.assertFalse(assistant.tesseract_fallback_due(now, scope="response"))
+        self.assertTrue(assistant.tesseract_fallback_due(now, scope="full"))
+
+    def test_fast_read_passes_quality_only_to_capable_engines(self):
+        class QualityFastOCR(FakeFastOCR):
+            supports_quality = True
+
+            def __init__(self):
+                super().__init__(ready=True)
+                self.quality_reads = []
+
+            def read(self, image, roi=None, quality="fast"):
+                self.quality_reads.append((roi, quality))
+                return super().read(image, roi=roi)
+
+        engine = QualityFastOCR()
+        assistant = make_assistant(fast_ocr=engine)
+        snapshot = assistant._fast_read(
+            RESPONSE_IMAGE, roi=(0.1, 0.2, 0.3, 0.4), quality="accurate"
+        )
+        self.assertIsNotNone(snapshot)
+        self.assertEqual(engine.quality_reads, [((0.1, 0.2, 0.3, 0.4), "accurate")])
+        plain = FakeFastOCR(ready=True)
+        assistant = make_assistant(fast_ocr=plain)
+        assistant._fast_read(RESPONSE_IMAGE, quality="accurate")
+        self.assertEqual(plain.reads, [None])
+
+    def test_second_opinion_reads_the_card_area_accurately_once_per_screen(self):
+        snapshot = response_snapshot()
+
+        class QualityFastOCR(FakeFastOCR):
+            supports_quality = True
+
+            def __init__(self):
+                super().__init__(ready=True)
+                self.quality_reads = []
+
+            def read(self, image, roi=None, quality="fast"):
+                self.quality_reads.append((roi, quality))
+                return snapshot
+
+        engine = QualityFastOCR()
+        assistant = make_assistant(fast_ocr=engine)
+        assistant.last_frame_sample = rta_ocr.sample_frame_region(RESPONSE_IMAGE)
+        scan = rta.ScanResult()
+        now = time.monotonic()
+        self.assertTrue(assistant.second_opinion_scan(RESPONSE_IMAGE, scan, now))
+        self.assertEqual(scan.category, "desk")
+        self.assertTrue(scan.visible)
+        self.assertIs(scan.snapshot, snapshot)
+        self.assertEqual(engine.quality_reads, [(rta.SECOND_OPINION_ROI, "accurate")])
+        # The same sampled screen reuses the accurate outcome.
+        self.assertFalse(
+            assistant.second_opinion_scan(RESPONSE_IMAGE, rta.ScanResult(), now + 5.0)
+        )
+        self.assertEqual(len(engine.quality_reads), 1)
+        # A changed screen gets a new accurate pass.
+        changed = RESPONSE_IMAGE.copy()
+        changed[100:200, 100:300] = 200
+        assistant.last_frame_sample = rta_ocr.sample_frame_region(changed)
+        self.assertTrue(
+            assistant.second_opinion_scan(changed, rta.ScanResult(), now + 5.0)
+        )
+        self.assertEqual(len(engine.quality_reads), 2)
+
+    def test_second_opinion_respects_its_interval(self):
+        snapshot = response_snapshot()
+
+        class QualityFastOCR(FakeFastOCR):
+            supports_quality = True
+
+            def read(self, image, roi=None, quality="fast"):
+                return snapshot
+
+        assistant = make_assistant(fast_ocr=QualityFastOCR(ready=True))
+        assistant.last_frame_sample = rta_ocr.sample_frame_region(RESPONSE_IMAGE)
+        now = time.monotonic()
+        self.assertTrue(assistant.second_opinion_scan(RESPONSE_IMAGE, rta.ScanResult(), now))
+        changed = RESPONSE_IMAGE.copy()
+        changed[100:200, 100:300] = 200
+        assistant.last_frame_sample = rta_ocr.sample_frame_region(changed)
+        self.assertFalse(
+            assistant.second_opinion_scan(changed, rta.ScanResult(), now + 0.05)
+        )
+
+    def test_focused_response_scan_uses_native_accurate_crop_before_tesseract(self):
+        snapshot = response_snapshot()
+
+        class QualityFastOCR(FakeFastOCR):
+            supports_quality = True
+
+            def __init__(self):
+                super().__init__(ready=True)
+                self.quality_reads = []
+
+            def read(self, image, roi=None, quality="fast"):
+                self.quality_reads.append((roi, quality))
+                return snapshot
+
+        engine = QualityFastOCR()
+        assistant = make_assistant(fast_ocr=engine)
+        assistant.last_frame_sample = rta_ocr.sample_frame_region(RESPONSE_IMAGE)
+        with patch(
+            "roblox_task_assistant.read_screen",
+            side_effect=AssertionError("Tesseract should not run"),
+        ):
+            reply = assistant.focused_response_scan(RESPONSE_IMAGE, time.monotonic())
+        self.assertIs(reply, snapshot)
+        self.assertEqual(
+            engine.quality_reads, [(rta.RESPONSE_FALLBACK_ROIS[0], "accurate")]
+        )
+        # The same screen is not re-read with the native engine.
+        with patch("roblox_task_assistant.read_screen", return_value=snapshot):
+            assistant.focused_response_scan(RESPONSE_IMAGE, time.monotonic() + 10.0)
+        self.assertEqual(len(engine.quality_reads), 1)
+
+    def test_focused_response_scan_falls_back_to_tesseract_when_native_misses(self):
+        assistant = make_assistant(fast_ocr=FakeFastOCR(ready=True))
+        snapshot = response_snapshot()
+        with patch(
+            "roblox_task_assistant.read_screen", return_value=snapshot
+        ) as read_screen:
+            reply = assistant.focused_response_scan(RESPONSE_IMAGE, time.monotonic())
+        self.assertIs(reply, snapshot)
+        self.assertEqual(read_screen.call_count, 1)
+
+
+class IdleScanLoopTests(unittest.TestCase):
+    def test_unchanged_idle_screen_stays_on_the_gate_after_one_rescue_cascade(self):
+        frame = np.full((400, 800, 3), 60, dtype=np.uint8)
+        fast = FakeFastOCR(ready=True)
+        assistant = rta.TaskAssistant(
+            lambda _message: None, lambda: False,
+            capture_backend=FakeCaptureBackend(image=frame),
+            input_backend=FakeInputBackend(),
+            fast_ocr=fast,
+        )
+        assistant.wait_for_next_scan = lambda _started: None
+        empty = rta.OCRSnapshot("", [], frame, (0, 0, 800, 400))
+        reads = []
+
+        def fake_read(image, roi=None, **kwargs):
+            reads.append(roi)
+            return empty
+
+        with patch.object(rta, "frontmost_app_is_roblox", lambda: True), patch.object(
+            rta, "read_screen", side_effect=fake_read
+        ), patch.object(rta, "SCAN_INTERVAL", 0.0), patch.object(
+            rta, "E_PROMPT_CROP_INTERVAL", 0.0
+        ), patch.object(rta, "SECOND_OPINION_INTERVAL", 0.0):
+            thread = threading.Thread(target=assistant.loop, daemon=True)
+            thread.start()
+            deadline = time.monotonic() + 5.0
+            while assistant.frame_gate_skips < 5 and time.monotonic() < deadline:
+                time.sleep(0.005)
+            assistant.stop_event.set()
+            thread.join(timeout=5.0)
+        self.assertGreaterEqual(assistant.frame_gate_skips, 5)
+        # The first cycle runs each scoped Tesseract rescue once (prompt crop,
+        # full frame, task step, dialogue); identical frames stay on the gate
+        # and never run them again.
+        self.assertEqual(
+            reads,
+            [
+                rta.PROMPT_ROI,
+                None,
+                rta.TASK_STEP_ROI,
+                rta.DIALOGUE_FALLBACK_ROI,
+            ],
+        )
+
 
 class ActivityLogBufferTests(unittest.TestCase):
     """The activity log keeps the session and can show more of it on demand."""
@@ -1180,6 +1541,8 @@ class EHoldCancellationTests(unittest.TestCase):
 
         with patch("roblox_task_assistant.sys.platform", "linux"), patch.object(
             assistant, "check_frontmost", lambda: True
+        ), patch.object(
+            rta, "foreground_roblox_state", lambda: (True, None)
         ), patch.object(
             rta, "set_e_key", lambda down, process_id=None: events.append(
                 (down, round(time.monotonic() - started, 2))
@@ -1779,7 +2142,7 @@ class WindowsOcrLifecycleTests(unittest.TestCase):
         old_words = [rta.OCRWord("Stale", 10, 10, 50, 20, 100)]
 
         def respond(item):
-            _crop, _x0, _y0, done = item
+            done = item[3]
             done["result"] = list(fresh_words)
             done["event"].set()
 
@@ -2090,9 +2453,12 @@ class WindowsOcrScalingTests(unittest.TestCase):
                 return self.payload
 
         class FakeBitmap:
+            instances = []
+
             def __init__(self, _fmt, width, height):
                 self.width = width
                 self.height = height
+                FakeBitmap.instances.append(self)
 
             def copy_from_buffer(self, _buffer):
                 pass
@@ -2117,6 +2483,87 @@ class WindowsOcrScalingTests(unittest.TestCase):
                 worker, crop, 0, 0, imaging, streams
             )
         self.assertEqual(words, [])
+        self.assertEqual(
+            (FakeBitmap.instances[-1].width, FakeBitmap.instances[-1].height),
+            (3000, 1500),
+        )
+        # The detailed hint upscales the same 4.5 MP crop within the 8 MP
+        # budget instead of staying at native resolution.
+        words = rta_ocr._WindowsOCRWorker._recognize(
+            worker, crop, 0, 0, imaging, streams, detailed=True
+        )
+        expected = rta_ocr.windows_ocr_target_size(3000, 1500, 4096, detailed=True)
+        self.assertGreater(expected[0], 3000)
+        self.assertEqual(
+            (FakeBitmap.instances[-1].width, FakeBitmap.instances[-1].height),
+            expected,
+        )
+
+    def test_detailed_read_gets_a_longer_wait_than_a_fast_read(self):
+        def slow_handler(item):
+            done = item[3]
+
+            def respond():
+                done["result"] = []
+                done["event"].set()
+
+            timer = threading.Timer(0.12, respond)
+            timer.daemon = True
+            timer.start()
+
+        created = []
+        factory = lambda: created.append(
+            FakeWindowsWorker(handler=slow_handler)
+        ) or created[-1]
+        with patch("rta_ocr.sys.platform", "win32"), patch(
+            "rta_ocr._WindowsOCRWorker", factory
+        ), patch.object(
+            rta_ocr.WindowsOCR, "_schedule_prepare", lambda self: None
+        ), patch.object(
+            rta_ocr, "WINDOWS_OCR_TIMEOUT_SECONDS", 0.04
+        ), patch.object(
+            rta_ocr, "WINDOWS_OCR_DETAILED_TIMEOUT_SECONDS", 0.5
+        ):
+            backend = rta_ocr.WindowsOCR()
+            self.assertTrue(backend._start_worker_locked(force=True))
+            # The fast wait expires before the fake helper answers.
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                backend.read(RESPONSE_IMAGE)
+            self.assertFalse(backend.ready)
+            self.assertTrue(backend._start_worker_locked(force=True))
+            snapshot = backend.read(RESPONSE_IMAGE, quality="accurate")
+            self.assertEqual(snapshot.words, [])
+            backend.close(timeout=0.05)
+        for worker in created:
+            worker.alive = False
+        self.assertEqual(len(created), 2)
+
+    def test_read_routes_quality_hint_to_the_ocr_worker(self):
+        seen = []
+
+        def handler(item):
+            seen.append(bool(item[4]) if len(item) > 4 else False)
+            done = item[3]
+            done["result"] = []
+            done["event"].set()
+
+        created = []
+        factory = lambda: created.append(
+            FakeWindowsWorker(handler=handler)
+        ) or created[-1]
+        with patch("rta_ocr.sys.platform", "win32"), patch(
+            "rta_ocr._WindowsOCRWorker", factory
+        ), patch.object(
+            rta_ocr.WindowsOCR, "_schedule_prepare", lambda self: None
+        ):
+            backend = rta_ocr.WindowsOCR()
+            self.assertTrue(backend._start_worker_locked(force=True))
+            backend.read(RESPONSE_IMAGE)
+            backend.read(RESPONSE_IMAGE, quality="accurate")
+            backend.close(timeout=0.05)
+        for worker in created:
+            worker.alive = False
+        self.assertEqual(seen, [False, True])
 
 
 @unittest.skipUnless(
@@ -2240,6 +2687,67 @@ class VisionOcrPipeIOTests(unittest.TestCase):
         self.assertEqual(tag, rta_ocr.VISION_RAW_GRAY)
         self.assertEqual((width, height), (200, 100))
         self.assertEqual(pixels, width * height)
+
+    def test_accurate_read_sends_trailing_flag_and_gets_the_longer_timeout(self):
+        script = (
+            "import json, struct, sys, time\n"
+            "while True:\n"
+            "    header = sys.stdin.buffer.read(4)\n"
+            "    if len(header) < 4:\n"
+            "        break\n"
+            "    size = struct.unpack('>I', header)[0]\n"
+            "    payload = sys.stdin.buffer.read(size)\n"
+            "    if len(payload) < size:\n"
+            "        break\n"
+            "    if payload[-1] == 1:\n"
+            "        time.sleep(0.08)\n"
+            "    row = {'text': '%d %d' % (len(payload), payload[-1]), 'confidence': 0.9,\n"
+            "           'x': 0.1, 'y': 0.2, 'w': 0.1, 'h': 0.05}\n"
+            "    sys.stdout.write(json.dumps({'rows': [row]}) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+        )
+        vision, process = self._spawn_fake_helper(script)
+        image = np.zeros((100, 200, 3), dtype=np.uint8)
+        with patch("rta_ocr.VISION_OCR_IO_TIMEOUT_SECONDS", 0.15):
+            fast = vision.read(image, roi=(0.0, 0.0, 1.0, 1.0))
+        self.assertEqual(
+            [int(part) for part in fast.words[0].text.split()],
+            [9 + 200 * 100, image[0, 0, 0]],
+        )
+        with patch(
+            "rta_ocr.VISION_OCR_IO_TIMEOUT_SECONDS", 0.05
+        ), patch("rta_ocr.VISION_OCR_ACCURATE_TIMEOUT_SECONDS", 0.4):
+            accurate = vision.read(
+                image, roi=(0.0, 0.0, 1.0, 1.0), quality="accurate"
+            )
+        self.assertEqual(
+            [int(part) for part in accurate.words[0].text.split()],
+            [9 + 200 * 100 + 1, rta_ocr.VISION_FLAG_ACCURATE],
+        )
+        self.assertIs(vision.process, process, "accurate read should not time out")
+
+    def test_read_keeps_runner_up_alternatives_from_helper(self):
+        script = (
+            "import json, struct, sys\n"
+            "while True:\n"
+            "    header = sys.stdin.buffer.read(4)\n"
+            "    if len(header) < 4:\n"
+            "        break\n"
+            "    size = struct.unpack('>I', header)[0]\n"
+            "    payload = sys.stdin.buffer.read(size)\n"
+            "    if len(payload) < size:\n"
+            "        break\n"
+            "    row = {'text': 'Wlll do', 'confidence': 0.4,\n"
+            "           'alternatives': ['Wil do', 'Will do', 'Wall do'],\n"
+            "           'x': 0.1, 'y': 0.2, 'w': 0.1, 'h': 0.05}\n"
+            "    sys.stdout.write(json.dumps({'rows': [row]}) + '\\n')\n"
+            "    sys.stdout.flush()\n"
+        )
+        vision, _process = self._spawn_fake_helper(script)
+        image = np.zeros((100, 200, 3), dtype=np.uint8)
+        snapshot = vision.read(image, roi=(0.0, 0.0, 1.0, 1.0))
+        self.assertEqual(snapshot.words[0].text, "Wlll do")
+        self.assertEqual(snapshot.words[0].alternatives, ("Wil do", "Will do"))
 
     def test_cold_start_gets_longer_timeout_and_helper_is_reused(self):
         script = (

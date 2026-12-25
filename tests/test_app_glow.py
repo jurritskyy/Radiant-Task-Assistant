@@ -103,7 +103,13 @@ class GlowAccentTests(unittest.TestCase):
                 if QColor.fromRgba(image.pixel(x, y)).alpha() > 0
             )
 
-        self.assertEqual(right_edge(render(badge)), right_edge(render(plain)))
+        badge_edge = right_edge(render(badge))
+        plain_edge = right_edge(render(plain))
+        # Font hinting differs by a pixel between platforms; what matters is
+        # that the custom split drawing stays inside the pill and matches the
+        # normal centred label's extent.
+        self.assertLessEqual(abs(badge_edge - plain_edge), 1)
+        self.assertLess(badge_edge, 118)
         badge.deleteLater()
         plain.deleteLater()
 

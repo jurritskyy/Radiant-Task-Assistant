@@ -2,7 +2,7 @@
 
 Release notes for Radiant Task Assistant. Versions before 1.0.0 were private development builds; see [Pre-release history](CHANGELOG-PRE-RELEASE.md) for the detailed notes.
 
-## 1.1.0 — Faster scanning, one-click setup, and a consistent interface (2026-12-24)
+## 1.1.0 — Faster scanning, one-click setup, and a consistent interface (2026-12-25)
 
 ### Faster scanning
 
@@ -12,6 +12,24 @@ Release notes for Radiant Task Assistant. Versions before 1.0.0 were private dev
 - Sends raw grayscale frames to the bundled Apple Vision helper instead of colour JPEGs, making frame preparation much faster and avoiding image decoding in the helper.
 - Reports malformed Vision requests separately from failed recognition, and gives the first Vision request a longer cold-start timeout so a slow helper launch cannot cause repeated timeouts.
 - Fixes AFK mode going blind after a missed scan.
+- An idle screen now stays on the frame gate. Previously the gate only engaged once a scan recognised a task, so a screen with no supported task text fell through to the Tesseract rescues every cycle; measured over a static six seconds, an idle scanner ran 14 Tesseract passes and now runs one.
+- While native OCR is healthy, Tesseract is a throttled rescue path (at most every four seconds, and never twice on the same screen) instead of running on every cycle. A native OCR failure lifts the throttle for two seconds, so a stalled helper still degrades to the old fallback speed.
+- Each rescue scope keeps its own throttle, so a missed prompt crop or reply crop no longer suppresses the full-frame, task-step, and dialogue rescues on the same screen.
+- When Windows OCR is unavailable, full Tesseract scans keep the normal task-scan pacing instead of running every cycle.
+- AFK-mode crop hits are remembered for the gate too, so a still screen with a cached monitor or phone crop is not re-read either.
+
+### More accurate reads
+
+- macOS asks Apple Vision for the accurate model on the task-card and reply crops whenever the fast full-frame pass finds no usable text, the reply still needs an accurate check, or the positive reply would otherwise be inferred from button layout. The fast model stays the default for full-frame scans.
+- Windows gets the same detail hint: focused crops upscale up to 2x while the scaled bitmap stays under an 8-megapixel budget, so 4K reply cards are read larger than before. Full-frame scans keep their existing scale, and detailed reads get a longer response deadline so a large crop does not spuriously retire the OCR worker.
+- Vision now returns its two runner-up readings for each line, and the matchers use them when the top guess does not classify a task, does not read as a known positive reply, does not match a walking dismissal, or does not read as Ctrl+C. This recovers faint italic labels the recogniser garbles.
+- Prompt-label matching rejects conjugated ordinary phrases such as "Answering calls" or "Opened email", and allows at most two token-level OCR slips against a known label, so dialogue text cannot be mistaken for an E prompt.
+- Subtracts the per-cycle copy of the captured frame: the Apple Vision request is written with one `writev` instead of joining the header and pixel buffer into a fresh multi-megabyte `bytes` object.
+
+### macOS display selection
+
+- Captures the display that holds the Roblox window instead of always the main display, so scanning and clicking are correct when Roblox runs on a secondary monitor. Clicks already used the captured monitor's rect; this feeds it.
+- The Vision helper refuses a truncated request body before slicing it, which previously crashed the helper instead of reporting a decode error.
 
 ### Reliability
 
@@ -41,10 +59,12 @@ Release notes for Radiant Task Assistant. Versions before 1.0.0 were private dev
 - Gives the header uptime clocks fixed-width tabular digits so they do not jitter every second, and keeps Sound effects cards closed on inactive tabs when SFX is turned off.
 - Fixes the header status pill clipping the end of **Recording**, and keeps the page from scrolling to the bottom when starting or stopping the autoclicker or scan controls. It also resets the autoclicker header clock when a run starts or stops.
 - Recalculates cards, scroll content, and scrollbar ranges on every animation frame, so enabling Developer tools and toggling Activation SFX resize smoothly without chunking or a final snap.
+- The header timer badge is clickable and shows a **↺** icon. Click it (or focus it and press Enter or Space) to reset the active tab's clock, including Desk Assistant and Macro Recorder. The Autoclicker clock still resets when a run starts or stops.
 
 ### Project
 
 - Removes the Contributor License Agreement and CLA Assistant checks; contributions no longer require signing any agreement.
+- Adds tests for the idle gate, the per-scope Tesseract throttle, the accurate second-opinion and focused scans, the detailed Windows scale and timeout, the trailing quality flag, runner-up readings, macOS display selection, prompt-label inflections, timer-badge resets, and cross-platform rendering differences.
 
 ## 1.0.8 — Windows elevation diagnostics, capture fallback, and affirmative replies (2026-12-20)
 
