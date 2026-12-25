@@ -98,7 +98,7 @@ else:
     pynput_keyboard = None
     pynput_mouse = None
 from PySide6.QtCore import (
-    Qt, QEvent, QTimer, QPropertyAnimation, QParallelAnimationGroup, QEasingCurve, Property,
+    Qt, QCoreApplication, QEvent, QTimer, QPropertyAnimation, QParallelAnimationGroup, QEasingCurve, Property,
     QSettings, QStandardPaths, Signal, QObject, QPoint, QSize, QUrl,
 )
 from PySide6.QtGui import (
@@ -1215,7 +1215,7 @@ class StatusBadge(FadeLabel):
             QRectF(
                 left + dot_width,
                 bounds.y(),
-                bounds.width() - left - dot_width,
+                max(0.0, full_width - dot_width),
                 bounds.height(),
             ),
             flags,
@@ -5294,10 +5294,14 @@ class TaskAssistantWindow(QMainWindow):
                 section.setVisible(False)
                 section.setMinimumHeight(0)
                 section.setMaximumHeight(16777215)
+                section.setEnabled(False)
+                section.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
                 content.setMinimumHeight(0)
                 content.setMaximumHeight(16777215)
                 self._refresh_widget_layouts(section)
             return
+        section.setEnabled(True)
+        section.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
         margins = section.layout().contentsMargins()
         content_layout = content.layout()
         inner = (
@@ -5327,7 +5331,7 @@ class TaskAssistantWindow(QMainWindow):
         else:
             content.setMinimumHeight(max(1, content.height()))
 
-        self._refresh_widget_layouts(section)
+        self._refresh_animated_layout(section)
         animation = QPropertyAnimation(section, b"maximumHeight", self)
         animation.setDuration(320)
         animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
@@ -5343,17 +5347,25 @@ class TaskAssistantWindow(QMainWindow):
                 content.setMaximumHeight(16777215)
                 section.setMinimumHeight(0)
                 section.setMaximumHeight(16777215)
+                section.setEnabled(True)
+                section.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
                 section.show()
             else:
-                section.hide()
+                # Keep the zero-height card in the layout so its surrounding
+                # spacing disappears through the animation, not in a final jump.
                 section.setMinimumHeight(0)
-                section.setMaximumHeight(16777215)
+                section.setMaximumHeight(0)
+                section.setEnabled(False)
+                section.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
                 content.setMinimumHeight(0)
                 content.setMaximumHeight(16777215)
-            self._refresh_widget_layouts(section)
+            self._refresh_animated_layout(section)
 
-        animation.finished.connect(finish)
         self._sound_option_animations[section] = animation
+        animation.valueChanged.connect(
+            lambda *_: self._refresh_animated_layout(section)
+        )
+        animation.finished.connect(finish)
         animation.start()
 
     def _animate_card_content_visibility(
@@ -5396,11 +5408,11 @@ class TaskAssistantWindow(QMainWindow):
         content.setMinimumHeight(0)
         content.setMaximumHeight(start_height)
         content.show()
-        self._refresh_widget_layouts(content)
+        self._refresh_animated_layout(content)
         if start_height == end_height:
             content.setVisible(bool(state_getter()))
             content.setMaximumHeight(16777215)
-            self._refresh_widget_layouts(card)
+            self._refresh_animated_layout(card)
             return
 
         animation = QPropertyAnimation(content, b"maximumHeight", self)
@@ -5415,10 +5427,13 @@ class TaskAssistantWindow(QMainWindow):
             content.setVisible(bool(state_getter()))
             content.setMinimumHeight(0)
             content.setMaximumHeight(16777215)
-            self._refresh_widget_layouts(card)
+            self._refresh_animated_layout(card)
             animations.pop(card, None)
 
         animation.finished.connect(finish)
+        animation.valueChanged.connect(
+            lambda *_: self._refresh_animated_layout(card)
+        )
         animations[card] = animation
         animation.start()
 
@@ -5526,6 +5541,22 @@ class TaskAssistantWindow(QMainWindow):
                 layout.invalidate()
                 layout.activate()
             current = current.parentWidget()
+
+    def _refresh_animated_layout(self, widget):
+        """Reflow ancestors now and deliver queued layout requests this frame.
+
+        Scroll-area contents resize through posted layout events, so waiting
+        for the next event-loop turn leaves the card and scroll range a frame
+        behind the animated height.
+        """
+        self._refresh_widget_layouts(widget)
+        if getattr(self, "_flushing_layout_requests", False):
+            return
+        self._flushing_layout_requests = True
+        try:
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+        finally:
+            self._flushing_layout_requests = False
 
     def _reset_shortcut_sound(self):
         self.settings.remove("shortcut_sound_path")
@@ -6098,17 +6129,24 @@ class TaskAssistantWindow(QMainWindow):
             and parent is not None
             and parent.isVisibleTo(self)
         )
-        if not context_visible or (
-            previous is None and clip.isHidden() == (not visible)
-        ):
+        settled = (
+            not clip.isHidden() and clip.maximumHeight() > 0
+            if visible
+            else clip.isHidden() or clip.maximumHeight() == 0
+        )
+        if not context_visible or (previous is None and settled):
             clip.setMinimumHeight(0)
             clip.setMaximumHeight(16777215)
             if inner is not None:
                 inner.setMinimumHeight(0)
             clip.setVisible(bool(visible))
+            clip.setEnabled(bool(visible))
+            clip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not visible)
             self._refresh_widget_layouts(parent or clip)
             return
 
+        clip.setEnabled(bool(visible))
+        clip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not visible)
         was_hidden = clip.isHidden()
         start_height = 0 if was_hidden else max(0, clip.height())
         if inner is not None:
@@ -6123,10 +6161,10 @@ class TaskAssistantWindow(QMainWindow):
         clip.setVisible(True)
         if inner is not None:
             inner.setMinimumHeight(natural_height)
-        self._refresh_widget_layouts(clip)
+        self._refresh_animated_layout(clip)
         end_height = max(natural_height, clip.height()) if visible else 0
         clip.setMaximumHeight(start_height)
-        self._refresh_widget_layouts(clip)
+        self._refresh_animated_layout(clip)
 
         if start_height == end_height:
             finish_height = bool(end_height) and visible
@@ -6135,7 +6173,9 @@ class TaskAssistantWindow(QMainWindow):
             clip.setMaximumHeight(16777215)
             if inner is not None:
                 inner.setMinimumHeight(0)
-            self._refresh_widget_layouts(parent or clip)
+            clip.setEnabled(finish_height)
+            clip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not finish_height)
+            self._refresh_animated_layout(parent or clip)
             return
 
         animation = QPropertyAnimation(clip, b"maximumHeight", self)
@@ -6148,14 +6188,18 @@ class TaskAssistantWindow(QMainWindow):
             if animations.get(clip) is not animation:
                 return
             animations.pop(clip, None)
-            clip.setVisible(bool(visible))
             clip.setMinimumHeight(0)
-            clip.setMaximumHeight(16777215)
+            clip.setMaximumHeight(16777215 if visible else 0)
             if inner is not None:
                 inner.setMinimumHeight(0)
-            self._refresh_widget_layouts(parent or clip)
+            clip.setEnabled(bool(visible))
+            clip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not visible)
+            self._refresh_animated_layout(parent or clip)
 
         animation.finished.connect(finish)
+        animation.valueChanged.connect(
+            lambda *_: self._refresh_animated_layout(parent or clip)
+        )
         animations[clip] = animation
         animation.start()
 

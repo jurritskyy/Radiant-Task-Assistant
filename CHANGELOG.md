@@ -39,7 +39,8 @@ Release notes for Radiant Task Assistant. Versions before 1.0.0 were private dev
 - Unifies Activity Log and Developer tools labels across all three tabs, with even card spacing on the Autoclicker tab.
 - Smoothes fades for the status badge, Current Activity, and header subtitle without shifting text or layout, crossfades page switches over a fully laid-out view, and keeps dialogs centered while they fade in.
 - Gives the header uptime clocks fixed-width tabular digits so they do not jitter every second, and keeps Sound effects cards closed on inactive tabs when SFX is turned off.
-- Keeps the page from scrolling to the bottom when starting or stopping the autoclicker or scan controls, and resets the autoclicker header clock when a run starts or stops.
+- Fixes the header status pill clipping the end of **Recording**, and keeps the page from scrolling to the bottom when starting or stopping the autoclicker or scan controls. It also resets the autoclicker header clock when a run starts or stops.
+- Recalculates cards, scroll content, and scrollbar ranges on every animation frame, so enabling Developer tools and toggling Activation SFX resize smoothly without chunking or a final snap.
 
 ### Project
 
