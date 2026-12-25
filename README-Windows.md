@@ -7,7 +7,7 @@ The **Desk Assistant** is a desktop helper for supported desk tasks and labelled
 **If you download the app:**
 
 - Windows 10 or 11 (64-bit), with Roblox running in a normal desktop session
-- Built-in Windows OCR (`Windows.Media.Ocr`) with an installed OCR-capable language (normally English) for fast screen text recognition. Tesseract OCR is used for focused checks and as the fallback; RTA offers a `winget` install for it when needed (see below).
+- Built-in Windows OCR (`Windows.Media.Ocr`) with an installed OCR-capable language (normally English) for screen text recognition. Focused checks use a larger, more detailed OCR crop; Tesseract OCR is a throttled fallback. RTA offers a `winget` install for Tesseract when needed (see below).
 
 **If you run from source:**
 
@@ -59,7 +59,7 @@ To build locally, run `build_windows.bat`. It creates a portable app folder at `
 
 ### Desk Assistant
 
-- **Task detection:** Built-in Windows OCR performs fast full-frame scans of the play area below the HUD; Tesseract handles focused checks and fallback. RTA remembers where it found a prompt so later scans are faster, and rescans the full play area when a cached crop misses. AFK mode checks cached monitor and phone crops first.
+- **Task detection:** Built-in Windows OCR performs fast full-frame scans of the play area below the HUD and re-reads focused task-card and reply crops with a larger, more detailed image. Tesseract is a throttled fallback. RTA remembers where it found a prompt so later scans are faster, and rescans the full play area when a cached crop misses. AFK mode checks cached monitor and phone crops first.
 - **Desk requests:** PC restarts, payment and checkout checks, chargebacks, merchant onboarding reminders, and receipt resends are handled at the desk. RTA selects a clearly positive reply, makes one quick scan for the task's E prompt, then sends the expected E hold even if the changing label is unreadable. At the desk it still requires a supported **Answer Call** or **Answer Email** prompt before opening the next request.
 - **E prompts:** Prompt labels change with the task, so RTA reads the current label instead of expecting one fixed phrase. It holds E for three seconds, rechecks the prompt, and retries up to three times while it remains unchanged. E releases immediately if scanning stops, **Automatic actions** is turned off, or Roblox loses focus.
 - **Walking tasks:** For printing, copies, reports, shredding, and server or UPS errands, RTA clicks only a clearly recognized dismissal or non-walking alternative. It never accepts the errand or sends E. If no safe response is readable, it leaves the task untouched.
@@ -87,6 +87,7 @@ To build locally, run `build_windows.bat`. It creates a portable app folder at `
 - Keep Roblox and RTA in the same interactive desktop session. Windows secure desktops such as UAC prompts and lock screens cannot be captured or controlled.
 - Global shortcut recording uses `pynput`. Switching tabs clears cached scan regions and retry state so scanning starts fresh when you return to the Desk Assistant.
 - The scanner relies on the built-in Windows OCR language pack (normally English). If Windows OCR is unavailable, RTA falls back to Tesseract.
+- Click the **↺** header timer to reset the active tab's clock (or focus it and press Enter or Space). Starting or stopping the autoclicker resets its clock too.
 
 ## Safety and use
 

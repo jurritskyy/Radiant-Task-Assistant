@@ -40,8 +40,8 @@
 
 ## Requirements and install
 
-- **macOS:** macOS 15 or later on Apple silicon. The packaged app includes the Apple Vision OCR helper and needs Tesseract for focused checks and fallback. Screen Recording, Accessibility, and optional Input Monitoring permissions are required. See [the macOS guide](README-macOS.md).
-- **Windows:** Windows 10 or 11 (64-bit). Uses built-in Windows OCR with Tesseract as fallback. See [the Windows guide](README-Windows.md).
+- **macOS:** macOS 15 or later on Apple silicon. The packaged app includes the Apple Vision OCR helper and needs Tesseract as a throttled fallback. Screen Recording, Accessibility, and optional Input Monitoring permissions are required. See [the macOS guide](README-macOS.md).
+- **Windows:** Windows 10 or 11 (64-bit). Uses built-in Windows OCR with a detailed focused re-read and Tesseract as a throttled fallback. See [the Windows guide](README-Windows.md).
 - **Downloads:** Tagged GitHub releases provide a macOS disk image and update archive, plus a Windows installer and portable archive. Installs from 0.6.x should update to 1.0.0 manually once because the app bundle was renamed; automatic updates resume after that.
 
 ## Quick start

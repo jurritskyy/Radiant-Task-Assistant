@@ -99,10 +99,25 @@ def macos_screen_permission_help() -> str:
     return MACOS_PACKAGED_PERMISSION_HELP if getattr(sys, "frozen", False) else MACOS_SOURCE_PERMISSION_HELP
 
 # Performance: one coordinate-aware native fast OCR pass per scan (Apple
-# Vision on macOS, Windows OCR on Windows); Tesseract handles focused fallbacks.
+# Vision on macOS, Windows OCR on Windows); focused misses use the native
+# accurate/detailed pass, and Tesseract is a throttled fallback.
 SCAN_INTERVAL = 0.25
 TASK_SCAN_INTERVAL = 0.35
 AFK_FULL_SCAN_INTERVAL = 0.9
+# Frames the fast pass could not read get one accurate native pass on the card
+# area before the Tesseract rescue runs. The crop is smaller than the full play
+# area, so the accurate model still finishes quickly.
+SECOND_OPINION_ROI = (0.08, 0.20, 0.95, 0.96)
+SECOND_OPINION_INTERVAL = 0.8
+# A screen where the accurate pass also found nothing gets a longer pause, so
+# an empty moving scene does not spend the accurate model's time every frame.
+SECOND_OPINION_EMPTY_INTERVAL = 2.4
+# With native OCR healthy, Tesseract is a throttled rescue path. Running it on
+# every cycle kept an idle scanner busy full-time and delayed fresh frames.
+TESSERACT_FALLBACK_INTERVAL = 4.0
+# A native failure within this window lifts the Tesseract throttle so a broken
+# helper degrades to the old fallback speed instead of waiting out intervals.
+NATIVE_FAILURE_GRACE_SECONDS = 2.0
 TASK_STEP_ROI = (0.30, 0.10, 0.70, 0.23)
 STABLE_FRAMES = 2
 ACTION_COOLDOWN = 1.0
@@ -509,6 +524,26 @@ def is_positive(text: str) -> bool:
     return False
 
 
+def classify_snapshot_text(snapshot: OCRSnapshot) -> str:
+    """Classify a snapshot, retrying with the engine's runner-up readings.
+
+    The recognizer's top guess for a small or faint line can garble the one
+    word that identifies the task ("restart" as "res tart"). Substituting a
+    word with its runner-up reading costs nothing and recovers those lines.
+    """
+    category = classify_task(snapshot.text)
+    if category != "unknown":
+        return category
+    for line in group_words_into_lines(snapshot.words, 8):
+        if not any(word.alternatives for word in line.words):
+            continue
+        for reading in line.readings()[1:]:
+            category = classify_task(reading)
+            if category != "unknown":
+                return category
+    return "unknown"
+
+
 def is_positive_line(line: OCRLine) -> bool:
     """Like is_positive, but reject a detached leading glyph as "I'll" noise."""
     text = norm(line.text)
@@ -522,7 +557,11 @@ def is_positive_line(line: OCRLine) -> bool:
             # and be read as "Li"/"Il". It is not the start of an "I'll..."
             # reply, so do not invent that prefix for it.
             return is_positive(" ".join(tokens[1:]))
-    return is_positive(text)
+    if is_positive(text):
+        return True
+    # A faint italic reply is exactly where the top reading goes wrong; try
+    # the engine's runner-up reading for one word at a time.
+    return any(is_positive(reading) for reading in line.readings()[1:])
 
 
 def is_refusal(text: str) -> bool:
@@ -927,10 +966,14 @@ def find_response(
             continue
         if category == "desk" and is_positive_line(line):
             matches.append((line.cy + line.confidence * 0.1, line))
-        elif category == "walking" and is_walking_dismissal(t):
-            # Keep the first decline in screen order. This favors the explicit
-            # email-PDF alternative over a later fallback such as keeping it.
-            return (line.cx, line.cy, line.text)
+        elif category == "walking":
+            # Runner-up readings recover faint dismissals the top guess garbled.
+            for reading in line.readings():
+                if is_walking_dismissal(norm(reading)):
+                    # Keep the first decline in screen order. This favors the
+                    # explicit email-PDF alternative over a later fallback such
+                    # as keeping it.
+                    return (line.cx, line.cy, reading)
     if matches:
         line = max(matches, key=lambda item: item[0])[1]
         return (line.cx, line.cy, line.text)
@@ -941,10 +984,11 @@ def find_response(
 
 def find_copy_response(snapshot: OCRSnapshot) -> Optional[tuple[int, int, str]]:
     for line in line_candidates(snapshot, min_confidence=8):
-        compact = re.sub(r"[^a-z0-9]", "", norm(line.text))
-        compact = compact.replace("ctri", "ctrl").replace("ctr1", "ctrl")
-        if "ctrlc" in compact or "controlc" in compact:
-            return (line.cx, line.cy, "Ctrl+C")
+        for reading in line.readings():
+            compact = re.sub(r"[^a-z0-9]", "", norm(reading))
+            compact = compact.replace("ctri", "ctrl").replace("ctr1", "ctrl")
+            if "ctrlc" in compact or "controlc" in compact:
+                return (line.cx, line.cy, "Ctrl+C")
     return None
 
 
@@ -986,6 +1030,16 @@ def valid_prompt_label(text: str) -> bool:
     )
 
 
+_PROMPT_INFLECTION_SUFFIXES = frozenset({"s", "es", "ed", "d", "ing", "er", "ers", "est", "ly"})
+
+
+def _prompt_is_inflection(token: str, expected: str) -> bool:
+    """Reject ordinary verb forms such as "Opened" or "Answering"."""
+    if token == expected or not token.startswith(expected):
+        return False
+    return token[len(expected):] in _PROMPT_INFLECTION_SUFFIXES
+
+
 def clean_prompt_label(text: str) -> Optional[str]:
     """Return a clean supported interaction label, dropping OCR tail noise."""
     tokens = norm(text).split()
@@ -997,7 +1051,8 @@ def clean_prompt_label(text: str) -> Optional[str]:
     ]
 
     # Answer Call is especially easy to misread on the small translucent badge:
-    # tolerate common OCR swaps/omissions, but only in the short label beside E.
+    # tolerate common OCR swaps/omissions, but only in the short label beside E
+    # and never for ordinary conjugated phrases such as "Answering calls".
     if 2 <= len(tokens) <= 6:
         answer_token = tokens[0]
         call_token = tokens[1]
@@ -1005,7 +1060,12 @@ def clean_prompt_label(text: str) -> Optional[str]:
             answer_token, call_token = answer_token + call_token, tokens[2]
         answer_score = difflib.SequenceMatcher(None, answer_token, "answer").ratio()
         call_score = difflib.SequenceMatcher(None, call_token, "call").ratio()
-        if answer_score >= 0.74 and call_score >= 0.72:
+        if (
+            answer_score >= 0.74
+            and call_score >= 0.72
+            and not _prompt_is_inflection(answer_token, "answer")
+            and not _prompt_is_inflection(call_token, "call")
+        ):
             return "answer call"
 
     # These are the labelled interactions seen in supported task flows. Prefix
@@ -1028,7 +1088,41 @@ def clean_prompt_label(text: str) -> Optional[str]:
     for phrase in sorted(known, key=len, reverse=True):
         if tuple(tokens[:len(phrase)]) == phrase:
             return " ".join(phrase)
+    # The small translucent badge is where the recognizer slips most: "Restart
+    # PC" comes back as "Reslart PC", "open email" as "open emaii", or even
+    # "answer email" as "answar emall". Accept up to two token-level OCR slips
+    # against the same known labels, long tokens only, so a short word such as
+    # "pc" still has to be read exactly and inflected prose is already rejected.
+    if len(tokens) >= 2:
+        for phrase in sorted(known, key=len, reverse=True):
+            if len(tokens) < len(phrase):
+                continue
+            mismatches = 0
+            matched = True
+            for token, expected in zip(tokens[:len(phrase)], phrase):
+                if token == expected:
+                    continue
+                if not _prompt_token_matches(token, expected):
+                    matched = False
+                    break
+                mismatches += 1
+                if mismatches > 2:
+                    matched = False
+                    break
+            if matched:
+                return " ".join(phrase)
     return None
+
+
+def _prompt_token_matches(token: str, expected: str, threshold: float = 0.80) -> bool:
+    """Return whether an OCR token is a plausible reading of a label token."""
+    if token == expected:
+        return True
+    if min(len(token), len(expected)) <= 3:
+        return False
+    if _prompt_is_inflection(token, expected):
+        return False
+    return difflib.SequenceMatcher(None, token, expected).ratio() >= threshold
 
 
 def find_e_prompt(snapshot: OCRSnapshot) -> Optional[str]:
@@ -1509,6 +1603,15 @@ class TaskAssistant:
         self.last_fast_scan_sample = None
         self.last_frame_sample = None
         self.frame_gate_skips = 0
+        self.last_second_opinion = 0.0
+        self.last_second_opinion_sample = None
+        self.second_opinion_found = False
+        self.last_tesseract_fallback = 0.0
+        self.last_tesseract_sample = None
+        self._scoped_tesseract_fallbacks = {}
+        self.last_response_scan_sample = None
+        self.last_prompt_crop_sample = None
+        self.last_native_failure = 0.0
         self.last_idle_nudge = time.monotonic()
         self.idle_nudge_logged = False
         self.last_progress_time = time.monotonic()
@@ -1634,6 +1737,14 @@ class TaskAssistant:
         self.last_fast_scan_time = 0.0
         self.last_fast_scan_sample = None
         self.last_frame_sample = None
+        self.last_second_opinion = 0.0
+        self.last_second_opinion_sample = None
+        self.second_opinion_found = False
+        self.last_tesseract_fallback = 0.0
+        self.last_tesseract_sample = None
+        self._scoped_tesseract_fallbacks = {}
+        self.last_response_scan_sample = None
+        self.last_prompt_crop_sample = None
 
     def request_scan_refresh(self, reason: str = "Switched tabs"):
         """Ask the scanner to clear its caches and rescan fresh on its next cycle."""
@@ -1743,20 +1854,27 @@ class TaskAssistant:
         self.last_frontmost_check = 0.0
         return self.check_frontmost()
 
-    def _fast_read(self, image: np.ndarray, roi=None) -> Optional[OCRSnapshot]:
+    def _fast_read(self, image: np.ndarray, roi=None, quality=None) -> Optional[OCRSnapshot]:
         """Run native OCR when ready, returning None if unavailable or failed.
 
         Callers fall back to Tesseract only when this returns None; a
         successful native read (even with no text) never triggers a second
-        Tesseract pass.
+        Tesseract pass. Engines that support it accept a quality hint
+        ("accurate" reads small text far more reliably at a higher cost);
+        engines without it keep their default read.
         """
         if not self.fast_ocr.ready:
             return None
         try:
+            if quality and getattr(self.fast_ocr, "supports_quality", False):
+                if roi is None:
+                    return self.fast_ocr.read(image, quality=quality)
+                return self.fast_ocr.read(image, roi=roi, quality=quality)
             if roi is None:
                 return self.fast_ocr.read(image)
             return self.fast_ocr.read(image, roi=roi)
         except Exception as exc:
+            self.last_native_failure = time.monotonic()
             self.log_throttled(
                 "fast_ocr",
                 f"{self.ocr_name} failed; using Tesseract fallback: {exc}",
@@ -1808,7 +1926,7 @@ class TaskAssistant:
             if prompt:
                 self.cache_e_prompt_roi(snapshot, prompt)
                 return snapshot, "desk", False, prompt
-            category = classify_task(snapshot.text)
+            category = classify_snapshot_text(snapshot)
             if category == "unknown" or not dialogue_visible(snapshot, category):
                 continue
             # A remembered crop can catch the sender or task-step text while
@@ -1895,6 +2013,125 @@ class TaskAssistant:
         self.last_fast_scan = scan
         self.last_fast_scan_time = time.monotonic()
         self.last_fast_scan_sample = self.last_frame_sample
+
+    @staticmethod
+    def same_sampled_screen(one, two) -> bool:
+        """Return whether two frame samples show the same screen content."""
+        if one is None or two is None:
+            return False
+        return frame_change_count(one, two, delta=2) == 0
+
+    def _tesseract_fallback_state(self, scope: str):
+        if scope == "full":
+            return self.last_tesseract_fallback, self.last_tesseract_sample
+        return self._scoped_tesseract_fallbacks.get(scope, (0.0, None))
+
+    def tesseract_fallback_due(self, now: float, scope: str = "full") -> bool:
+        """Return whether the slow Tesseract rescue passes may run now.
+
+        While native OCR is healthy it does the reading and Tesseract is a
+        throttled safety net: running it every cycle kept an idle scanner busy
+        full-time and delayed fresh frames. Each rescue scope keeps its own
+        last sample and timestamp, so a focused prompt or reply-crop miss does
+        not suppress the full-frame/task-step/dialogue rescue on the same
+        screen. A screen whose sampled pixels already received a rescue pass
+        in that scope does not ask again, and a recent native failure lifts
+        the throttle so a broken helper degrades to the old fallback speed.
+        """
+        if not self.fast_ocr.ready:
+            return True
+        if (
+            self.last_native_failure
+            and now - self.last_native_failure < NATIVE_FAILURE_GRACE_SECONDS
+        ):
+            return True
+        last_time, last_sample = self._tesseract_fallback_state(scope)
+        if now - last_time < TESSERACT_FALLBACK_INTERVAL:
+            return False
+        return not self.same_sampled_screen(self.last_frame_sample, last_sample)
+
+    def mark_tesseract_fallback(self, now: float, scope: str = "full"):
+        """Remember when a Tesseract rescue last ran and on which screen."""
+        if scope == "full":
+            self.last_tesseract_fallback = now
+            self.last_tesseract_sample = self.last_frame_sample
+        else:
+            self._scoped_tesseract_fallbacks[scope] = (now, self.last_frame_sample)
+
+    def second_opinion_scan(self, image: np.ndarray, scan: ScanResult, now: float) -> bool:
+        """Re-read the task-card area with the accurate native model.
+
+        The fast full-frame pass is tuned for speed and regularly misses the
+        small italic reply labels and short task lines. One accurate pass on
+        the card crop is cheaper than the Tesseract rescues it replaces, and a
+        screen whose sampled pixels already received an accurate pass reuses
+        that outcome instead of asking again.
+        """
+        if now - self.last_second_opinion < SECOND_OPINION_INTERVAL:
+            return False
+        if self.same_sampled_screen(self.last_frame_sample, self.last_second_opinion_sample):
+            return False
+        if (
+            not self.second_opinion_found
+            and now - self.last_second_opinion < SECOND_OPINION_EMPTY_INTERVAL
+        ):
+            return False
+        self.last_second_opinion = now
+        self.last_second_opinion_sample = self.last_frame_sample
+        self.second_opinion_found = False
+        snapshot = self._fast_read(image, roi=SECOND_OPINION_ROI, quality="accurate")
+        if snapshot is None:
+            return False
+        prompt = find_e_prompt(snapshot)
+        category = classify_snapshot_text(snapshot)
+        if prompt:
+            category, visible = "desk", False
+        else:
+            if category == "unknown":
+                return False
+            visible = dialogue_visible(snapshot, category)
+        self.second_opinion_found = True
+        scan.snapshot = snapshot
+        scan.category = category
+        scan.visible = visible
+        if prompt:
+            scan.prompt = prompt
+            self.cache_e_prompt_roi(snapshot, prompt)
+        return True
+
+    def focused_response_scan(self, image: np.ndarray, now: float) -> Optional[OCRSnapshot]:
+        """Read the lower reply-card crops the full-frame pass misreads.
+
+        The native engine reads these crops first (accurately when it supports
+        it, and upscaled on Windows); Tesseract stays as a throttled fallback.
+        """
+        sample = self.last_frame_sample
+        if not self.same_sampled_screen(sample, self.last_response_scan_sample):
+            if now - self.last_task_scan >= TASK_SCAN_INTERVAL:
+                self.last_task_scan = now
+                self.last_response_scan_sample = sample
+                for response_roi in RESPONSE_FALLBACK_ROIS:
+                    reply_scan = self._fast_read(
+                        image, roi=response_roi, quality="accurate"
+                    )
+                    if reply_scan is not None and dialogue_visible(reply_scan, "desk"):
+                        return reply_scan
+        if not self.tesseract_fallback_due(now, scope="response"):
+            return None
+        self.mark_tesseract_fallback(now, scope="response")
+        for response_roi in RESPONSE_FALLBACK_ROIS:
+            try:
+                reply_scan = read_screen(
+                    image, roi=response_roi, timeout=0.75,
+                    psm=6, max_width=2200, min_confidence=8,
+                )
+            except pytesseract.pytesseract.TesseractNotFoundError:
+                raise
+            except RuntimeError:
+                continue
+            if dialogue_visible(reply_scan, "desk"):
+                return reply_scan
+        return None
 
     def click(self, point, snapshot: OCRSnapshot, label: str, category: str = "") -> bool:
         if not self.get_automatic():
@@ -2265,15 +2502,12 @@ class TaskAssistant:
             if not point:
                 # Only scan the response band and known response-card regions.
                 # If no explicit dismissal is legible, leave the task untouched.
-                for response_roi in (RESPONSE_ROI, *RESPONSE_FALLBACK_ROIS):
-                    try:
-                        response_snapshot = read_screen(
-                            snapshot.image, roi=response_roi, timeout=1.0,
-                            psm=6, max_width=2200, min_confidence=8,
-                        )
-                    except pytesseract.pytesseract.TesseractNotFoundError:
-                        raise
-                    except RuntimeError:
+                response_rois = (RESPONSE_ROI, *RESPONSE_FALLBACK_ROIS)
+                for response_roi in response_rois:
+                    response_snapshot = self._fast_read(
+                        snapshot.image, roi=response_roi, quality="accurate"
+                    )
+                    if response_snapshot is None:
                         continue
                     point = find_response(
                         response_snapshot, "walking", min_confidence=8
@@ -2281,6 +2515,23 @@ class TaskAssistant:
                     if point:
                         snapshot = response_snapshot
                         break
+                if not point:
+                    for response_roi in response_rois:
+                        try:
+                            response_snapshot = read_screen(
+                                snapshot.image, roi=response_roi, timeout=1.0,
+                                psm=6, max_width=2200, min_confidence=8,
+                            )
+                        except pytesseract.pytesseract.TesseractNotFoundError:
+                            raise
+                        except RuntimeError:
+                            continue
+                        point = find_response(
+                            response_snapshot, "walking", min_confidence=8
+                        )
+                        if point:
+                            snapshot = response_snapshot
+                            break
             if point and self.click(point, snapshot, point[2], "walking"):
                 self.note_response_click(signature)
                 self.emit("Walking task dismissed with a clear decline; no E action sent.")
@@ -2302,7 +2553,20 @@ class TaskAssistant:
         if category == "copy":
             point = find_copy_response(snapshot)
             if not point:
-                # Italic shortcut text can be faint in the sparse game OCR.
+                # Italic shortcut text can be faint in the sparse game OCR:
+                # read the response crops with the accurate native model first.
+                for response_roi in (RESPONSE_ROI, *RESPONSE_FALLBACK_ROIS):
+                    response_snapshot = self._fast_read(
+                        snapshot.image, roi=response_roi, quality="accurate"
+                    )
+                    if response_snapshot is None:
+                        continue
+                    point = find_copy_response(response_snapshot)
+                    if point:
+                        snapshot = response_snapshot
+                        self.emit("Found the Ctrl+C choice in the focused scan.")
+                        break
+            if not point:
                 # Re-read the response band at higher resolution with both
                 # block and sparse layouts, allowing low-confidence glyphs
                 # only for this tightly constrained Ctrl+C label.
@@ -2336,13 +2600,35 @@ class TaskAssistant:
             return
         if category == "desk":
             point = find_response(snapshot, "desk")
+            if point and is_inferred_response_label(point[2]):
+                # The inferred reply is a layout guess. Give the reply crop one
+                # accurate native read so a real positive label is preferred
+                # over the guess whenever the engine can actually read it.
+                inferred_point = point
+                point = None
+                accurate_snapshot = self._fast_read(
+                    snapshot.image, roi=RESPONSE_ROI, quality="accurate"
+                )
+                if accurate_snapshot is not None:
+                    focused_point = find_response(
+                        accurate_snapshot, "desk", min_confidence=10
+                    )
+                    if focused_point and not is_inferred_response_label(focused_point[2]):
+                        point = focused_point
+                        snapshot = accurate_snapshot
+                        self.emit(
+                            f"Found a clear positive reply in the accurate "
+                            f"{self.ocr_name} scan."
+                        )
+                if point is None:
+                    point = inferred_point
             if not point:
                 # Short italic replies ("Will do.") are the ones both engines
-                # lose most often: cropping makes them larger for fast OCR, and
-                # the low confidence floor keeps faint italic text instead of
-                # dropping it before the positive-reply check.
+                # lose most often: cropping makes them larger for OCR, and the
+                # accurate model plus low confidence floor keeps faint italic
+                # text instead of dropping it before the positive-reply check.
                 response_snapshot = self._fast_read(
-                    snapshot.image, roi=RESPONSE_ROI
+                    snapshot.image, roi=RESPONSE_ROI, quality="accurate"
                 )
                 if response_snapshot is not None:
                     point = find_response(
@@ -2820,8 +3106,13 @@ class TaskAssistant:
                     )
                     self.fast_ocr_ready_reported = True
                 scan = ScanResult()
-                cached_result = self.scan_cached_prompt_regions(image) if self.afk_mode else None
-                if self.afk_mode and cached_result is None:
+                # Identical task area: the previous fast-OCR result still
+                # describes this frame, so skip capture-to-OCR work.
+                reused_result = self.reusable_fast_scan(image)
+                cached_result = None
+                if reused_result is None and self.afk_mode:
+                    cached_result = self.scan_cached_prompt_regions(image)
+                if self.afk_mode and reused_result is None and cached_result is None:
                     # No remembered crop matched, so the full scan below is the
                     # only way to see a task. Mark the attempt and drop the
                     # timestamp again if that scan finds nothing: otherwise the
@@ -2833,51 +3124,42 @@ class TaskAssistant:
                         continue
                     self.last_afk_full_scan = now
                     self.afk_full_scan_pending = True
-                reused_result = None
-                if not self.afk_mode:
-                    reused_result = self.reusable_fast_scan(image)
-                if cached_result is not None:
+                fallback_needed = False
+                if reused_result is not None:
+                    scan = reused_result
+                elif cached_result is not None:
                     scan.snapshot, scan.category, scan.visible, scan.prompt = cached_result
                     scan.prompt_region_checked = True
-                elif reused_result is not None:
-                    # Identical task area: the previous fast-OCR result still
-                    # describes this frame, so skip capture-to-OCR work.
-                    scan = reused_result
+                    # Remember the crop result too so an unchanged AFK screen
+                    # is served by the frame gate like any other scan.
+                    self.note_fast_scan(scan)
                 # If both AFK crops miss, use the normal full-area fast OCR/Tesseract scan.
                 elif self.fast_ocr.ready:
                     fast_snapshot = self._fast_read(image)
-                    if fast_snapshot is not None:
+                    if fast_snapshot is None:
+                        # The native read raised; let the Tesseract path below run.
+                        fallback_needed = True
+                    else:
                         scan.snapshot = fast_snapshot
                         scan.fast_ocr_used = True
                         scan.prompt_region_checked = True
                         scan.prompt = find_e_prompt(scan.snapshot)
-                        scan.category = classify_task(scan.snapshot.text)
+                        scan.category = classify_snapshot_text(scan.snapshot)
                         scan.visible = dialogue_visible(scan.snapshot, scan.category)
                         if scan.prompt:
                             scan.category, scan.visible = "desk", False
                         elif scan.category == "unknown":
-                            scan.snapshot = None
-                            scan.fast_ocr_used = False
+                            # Keep the snapshot so the frame gate can cache an
+                            # idle screen too; the focused fallbacks below still
+                            # run on this fresh frame.
+                            scan.visible = False
+                            fallback_needed = True
                         elif scan.category == "desk" and not scan.visible:
                             # Task-step HUD text can identify the work before
                             # its reply card is readable; check the lower card.
-                            now = time.monotonic()
-                            if now - self.last_task_scan >= TASK_SCAN_INTERVAL:
-                                self.last_task_scan = now
-                                for response_roi in RESPONSE_FALLBACK_ROIS:
-                                    try:
-                                        reply_scan = read_screen(
-                                            image, roi=response_roi, timeout=0.75,
-                                            psm=6, max_width=2200, min_confidence=8,
-                                        )
-                                    except pytesseract.pytesseract.TesseractNotFoundError:
-                                        raise
-                                    except RuntimeError:
-                                        continue
-                                    if dialogue_visible(reply_scan, "desk"):
-                                        scan.snapshot, scan.visible = reply_scan, True
-                                        break
-                    if scan.snapshot is not None:
+                            reply_scan = self.focused_response_scan(image, time.monotonic())
+                            if reply_scan is not None:
+                                scan.snapshot, scan.visible = reply_scan, True
                         self.note_fast_scan(scan)
                 else:
                     # Tesseract remains the fallback while fast OCR is building
@@ -2893,20 +3175,29 @@ class TaskAssistant:
                             "prompt_ocr_timeout",
                             f"Prompt scan timed out; trying the wider task area: {exc}",
                         )
-                if scan.snapshot is None:
-                    # Full-frame OCR can miss the small E badge. Crop the badge
-                    # area first so fast OCR sees it larger, then let Tesseract
-                    # read the crop before the throttled full-frame scan.
+                if scan.snapshot is None or fallback_needed:
+                    # Full-frame fast OCR could not classify this frame, or the
+                    # native engine is unavailable. Focused crops catch the
+                    # small E badge, and one accurate native pass on the card
+                    # area recovers text the fast model could not read before
+                    # the slow Tesseract rescue is considered.
                     now = time.monotonic()
-                    if now - self.last_prompt_crop_scan >= E_PROMPT_CROP_INTERVAL:
+                    if (
+                        now - self.last_prompt_crop_scan >= E_PROMPT_CROP_INTERVAL
+                        and not self.same_sampled_screen(
+                            self.last_frame_sample, self.last_prompt_crop_sample
+                        )
+                    ):
                         self.last_prompt_crop_scan = now
+                        self.last_prompt_crop_sample = self.last_frame_sample
+                        # Crop the badge area so OCR sees it larger.
                         prompt_roi = self.last_prompt_roi or PROMPT_ROI
                         crop_snapshot = self._fast_read(image, roi=prompt_roi)
                         crop_prompt = (
                             find_e_prompt(crop_snapshot)
                             if crop_snapshot is not None else None
                         )
-                        if not crop_prompt:
+                        if not crop_prompt and self.tesseract_fallback_due(now, scope="prompt"):
                             try:
                                 crop_snapshot = read_screen(
                                     image, roi=prompt_roi,
@@ -2916,63 +3207,88 @@ class TaskAssistant:
                                 crop_prompt = find_e_prompt(crop_snapshot)
                             except RuntimeError:
                                 crop_prompt = None
+                            self.mark_tesseract_fallback(now, scope="prompt")
                         if crop_prompt:
                             scan.snapshot = crop_snapshot
                             scan.prompt = crop_prompt
                             scan.category, scan.visible = "desk", False
                             self.cache_e_prompt_roi(crop_snapshot, crop_prompt)
-                    if scan.snapshot is None:
-                        if now - self.last_task_scan < TASK_SCAN_INTERVAL:
+                    if not scan.prompt and not scan.visible:
+                        self.second_opinion_scan(image, scan, now)
+                    if scan.category == "desk" and not scan.visible and not scan.prompt:
+                        reply_scan = self.focused_response_scan(image, now)
+                        if reply_scan is not None:
+                            scan.snapshot, scan.visible = reply_scan, True
+                    if (
+                        (scan.snapshot is None or scan.category == "unknown")
+                        and not scan.prompt
+                        and self.tesseract_fallback_due(now)
+                    ):
+                        if (
+                            scan.snapshot is None
+                            and now - self.last_task_scan < TASK_SCAN_INTERVAL
+                        ):
                             self.wait_for_next_scan(cycle_started)
                             continue
-                        self.last_task_scan = now
-                        scan.snapshot = read_screen(image)
-                    if self.stop_event.is_set():
-                        break
-                    scan.category = classify_task(scan.snapshot.text)
-                    if scan.category == "unknown":
-                        try:
-                            task_step = read_screen(
-                                image, roi=TASK_STEP_ROI, timeout=1.2,
-                                psm=7, max_width=1100,
-                            )
-                            scan.category = classify_task(task_step.text)
-                        except RuntimeError as exc:
-                            self.log_throttled(
-                                "task_step_ocr", f"Task-step OCR timed out; using the wider scan only: {exc}"
-                            )
-                    if scan.category == "unknown":
-                        # Dialogue cards can sit on either side of the avatar.
-                        # A wider block-oriented pass recovers text outside the
-                        # central sparse OCR crop without affecting known tasks.
-                        try:
-                            dialogue_scan = read_screen(
-                                image, roi=DIALOGUE_FALLBACK_ROI, timeout=1.6,
-                                psm=6, max_width=1900,
-                            )
-                            dialogue_category = classify_task(dialogue_scan.text)
-                            if dialogue_category != "unknown":
-                                scan.snapshot = dialogue_scan
-                                scan.category = dialogue_category
-                        except RuntimeError as exc:
-                            self.log_throttled(
-                                "dialogue_ocr", f"Focused dialogue scan timed out; retrying the usual scan: {exc}"
-                            )
-                    scan.visible = dialogue_visible(scan.snapshot, scan.category)
-                    if not scan.prompt and not scan.fast_ocr_used:
-                        scan.prompt = find_e_prompt(scan.snapshot)
-                    if scan.prompt:
-                        self.cache_e_prompt_roi(scan.snapshot, scan.prompt)
-                    if not scan.prompt and not scan.visible and not scan.prompt_region_checked:
-                        # Retry the center after a transient prompt OCR timeout.
-                        try:
-                            prompt_snapshot, prompt = self.scan_e_prompt(image)
-                            if prompt:
-                                scan.snapshot = prompt_snapshot
-                                scan.category, scan.visible = "desk", False
-                                scan.prompt = prompt
-                        except RuntimeError:
-                            pass
+                        if scan.snapshot is None:
+                            # Keep the old full-scan pacing while native OCR is
+                            # unavailable, so Tesseract cannot run every cycle.
+                            self.last_task_scan = now
+                        self.mark_tesseract_fallback(now)
+                        if scan.snapshot is None:
+                            scan.snapshot = read_screen(image)
+                        else:
+                            rescue_snapshot = read_screen(image)
+                            if classify_snapshot_text(rescue_snapshot) != "unknown":
+                                scan.snapshot = rescue_snapshot
+                                scan.fast_ocr_used = False
+                        if self.stop_event.is_set():
+                            break
+                        scan.category = classify_snapshot_text(scan.snapshot)
+                        if scan.category == "unknown":
+                            try:
+                                task_step = read_screen(
+                                    image, roi=TASK_STEP_ROI, timeout=1.2,
+                                    psm=7, max_width=1100,
+                                )
+                                scan.category = classify_task(task_step.text)
+                            except RuntimeError as exc:
+                                self.log_throttled(
+                                    "task_step_ocr", f"Task-step OCR timed out; using the wider scan only: {exc}"
+                                )
+                        if scan.category == "unknown":
+                            # Dialogue cards can sit on either side of the avatar.
+                            # A wider block-oriented pass recovers text outside the
+                            # central sparse OCR crop without affecting known tasks.
+                            try:
+                                dialogue_scan = read_screen(
+                                    image, roi=DIALOGUE_FALLBACK_ROI, timeout=1.6,
+                                    psm=6, max_width=1900,
+                                )
+                                dialogue_category = classify_task(dialogue_scan.text)
+                                if dialogue_category != "unknown":
+                                    scan.snapshot = dialogue_scan
+                                    scan.category = dialogue_category
+                                    scan.fast_ocr_used = False
+                            except RuntimeError as exc:
+                                self.log_throttled(
+                                    "dialogue_ocr", f"Focused dialogue scan timed out; retrying the usual scan: {exc}"
+                                )
+                        scan.visible = dialogue_visible(scan.snapshot, scan.category)
+                        if not scan.prompt and not scan.fast_ocr_used:
+                            scan.prompt = find_e_prompt(scan.snapshot)
+                        if scan.prompt:
+                            self.cache_e_prompt_roi(scan.snapshot, scan.prompt)
+                        if not scan.prompt and not scan.visible and not scan.prompt_region_checked:
+                            # Retry the center after a transient prompt OCR timeout.
+                            try:
+                                prompt_snapshot, prompt = self.scan_e_prompt(image)
+                                if prompt:
+                                    scan.snapshot = prompt_snapshot
+                                    scan.category, scan.visible = "desk", False
+                                    scan.prompt = prompt
+                            except RuntimeError:
+                                pass
                 snapshot, category, visible, prompt = (
                     scan.snapshot, scan.category, scan.visible, scan.prompt
                 )

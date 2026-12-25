@@ -81,8 +81,14 @@ MAX_OCR_WIDTH = 1450
 WINDOWS_OCR_DEFAULT_ROI = (0.01, 0.16, 0.99, 0.98)
 WINDOWS_OCR_MAX_SCALE = 2.0
 WINDOWS_OCR_LARGE_CROP_PIXELS = 3_000_000
+# Focused detailed checks may upscale crops above the normal large-crop cut-off
+# while the scaled bitmap stays within this many pixels.
+WINDOWS_OCR_DETAILED_CROP_PIXELS = 8_000_000
 WINDOWS_OCR_INIT_TIMEOUT_SECONDS = 8.0
 WINDOWS_OCR_TIMEOUT_SECONDS = 3.0
+# A detailed crop can be up to 8 megapixels, so give it a little more time
+# than a fast full-frame read before retiring the worker.
+WINDOWS_OCR_DETAILED_TIMEOUT_SECONDS = 5.0
 WINDOWS_OCR_RESTART_SECONDS = 3.0
 WINDOWS_OCR_RETRY_SECONDS = 10.0
 # Cap abandoned workers so repeated driver stalls cannot accumulate daemon
@@ -90,6 +96,9 @@ WINDOWS_OCR_RETRY_SECONDS = 10.0
 WINDOWS_OCR_MAX_RETIRED_WORKERS = 4
 VISION_OCR_RETRY_SECONDS = 10.0
 VISION_OCR_IO_TIMEOUT_SECONDS = 1.5
+# The accurate recognition model is several times slower than the fast one;
+# give it a longer response deadline than a fast full-frame read.
+VISION_OCR_ACCURATE_TIMEOUT_SECONDS = 4.0
 # The first Vision request after launching the helper can take several seconds
 # while macOS loads its recognizer; killing it there would loop forever.
 VISION_OCR_STARTUP_TIMEOUT_SECONDS = 10.0
@@ -98,6 +107,9 @@ VISION_OCR_STARTUP_TIMEOUT_SECONDS = 10.0
 # JPEGs stay supported for helpers built by older versions.
 VISION_RAW_GRAY = 1
 VISION_JPEG = 0
+# Optional trailing flags byte on raw requests; older helpers only read the
+# width*height pixel bytes and ignore it.
+VISION_FLAG_ACCURATE = 1
 OCR_TIMEOUT_SECONDS = 2.2
 
 # A strided sample of the task area gates the expensive OCR pass. Sampling
@@ -116,7 +128,10 @@ OCR_TIMEOUT_SECONDS = 2.2
 # counter, clock, or minimap there changes every frame and would otherwise
 # make the whole screen look busy and never trip the gate.
 FRAME_GATE_ROI = (0.02, 0.16, 0.98, 0.98)
-FRAME_GATE_STRIDE = 24
+# A small E badge is only 16-20 px tall on a Retina frame, so a 24 px stride
+# let it fall between two sample rows about a third of the time and wait for
+# the heartbeat. A 12 px stride still costs well under a millisecond.
+FRAME_GATE_STRIDE = 12
 # Reuse the last read only when at most this many sampled points moved by more
 # than FRAME_GATE_SAMPLE_DELTA. Two tolerates capture noise on an otherwise
 # identical frame while still catching a single small UI element appearing.
@@ -176,10 +191,25 @@ def frame_change_count(previous, current, delta=FRAME_GATE_SAMPLE_DELTA):
 
 def _write_pipe_all(stream, payload: bytes, timeout: float) -> None:
     """Write a full request to a non-blocking pipe within a deadline."""
+    _write_pipe_views(stream, (payload,), timeout)
+
+
+def _write_pipe_views(stream, parts, timeout: float) -> None:
+    """Write several buffers to a non-blocking pipe within a deadline.
+
+    os.writev sends the length header, format header, pixel buffer and flags
+    in one syscall without first joining them into a single bytes object,
+    which avoids copying the whole frame for every OCR request.
+    """
     fd = stream.fileno()
-    view = memoryview(payload)
+    pending = []
+    for part in parts:
+        view = memoryview(part).cast("B")
+        if len(view):
+            pending.append(view)
     deadline = time.monotonic() + max(0.0, float(timeout))
-    while view:
+    writev = getattr(os, "writev", None)
+    while pending:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Vision OCR timed out writing the request")
@@ -187,12 +217,22 @@ def _write_pipe_all(stream, payload: bytes, timeout: float) -> None:
         if not writable:
             raise TimeoutError("Vision OCR timed out writing the request")
         try:
-            written = os.write(fd, view)
+            if writev is not None:
+                written = writev(fd, pending)
+            else:
+                written = os.write(fd, pending[0])
         except (BlockingIOError, InterruptedError):
             continue
         if written <= 0:
             raise BrokenPipeError("Vision OCR helper closed its input")
-        view = view[written:]
+        while written > 0 and pending:
+            head = pending[0]
+            if written >= len(head):
+                written -= len(head)
+                pending.pop(0)
+            else:
+                pending[0] = head[written:]
+                written = 0
 
 
 def _read_pipe_line(stream, timeout: float) -> bytes:
@@ -269,6 +309,8 @@ def read_screen(
 
 class VisionOCR:
     """Use macOS Vision fast text recognition, falling back cleanly if unavailable."""
+
+    supports_quality = True
 
     def __init__(self):
         self.process = None
@@ -422,9 +464,10 @@ class VisionOCR:
             self.last_spawn = time.monotonic()
             return False
 
-    def read(self, image: np.ndarray, roi=None) -> OCRSnapshot:
+    def read(self, image: np.ndarray, roi=None, quality="fast") -> OCRSnapshot:
         if not self.ready and not self.helper_binary:
             raise RuntimeError(self.error or "Vision OCR is not ready")
+        accurate = str(quality or "").lower() == "accurate"
         height, width = image.shape[:2]
         # Default to the same HUD-free area used by Vision before AFK crops
         # were added. Explicit AFK ROIs are normalized to the full screenshot.
@@ -443,10 +486,13 @@ class VisionOCR:
             crop = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         crop = np.ascontiguousarray(crop)
         crop_height, crop_width = crop.shape[:2]
-        payload = (
-            struct.pack(">BII", VISION_RAW_GRAY, crop_width, crop_height)
-            + crop.tobytes()
-        )
+        format_header = struct.pack(">BII", VISION_RAW_GRAY, crop_width, crop_height)
+        pixels = memoryview(crop).cast("B")
+        # The accurate flag is a trailing byte so helpers built by older
+        # versions, which read width*height pixel bytes after the header,
+        # still decode the request (at their fast recognition level).
+        tail = bytes((VISION_FLAG_ACCURATE,)) if accurate else b""
+        body_length = len(format_header) + len(pixels) + len(tail)
         with self.lock:
             if not self._restart_helper_if_needed():
                 raise RuntimeError(self.error or "Vision OCR helper stopped")
@@ -454,12 +500,17 @@ class VisionOCR:
             try:
                 # Bounded pipe I/O keeps a hung helper from blocking forever on
                 # a full stdin pipe or a partial response without a newline.
-                request = struct.pack(">I", len(payload)) + payload
                 timeout = (
                     VISION_OCR_IO_TIMEOUT_SECONDS if self._helper_warm
                     else VISION_OCR_STARTUP_TIMEOUT_SECONDS
                 )
-                _write_pipe_all(process.stdin, request, timeout)
+                if accurate:
+                    timeout = max(timeout, VISION_OCR_ACCURATE_TIMEOUT_SECONDS)
+                _write_pipe_views(
+                    process.stdin,
+                    (struct.pack(">I", body_length), format_header, pixels, tail),
+                    timeout,
+                )
                 line = _read_pipe_line(process.stdout, timeout)
                 result = json.loads(line.decode("utf-8"))
                 self._helper_warm = True
@@ -495,30 +546,47 @@ class VisionOCR:
             w = max(1, round(float(row.get("w", 0)) * crop_width))
             h = max(1, round(float(row.get("h", 0)) * crop_height))
             confidence = max(15.0, float(row.get("confidence", 0.5)) * 100)
-            words.append(OCRWord(text, x, y, w, h, confidence))
+            alternatives = []
+            for alternative in row.get("alternatives") or ():
+                text_value = str(alternative).strip()
+                if text_value and text_value != text:
+                    alternatives.append(text_value)
+            words.append(OCRWord(
+                text, x, y, w, h, confidence, tuple(alternatives[:2])
+            ))
         lines = group_words_into_lines(words)
         return OCRSnapshot("\n".join(line.text for line in lines), words, image, (x0, y0, x1, y1))
 
 
-def windows_ocr_scale(width: int, height: int, max_dimension: int = 0) -> float:
+def windows_ocr_scale(
+    width: int, height: int, max_dimension: int = 0, detailed: bool = False,
+) -> float:
     """Choose a Windows OCR scale factor capped by OcrEngine.max_image_dimension."""
     if width <= 0 or height <= 0:
         return 1.0
     # Upscale smaller captures so short italic labels read reliably, but keep
     # large/4K monitors at native resolution to stay fast and memory-light.
     scale = 1.0 if width * height > WINDOWS_OCR_LARGE_CROP_PIXELS else WINDOWS_OCR_MAX_SCALE
+    if detailed:
+        # Focused checks trade a little time for legibility: allow the 2x
+        # upscale on larger crops while the scaled bitmap fits the budget. A
+        # 4K reply-card crop lands around 1.2x; a 1080p crop still gets 2x.
+        budget_scale = math.sqrt(
+            WINDOWS_OCR_DETAILED_CROP_PIXELS / float(width * height)
+        )
+        scale = max(scale, min(WINDOWS_OCR_MAX_SCALE, budget_scale))
     if max_dimension > 0:
         scale = min(scale, max_dimension / width, max_dimension / height)
     return scale
 
 
 def windows_ocr_target_size(
-    width: int, height: int, max_dimension: int = 0,
+    width: int, height: int, max_dimension: int = 0, detailed: bool = False,
 ) -> tuple[int, int]:
     """Return positive integer bitmap dimensions within max_dimension."""
     if width <= 0 or height <= 0:
         return max(1, int(width)), max(1, int(height))
-    scale = windows_ocr_scale(width, height, max_dimension)
+    scale = windows_ocr_scale(width, height, max_dimension, detailed=detailed)
     out_width = max(1, int(round(width * scale)))
     out_height = max(1, int(round(height * scale)))
     if max_dimension > 0:
@@ -648,9 +716,12 @@ class _WindowsOCRWorker(threading.Thread):
             item = self.requests.get()
             if item is None:
                 return
-            crop, x0, y0, done = item
+            crop, x0, y0, done = item[0], item[1], item[2], item[3]
+            detailed = bool(item[4]) if len(item) > 4 else False
             try:
-                done["result"] = self._recognize(crop, x0, y0, imaging, streams)
+                done["result"] = self._recognize(
+                    crop, x0, y0, imaging, streams, detailed=detailed
+                )
             except Exception as exc:
                 done["error"] = str(exc)
             finally:
@@ -659,10 +730,12 @@ class _WindowsOCRWorker(threading.Thread):
                 crop = None
                 item = None
 
-    def _recognize(self, crop: np.ndarray, x0: int, y0: int, imaging, streams):
+    def _recognize(
+        self, crop: np.ndarray, x0: int, y0: int, imaging, streams, detailed=False,
+    ):
         crop_height, crop_width = crop.shape[:2]
         out_width, out_height = windows_ocr_target_size(
-            crop_width, crop_height, self.max_dimension
+            crop_width, crop_height, self.max_dimension, detailed=detailed
         )
         if (out_width, out_height) != (crop_width, crop_height):
             interpolation = (
@@ -707,6 +780,11 @@ class _WindowsOCRWorker(threading.Thread):
 
 class WindowsOCR:
     """Use Windows.Media.Ocr for fast native OCR, with Tesseract fallback."""
+
+    # Windows.Media.Ocr exposes a single recognition model, so an "accurate"
+    # hint is spent on detail instead: focused crops upscale further (see
+    # windows_ocr_scale(detailed=True)), which is what reads small italic text.
+    supports_quality = True
 
     def __init__(self):
         self.ready = False
@@ -927,7 +1005,8 @@ class WindowsOCR:
             self.language_tag = getattr(worker, "language_tag", "")
             return True
 
-    def read(self, image: np.ndarray, roi=None) -> OCRSnapshot:
+    def read(self, image: np.ndarray, roi=None, quality="fast") -> OCRSnapshot:
+        detailed = str(quality or "").lower() == "accurate"
         height, width = image.shape[:2]
         crop_roi = roi or WINDOWS_OCR_DEFAULT_ROI
         left, top, right, bottom = crop_roi
@@ -958,7 +1037,7 @@ class WindowsOCR:
                     return OCRSnapshot("", [], image, (x0, y0, x1, y1))
                 done = {"event": threading.Event(), "result": None, "error": ""}
                 try:
-                    worker.requests.put((crop, x0, y0, done))
+                    worker.requests.put((crop, x0, y0, done, detailed))
                 except Exception as exc:
                     self._retire_active_worker_locked(
                         f"Windows OCR could not queue a scan: {exc}"
@@ -967,7 +1046,12 @@ class WindowsOCR:
 
             # Do not hold the state lock while WinRT recognizes the image. close()
             # must be able to retire the worker even if recognition stalls.
-            completed = done["event"].wait(WINDOWS_OCR_TIMEOUT_SECONDS)
+            timeout = (
+                WINDOWS_OCR_DETAILED_TIMEOUT_SECONDS
+                if detailed
+                else WINDOWS_OCR_TIMEOUT_SECONDS
+            )
+            completed = done["event"].wait(timeout)
             with self.lock:
                 if not completed:
                     if self._worker is worker:

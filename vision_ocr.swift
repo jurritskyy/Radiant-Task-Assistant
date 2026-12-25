@@ -42,12 +42,14 @@ func makeGrayImage(_ pixels: Data, width: Int, height: Int) -> CGImage? {
     )
 }
 
-/// Decode one request body into an image.
+/// Decode one request body into an image and its recognition quality.
 ///
 /// The first byte selects the format: 1 for raw luma followed by 4-byte
 /// big-endian width and height, 0 for a JPEG body. Anything else is treated as
-/// a bare JPEG, which is the protocol older RTA builds send.
-func decodeRequest(_ body: Data) -> CGImage? {
+/// a bare JPEG, which is the protocol older RTA builds send. Raw requests may
+/// carry one trailing flags byte after the pixels (bit 0 = accurate model);
+/// older helpers that read only width*height pixel bytes ignore it.
+func decodeRequest(_ body: Data) -> (image: CGImage, accurate: Bool)? {
     guard let format = body.first else { return nil }
     if format == 1 {
         guard body.count > 9 else { return nil }
@@ -63,15 +65,27 @@ func decodeRequest(_ body: Data) -> CGImage? {
         guard width > 0, height > 0, width * height <= 80_000_000 else {
             return nil
         }
-        let pixels = body.subdata(in: 9..<body.count)
-        guard pixels.count >= width * height else { return nil }
-        return makeGrayImage(pixels, width: width, height: height)
+        let pixelCount = width * height
+        // A truncated body must be refused here, before subdata would trap
+        // on a range past the end of the received bytes.
+        guard body.count >= 9 + pixelCount else { return nil }
+        let pixels = body.subdata(in: 9..<(9 + pixelCount))
+        let flagIndex = body.startIndex + 9 + pixelCount
+        let accurate = body.count > 9 + pixelCount
+            && (body[flagIndex] & 1) != 0
+        guard let image = makeGrayImage(pixels, width: width, height: height) else {
+            return nil
+        }
+        return (image, accurate)
     }
     let jpeg = format == 0 ? body.subdata(in: 1..<body.count) : body
     guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil) else {
         return nil
     }
-    return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    guard let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+        return nil
+    }
+    return (image, false)
 }
 
 /// Physical footprint of this helper, including compressed pages. Used as a
@@ -107,7 +121,8 @@ if CommandLine.arguments.contains("--probe") {
     body.append(contentsOf: bigEndianBytes(width))
     body.append(contentsOf: bigEndianBytes(height))
     body.append(Data(repeating: 200, count: width * height))
-    if let image = decodeRequest(body), image.width == width, image.height == height {
+    if let decoded = decodeRequest(body),
+       decoded.image.width == width, decoded.image.height == height {
         emit("probe ok \(width)x\(height)")
         exit(0)
     }
@@ -132,15 +147,19 @@ while true {
             emit("{}")
             return true
         }
-        guard let image = decodeRequest(body) else {
+        guard let decoded = decodeRequest(body) else {
             // Distinct from a recognition failure so the caller's logs can tell
             // a malformed request from a Vision error.
             emit("{\"error\": \"decode\"}")
             return true
         }
+        let image = decoded.image
 
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .fast
+        // The fast model is the full-frame default; "accurate" is requested
+        // for the smaller card crops where the fast model loses the small
+        // italic reply labels and short task lines.
+        request.recognitionLevel = decoded.accurate ? .accurate : .fast
         request.usesLanguageCorrection = true
         request.recognitionLanguages = ["en-US"]
         // Vision's default minimum is 1/32 of the image height (about 50 px
@@ -158,11 +177,16 @@ while true {
         do {
             try handler.perform([request])
             let rows: [[String: Any]] = (request.results ?? []).compactMap { observation in
-                guard let candidate = observation.topCandidates(1).first else { return nil }
+                let candidates = observation.topCandidates(3)
+                guard let candidate = candidates.first else { return nil }
                 let box = observation.boundingBox
+                // Runner-up readings are cheap to send and let the matchers
+                // recover short italic labels whose top guess is garbled.
+                let alternatives = candidates.dropFirst().map { $0.string }
                 return [
                     "text": candidate.string,
                     "confidence": candidate.confidence,
+                    "alternatives": alternatives,
                     "x": box.origin.x,
                     "y": 1 - box.origin.y - box.height,
                     "w": box.width,

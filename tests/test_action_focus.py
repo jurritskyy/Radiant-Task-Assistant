@@ -83,6 +83,46 @@ class ActionButtonFocusTests(unittest.TestCase):
             )
         )
 
+    def test_header_timer_badge_resets_the_active_tab_only(self):
+        window = self._window()
+        badge = window.uptime_labels[0]
+        self.assertEqual(
+            badge.cursor().shape(), Qt.CursorShape.PointingHandCursor
+        )
+        self.assertIn("Click to reset", badge.toolTip())
+        window._program_active_seconds["Desk Assistant"] = 125.0
+        window._refresh_uptime_labels()
+        self.assertIn("Scanning 00:02:05", badge.text())
+
+        QTest.mouseClick(badge, Qt.MouseButton.LeftButton)
+        self.app.processEvents()
+        self.assertEqual(window._program_active_seconds["Desk Assistant"], 0.0)
+        self.assertIn("Scanning 00:00:00", badge.text())
+
+        window.open_tab("Macro Recorder")
+        self.app.processEvents()
+        window._program_active_seconds["Macro Recorder"] = 42.0
+        window._program_active_seconds["Desk Assistant"] = 9.0
+        window._refresh_uptime_labels()
+        self.assertIn("Active 00:00:42", badge.text())
+        badge.setFocus()
+        QTest.keyClick(badge, Qt.Key.Key_Return)
+        self.app.processEvents()
+        self.assertEqual(window._program_active_seconds["Macro Recorder"], 0.0)
+        self.assertEqual(window._program_active_seconds["Desk Assistant"], 9.0)
+        self.assertIn("Active 00:00:00", badge.text())
+
+        # A page that is not a timer tab resets Desk Assistant, like the
+        # timer display does.
+        window.open_tab("Changelog")
+        self.app.processEvents()
+        window._program_active_seconds["Desk Assistant"] = 15.0
+        window._refresh_uptime_labels()
+        QTest.mouseClick(badge, Qt.MouseButton.LeftButton)
+        self.app.processEvents()
+        self.assertEqual(window._program_active_seconds["Desk Assistant"], 0.0)
+        self.assertIn("Scanning 00:00:00", badge.text())
+
     def test_scanner_status_buttons_preserve_focus_and_scroll(self):
         window = self._window()
         bar = window.main_scroll.verticalScrollBar()
