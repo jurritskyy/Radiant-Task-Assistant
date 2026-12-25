@@ -66,6 +66,7 @@ Release notes for Radiant Task Assistant. Versions before 1.0.0 were private dev
 ### Project
 
 - Removes the Contributor License Agreement and CLA Assistant checks; contributions no longer require signing any agreement.
+- Packs the macOS app icon directly into an `.icns` when `iconutil` refuses a valid iconset, which newer macOS releases do, so the Mac build no longer stops at the icon step.
 - Adds tests for the idle gate, the per-scope Tesseract throttle, the accurate second-opinion and focused scans, the detailed Windows scale and timeout, the trailing quality flag, runner-up readings, macOS display selection, prompt-label inflections, timer-badge resets, the Autoclicker's 1-minute default, scrolling backdrop pauses, and cross-platform rendering differences.
 
 ## 1.0.8 — Windows elevation diagnostics, capture fallback, and affirmative replies (2026-12-20)
