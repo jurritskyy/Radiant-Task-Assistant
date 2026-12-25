@@ -99,7 +99,7 @@ To build locally, run `build_macos_app.command` to create `dist/Radiant Task Ass
 
 ### Autoclicker
 
-- Choose a fixed interval or random range, pick the left, right, or middle mouse button, and use a set click count or repeat-until-stopped.
+- Choose a fixed interval (starting at 1 minute) or random range, pick the left, right, or middle mouse button, and use a set click count or repeat-until-stopped.
 - Clicks pause without counting while RTA is in front and resume when you switch to another app.
 - With **Automatic actions** off, it runs in monitor-only mode without sending clicks.
 

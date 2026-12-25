@@ -49,8 +49,10 @@ Release notes for Radiant Task Assistant. Versions before 1.0.0 were private dev
 ### Interface
 
 - Shows detailed pre-1.0 history on its own page, opened from the Changelog's Pre-release history link, with the full notes bundled in `CHANGELOG-PRE-RELEASE.md`.
-- Adds a randomized field of 240 background stars that changes on every launch and twinkles gently. The startup splash gets its own twinkling starfield, pulsing logo glow, and smooth progress bar tied to real startup stages, with at least 1.4 seconds on screen.
-- Brings the startup glow into the main window: a pulsing halo behind the header logo, soft violet auras around cards and across the backdrop, and a status pill that lights up while scanning, recording, or playing.
+- Adds a randomized field of 240 background stars that changes on every launch, with noticeable gentle brightness swings. The startup splash gets its own twinkling starfield, pulsing logo glow, and smooth progress bar tied to real startup stages, with at least 1.4 seconds on screen.
+- Brings the startup glow into the main window: a pulsing halo behind the header logo, soft violet auras across the backdrop, violet-tinted card borders and gradients, and a status pill that lights up while scanning, recording, or playing.
+- Fixes laggy scrolling on the main tabs: cards no longer use per-card drop-shadow effects that repainted offscreen buffers on every scroll frame, and the starfield pauses its twinkle while a view is scrolling and resumes once it settles.
+- The Autoclicker now starts with a 1-minute click interval.
 - Restores the Developer tools transition, with developer-only sections expanding, collapsing, and reversing direction smoothly and Restart buttons fading in and out.
 - Keeps the whole session's Activity Log. Recent messages still appear instantly, while a **Load earlier** button brings older entries back instead of discarding them.
 - Preserves your scroll position when loading earlier messages, and stops new messages from moving the view while you are scrolled up.
@@ -64,7 +66,7 @@ Release notes for Radiant Task Assistant. Versions before 1.0.0 were private dev
 ### Project
 
 - Removes the Contributor License Agreement and CLA Assistant checks; contributions no longer require signing any agreement.
-- Adds tests for the idle gate, the per-scope Tesseract throttle, the accurate second-opinion and focused scans, the detailed Windows scale and timeout, the trailing quality flag, runner-up readings, macOS display selection, prompt-label inflections, timer-badge resets, and cross-platform rendering differences.
+- Adds tests for the idle gate, the per-scope Tesseract throttle, the accurate second-opinion and focused scans, the detailed Windows scale and timeout, the trailing quality flag, runner-up readings, macOS display selection, prompt-label inflections, timer-badge resets, the Autoclicker's 1-minute default, scrolling backdrop pauses, and cross-platform rendering differences.
 
 ## 1.0.8 — Windows elevation diagnostics, capture fallback, and affirmative replies (2026-12-20)
 

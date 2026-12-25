@@ -126,6 +126,7 @@ class DeveloperControlsAnimationTests(unittest.TestCase):
         log_clip = window.log_clip
         card = clip.parentWidget()
         content = window.main_content
+        expanded_clip = clip.height()
         expanded_card = card.height()
         expanded_log = log_clip.height()
         expanded_content = content.height()
@@ -148,7 +149,9 @@ class DeveloperControlsAnimationTests(unittest.TestCase):
             if previous is not None:
                 for value, prior in zip(current, previous):
                     self.assertLessEqual(value, prior)
-            self.assertEqual(expanded_card - card.height(), 64 - clip.height())
+            self.assertEqual(
+                expanded_card - card.height(), expanded_clip - clip.height()
+            )
             self.assertEqual(
                 expanded_content - content.height(),
                 (expanded_card - card.height())

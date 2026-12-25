@@ -83,6 +83,15 @@ class ActionButtonFocusTests(unittest.TestCase):
             )
         )
 
+    def test_autoclicker_defaults_to_one_minute_interval(self):
+        window = self._window()
+        window.open_tab("Autoclicker")
+        self.app.processEvents()
+        self.assertEqual(
+            [field.value() for field in window.interval_fields], [0, 1, 0, 0]
+        )
+        self.assertEqual(window._autoclick_interval_ms(), 60_000)
+
     def test_header_timer_badge_resets_the_active_tab_only(self):
         window = self._window()
         badge = window.uptime_labels[0]

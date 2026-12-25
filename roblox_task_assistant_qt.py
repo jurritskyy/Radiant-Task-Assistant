@@ -107,7 +107,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication, QAbstractSpinBox, QBoxLayout, QCheckBox, QDialog, QFileDialog, QFrame,
-    QGraphicsBlurEffect, QGraphicsDropShadowEffect, QGraphicsOpacityEffect,
+    QGraphicsBlurEffect, QGraphicsOpacityEffect,
     QGraphicsPixmapItem, QGraphicsScene, QLayout,
     QHBoxLayout, QLabel, QMainWindow, QPushButton, QScrollArea,
     QStackedLayout, QStackedWidget, QTextBrowser, QTextEdit, QVBoxLayout, QWidget, QSizePolicy,
@@ -1337,6 +1337,7 @@ class StarBackdrop(QWidget):
     """Paint a midnight gradient and a randomized, gently twinkling star field."""
     STAR_COUNT = 240
     STAR_UPDATE_MS = 70
+    SCROLL_PAUSE_MS = 180
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1351,15 +1352,36 @@ class StarBackdrop(QWidget):
         self._timer = QTimer(self)
         self._timer.setInterval(self.STAR_UPDATE_MS)
         self._timer.timeout.connect(self.update)
+        self._resume_timer = QTimer(self)
+        self._resume_timer.setSingleShot(True)
+        self._resume_timer.setInterval(self.SCROLL_PAUSE_MS)
+        self._resume_timer.timeout.connect(self._resume_updates)
 
     def showEvent(self, event):
         super().showEvent(event)
-        if not self._timer.isActive():
+        if not self._resume_timer.isActive() and not self._timer.isActive():
             self._timer.start()
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        self._resume_timer.stop()
         self._timer.stop()
+
+    def pause_updates(self):
+        """Freeze the twinkle while a page scrolls, then resume when idle.
+
+        Repainting the full backdrop also repaints translucent cards above it,
+        which is costly during a scroll. Pausing for a moment keeps scrolling
+        smooth while leaving the field fully animated whenever it is idle.
+        """
+        if self._timer.isActive():
+            self._timer.stop()
+        if self.isVisible():
+            self._resume_timer.start()
+
+    def _resume_updates(self):
+        if self.isVisible() and not self._timer.isActive():
+            self._timer.start()
 
     def paintEvent(self, _event):
         painter = QPainter(self)
@@ -1388,13 +1410,14 @@ class StarBackdrop(QWidget):
             aura.setColorAt(1.0, QColor(139, 92, 246, 0))
             painter.setBrush(aura)
             painter.drawEllipse(center, radius, radius)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         for (x, y, radius, alpha), phase, speed in zip(
             self.stars, self._star_phases, self._star_speeds
         ):
-            # Slow, shallow brightness swings keep the backdrop calm while
-            # giving the field a little life.
-            twinkle = 0.78 + 0.22 * math.sin(elapsed * speed + phase)
-            painter.setBrush(QColor(190, 165, 225, max(14, round(alpha * twinkle))))
+            # Slow brightness swings give the field noticeable life without
+            # making the backdrop feel busy.
+            twinkle = 0.62 + 0.38 * math.sin(elapsed * speed + phase)
+            painter.setBrush(QColor(190, 165, 225, max(8, round(alpha * twinkle))))
             diameter = max(1, round(radius * 2))
             cx, cy = int(x * width), int(y * height)
             painter.drawEllipse(cx - diameter // 2, cy - diameter // 2, diameter, diameter)
@@ -2337,6 +2360,7 @@ class TaskAssistantWindow(QMainWindow):
         self.main_content.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         root_layout.addWidget(self.main_scroll)
         self.main_scroll.setWidget(self.main_content)
+        self._watch_scroll_activity(self.main_scroll)
         layout = QVBoxLayout(self.main_content)
         layout.setContentsMargins(0, 16, 0, 14)
         layout.setSpacing(7)
@@ -2537,6 +2561,7 @@ class TaskAssistantWindow(QMainWindow):
         guide_layout.addStretch(1)
         self.guide_scroll.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.guide_scroll.setWidget(guide_body)
+        self._watch_scroll_activity(self.guide_scroll)
         self.guide_card.layout().addWidget(self.guide_scroll)
         self.guide_animation = QParallelAnimationGroup(self)
         self.guide_min_animation = QPropertyAnimation(self.guide_scroll, b"minimumHeight")
@@ -2711,6 +2736,7 @@ class TaskAssistantWindow(QMainWindow):
         viewer.anchorClicked.connect(
             lambda url, source=viewer: self._handle_changelog_link(source, url)
         )
+        self._watch_scroll_activity(viewer)
         layout.addWidget(viewer, 1)
         return page, viewer
 
@@ -3211,6 +3237,7 @@ class TaskAssistantWindow(QMainWindow):
             self.tab_scroll.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             page_layout.addWidget(self.tab_scroll)
             self.tab_scrolls[tab_name] = self.tab_scroll
+            self._watch_scroll_activity(self.tab_scroll)
             content = QWidget(objectName="mainScrollContent")
             content.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             content.setMinimumWidth(0)
@@ -3284,7 +3311,7 @@ class TaskAssistantWindow(QMainWindow):
         interval_row = QHBoxLayout()
         self.autoclick_interval_row = interval_row
         self.interval_fields = []
-        for title, maximum, initial in (("Hours", 999999, 0), ("Minutes", 59, 0), ("Seconds", 59, 10), ("Milliseconds", 999, 0)):
+        for title, maximum, initial in (("Hours", 999999, 0), ("Minutes", 59, 1), ("Seconds", 59, 0), ("Milliseconds", 999, 0)):
             column = QVBoxLayout()
             column.addWidget(QLabel(title, objectName="mutedText"))
             field = ModernSpinBox(objectName="numberField")
@@ -3525,6 +3552,7 @@ class TaskAssistantWindow(QMainWindow):
         guide_layout.addStretch(1)
         self.autoclicker_guide_scroll.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.autoclicker_guide_scroll.setWidget(guide_body)
+        self._watch_scroll_activity(self.autoclicker_guide_scroll)
         self.autoclicker_guide_card.layout().addWidget(self.autoclicker_guide_scroll)
         self.autoclicker_guide_animation = QParallelAnimationGroup(self)
         self.autoclicker_guide_min_animation = QPropertyAnimation(self.autoclicker_guide_scroll, b"minimumHeight")
@@ -3701,6 +3729,7 @@ class TaskAssistantWindow(QMainWindow):
         guide_layout.addStretch(1)
         self.macro_guide_scroll.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.macro_guide_scroll.setWidget(guide_body)
+        self._watch_scroll_activity(self.macro_guide_scroll)
         self.macro_guide_card.layout().addWidget(self.macro_guide_scroll)
         self.macro_guide_animation = QParallelAnimationGroup(self)
         self.macro_guide_min_animation = QPropertyAnimation(self.macro_guide_scroll, b"minimumHeight")
@@ -5547,6 +5576,7 @@ class TaskAssistantWindow(QMainWindow):
             should_show = bool(state_getter())
             effect.setOpacity(1.0 if should_show else 0.0)
             content.setVisible(should_show)
+            content.setGraphicsEffect(None)
             if not should_show:
                 self._refresh_widget_layouts(card)
             self._release_scroll_position(animation._scroll_pin)
@@ -5840,6 +5870,12 @@ class TaskAssistantWindow(QMainWindow):
             macro_play_record.setEnabled(False)
             macro_play_value.setText("Keyboard shortcut support unavailable")
 
+    def _watch_scroll_activity(self, scrollable):
+        """Pause backdrop animation while a scrollable view is moving."""
+        scrollable.verticalScrollBar().valueChanged.connect(
+            lambda _value: self.background.pause_updates()
+        )
+
     def _switch_page(self, page):
         """Fade the previous view over a fully laid-out destination."""
         if self.pages.currentWidget() is page:
@@ -5891,11 +5927,9 @@ class TaskAssistantWindow(QMainWindow):
         card_layout.setSpacing(8)
         if heading:
             card_layout.addWidget(QLabel(heading, objectName="sectionTitle"))
-        shadow = QGraphicsDropShadowEffect(card)
-        shadow.setBlurRadius(20)
-        shadow.setOffset(0, 4)
-        shadow.setColor(QColor(139, 92, 246, 62))
-        card.setGraphicsEffect(shadow)
+        # QGraphicsDropShadowEffect offscreens every card on each repaint,
+        # which made scrolling crawl; the violet border and gradient in the
+        # card stylesheet supply the glow accent without that cost.
         parent_layout.addWidget(card)
         return card
 
@@ -5923,8 +5957,8 @@ class TaskAssistantWindow(QMainWindow):
                 background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #21172F, stop:1 #3A1D49);
             }
             QFrame#card {
-                background-color: rgba(40, 29, 55, 170);
-                border: 1px solid rgba(173, 139, 205, 95); border-radius: 17px;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(58, 38, 82, 185), stop:0.55 rgba(40, 29, 55, 170), stop:1 rgba(60, 35, 79, 180));
+                border: 1px solid rgba(190, 152, 236, 125); border-radius: 17px;
             }
             QLabel { color: #F3ECFA; background: transparent; }
             QLabel#appTitle { font-size: 24px; font-weight: 700; }

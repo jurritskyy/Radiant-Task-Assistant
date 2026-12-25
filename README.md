@@ -22,7 +22,7 @@
 
 ### Autoclicker
 
-- Choose a fixed interval or a random range, pick the left, right, or middle mouse button, and use either a set click count or repeat-until-stopped.
+- Choose a fixed interval (starting at 1 minute) or a random range, pick the left, right, or middle mouse button, and use either a set click count or repeat-until-stopped.
 - Clicks pause without counting while RTA is in front and resume when you switch to another app.
 - With **Automatic actions** off, the autoclicker runs in monitor-only mode, following the timing and repeat settings without sending clicks.
 
