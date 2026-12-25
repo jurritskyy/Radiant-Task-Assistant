@@ -133,9 +133,10 @@ class GlowAccentTests(unittest.TestCase):
             window._set_status("Stopped")
             self.assertFalse(badge._glow_active)
 
-            shadow = window.current_card.graphicsEffect()
-            self.assertIsInstance(shadow, qt.QGraphicsDropShadowEffect)
-            self.assertEqual(shadow.color(), QColor(139, 92, 246, 62))
+            # Card glow comes from the lightweight violet border and gradient;
+            # per-card drop-shadow effects offscreen every card while scrolling.
+            self.assertIsNone(window.current_card.graphicsEffect())
+            self.assertIn("rgba(190, 152, 236, 125)", window.styleSheet())
 
             window.resize(560, 720)
             self.app.processEvents()
