@@ -138,8 +138,16 @@ class GlowAccentTests(unittest.TestCase):
             self.assertIsNone(window.current_card.graphicsEffect())
             self.assertIn("rgba(190, 152, 236, 125)", window.styleSheet())
 
+            # The compact layout stacks rows so the window can shrink to
+            # 640x480 without clipping, and the logo yields below 720 px.
+            self.assertEqual(window.minimumWidth(), 640)
+            self.assertEqual(window.minimumHeight(), 480)
+            window.resize(700, 720)
+            self.app.processEvents()
             window.resize(560, 720)
             self.app.processEvents()
+            self.assertGreaterEqual(window.width(), window.minimumWidth())
+            self.assertLess(window.width(), 720)
             self.assertFalse(logo.isVisible())
             window.resize(900, 720)
             self.app.processEvents()

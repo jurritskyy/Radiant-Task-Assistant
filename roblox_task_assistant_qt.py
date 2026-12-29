@@ -102,13 +102,13 @@ from PySide6.QtCore import (
     QSettings, QStandardPaths, Signal, QObject, QPoint, QSize, QUrl,
 )
 from PySide6.QtGui import (
-    QColor, QDesktopServices, QFont, QImage, QLinearGradient, QPainter, QPainterPath,
+    QColor, QDesktopServices, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
     QPen, QPixmap, QRadialGradient, QTextCursor,
 )
 from PySide6.QtWidgets import (
     QApplication, QAbstractSpinBox, QBoxLayout, QCheckBox, QDialog, QFileDialog, QFrame,
-    QGraphicsBlurEffect, QGraphicsOpacityEffect,
-    QGraphicsPixmapItem, QGraphicsScene, QLayout,
+    QGraphicsBlurEffect, QGraphicsEffect, QGraphicsOpacityEffect,
+    QGraphicsPixmapItem, QGraphicsScene, QGridLayout, QLayout,
     QHBoxLayout, QLabel, QMainWindow, QPushButton, QScrollArea,
     QStackedLayout, QStackedWidget, QTextBrowser, QTextEdit, QVBoxLayout, QWidget, QSizePolicy,
     QSpinBox, QComboBox, QRadioButton, QButtonGroup, QSlider, QStyle, QStyleOptionSlider,
@@ -122,6 +122,7 @@ from roblox_task_assistant import (
 )
 from auto_updater import download_latest_update, schedule_install_and_restart
 from rta_platform import windows_foreground_process_id, windows_shell_execute_runas
+import rta_theme
 
 GITHUB_REPOSITORY = "jurritskyy/Radiant-Task-Assistant"
 GITHUB_REPOSITORY_URL = f"https://github.com/{GITHUB_REPOSITORY}"
@@ -458,17 +459,7 @@ def show_macos_screen_capture_failure(exc, parent=None):
     dialog.setWindowTitle("Screen Recording permission needed")
     dialog.setObjectName("updatePrompt")
     dialog.setFixedWidth(470)
-    dialog.setStyleSheet("""
-        QDialog#updatePrompt { background: #21172F; }
-        QLabel { color: #F3ECFA; background: transparent; }
-        QLabel#promptTitle { color: #F4ECFC; font-size: 16px; font-weight: 700; }
-        QLabel#promptDetail { color: #B6A6C9; font-size: 11px; }
-        QPushButton { color: #F2EAF8; border: 0; border-radius: 12px; padding: 8px 12px; font-weight: 700; background: rgba(67, 48, 82, 220); }
-        QPushButton:hover { background: #63417E; }
-        QPushButton#enableUpdates { background: #8B5CF6; }
-        QPushButton#enableUpdates:hover { background: #9B70FF; }
-        QPushButton#textAction { color: #C4B5FD; background: transparent; }
-    """)
+    dialog.apply_theme_styles()
     layout = QVBoxLayout(dialog)
     layout.setContentsMargins(22, 18, 22, 18)
     layout.setSpacing(8)
@@ -493,16 +484,16 @@ def show_macos_screen_capture_failure(exc, parent=None):
     actions = QHBoxLayout()
     actions.setSpacing(8)
     actions.addStretch(1)
-    close_button = QPushButton("Close")
-    open_button = QPushButton("Open Settings")
+    close_button = AnimatedButton("Close")
+    open_button = AnimatedButton("Open Settings")
     open_button.setObjectName("enableUpdates")
     restart_button = None
     repair_button = None
     if getattr(sys, "frozen", False):
-        restart_button = QPushButton("Restart RTA")
+        restart_button = AnimatedButton("Restart RTA")
         restart_button.setObjectName("textAction")
         restart_button.setToolTip("Quit and reopen RTA so macOS applies a new Screen Recording grant")
-        repair_button = QPushButton("Repair")
+        repair_button = AnimatedButton("Repair")
         repair_button.setObjectName("textAction")
         repair_button.setToolTip(
             "Only use this if Screen Recording already looks enabled but RTA still cannot read the screen"
@@ -579,10 +570,368 @@ class UpdateCheckSignals(QObject):
     finished = Signal(object)
 
 
+class AnimatedButton(QPushButton):
+    """Button with smooth hover sheen, press feedback and click ripple.
+
+    The stylesheet still supplies the base colours and hover states; these
+    layers add motion on top at a low alpha so text stays crisp. They only
+    paint while an interaction is animating, so idle and scrolling cost
+    nothing extra.
+    """
+
+    RIPPLE_MS = 380
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._hover_level = 0.0
+        self._press_level = 0.0
+        self._pulse_level = 0.0
+        self._ripples = []
+        self._ripple_timer = QTimer(self)
+        self._ripple_timer.setInterval(16)
+        self._ripple_timer.timeout.connect(self._advance_ripples)
+        self._hover_animation = QPropertyAnimation(self, b"hoverLevel", self)
+        self._hover_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._press_animation = QPropertyAnimation(self, b"pressLevel", self)
+        self._press_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._pulse_animation = QPropertyAnimation(self, b"pulseLevel", self)
+        self._pulse_animation.setDuration(320)
+        self._pulse_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+    def _get_hover_level(self):
+        return self._hover_level
+
+    def _set_hover_level(self, value):
+        self._hover_level = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    hoverLevel = Property(float, _get_hover_level, _set_hover_level)
+
+    def _get_press_level(self):
+        return self._press_level
+
+    def _set_press_level(self, value):
+        self._press_level = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    pressLevel = Property(float, _get_press_level, _set_press_level)
+
+    def _get_pulse_level(self):
+        return self._pulse_level
+
+    def _set_pulse_level(self, value):
+        self._pulse_level = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    pulseLevel = Property(float, _get_pulse_level, _set_pulse_level)
+
+    @staticmethod
+    def _animate_level(animation, current, target, duration):
+        animation.stop()
+        animation.setDuration(duration)
+        animation.setStartValue(float(current))
+        animation.setEndValue(float(target))
+        animation.start()
+
+    def pulse(self):
+        """Flash the button once, used when switching to an active tab."""
+        self._pulse_animation.stop()
+        self._pulse_level = 1.0
+        self._pulse_animation.setStartValue(1.0)
+        self._pulse_animation.setEndValue(0.0)
+        self._pulse_animation.start()
+        self.update()
+
+    def enterEvent(self, event):
+        if self.isEnabled():
+            self._animate_level(
+                self._hover_animation, self._hover_level, 1.0, 170
+            )
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._animate_level(self._hover_animation, self._hover_level, 0.0, 220)
+        self._animate_level(self._press_animation, self._press_level, 0.0, 140)
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
+            self._start_ripple(event.position())
+            self._animate_level(
+                self._press_animation, self._press_level, 1.0, 90
+            )
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._animate_level(
+                self._press_animation, self._press_level, 0.0, 180
+            )
+        super().mouseReleaseEvent(event)
+
+    def _start_ripple(self, position):
+        self._ripples.append([float(position.x()), float(position.y()), time.monotonic()])
+        if not self._ripple_timer.isActive():
+            self._ripple_timer.start()
+
+    def _advance_ripples(self):
+        now = time.monotonic()
+        lifetime = self.RIPPLE_MS / 1000.0
+        self._ripples = [
+            ripple for ripple in self._ripples if now - ripple[2] < lifetime
+        ]
+        if not self._ripples:
+            self._ripple_timer.stop()
+        self.update()
+
+    def hideEvent(self, event):
+        self._ripples.clear()
+        self._ripple_timer.stop()
+        super().hideEvent(event)
+
+    def changeEvent(self, event):
+        if event.type() == QEvent.Type.EnabledChange and not self.isEnabled():
+            self._hover_animation.stop()
+            self._press_animation.stop()
+            self._pulse_animation.stop()
+            self._hover_level = 0.0
+            self._press_level = 0.0
+            self._pulse_level = 0.0
+            self._ripples.clear()
+            self._ripple_timer.stop()
+            self.update()
+        super().changeEvent(event)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.isEnabled():
+            return
+        hover = self._hover_level
+        press = self._press_level
+        pulse = self._pulse_level
+        if (
+            hover <= 0.001
+            and press <= 0.001
+            and pulse <= 0.001
+            and not self._ripples
+        ):
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        theme = rta_theme.current_theme()
+        bounds = QRectF(self.rect())
+        corner = min(13.0, self.height() / 2.0)
+        clip = QPainterPath()
+        clip.addRoundedRect(bounds, corner, corner)
+        painter.setClipPath(clip)
+        if hover > 0.001:
+            sheen = QLinearGradient(0, 0, 0, self.height())
+            sheen.setColorAt(0.0, QColor(255, 255, 255, round(22 * hover)))
+            sheen.setColorAt(0.45, QColor(255, 255, 255, round(8 * hover)))
+            sheen.setColorAt(1.0, rta_theme.qcolor(theme.accent, round(18 * hover)))
+            painter.fillRect(bounds, sheen)
+        if press > 0.001:
+            painter.fillRect(bounds, rta_theme.qcolor(theme.window_bg, round(34 * press)))
+        if pulse > 0.001:
+            painter.fillRect(bounds, rta_theme.qcolor(theme.accent_light, round(92 * pulse)))
+        if self._ripples:
+            now = time.monotonic()
+            lifetime = self.RIPPLE_MS / 1000.0
+            painter.setPen(Qt.PenStyle.NoPen)
+            for x, y, started in self._ripples:
+                progress = max(0.0, min(1.0, (now - started) / lifetime))
+                ripple_radius = math.hypot(
+                    max(x, self.width() - x), max(y, self.height() - y)
+                ) * (0.15 + 0.95 * progress)
+                alpha = round(44 * (1.0 - progress) ** 1.5)
+                if alpha <= 0:
+                    continue
+                painter.setBrush(QColor(255, 255, 255, alpha))
+                painter.drawEllipse(QPointF(x, y), ripple_radius, ripple_radius)
+        painter.end()
+
+
+class ChevronToggleButton(AnimatedButton):
+    """Expand/collapse button whose chevron rotates and label crossfades."""
+
+    def __init__(self, parent=None):
+        super().__init__("", objectName="textButton", parent=parent)
+        self._expanded = False
+        self._reveal = 0.0
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._animation = QPropertyAnimation(self, b"revealProgress", self)
+        self._animation.setDuration(220)
+        self._animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self._sync_guide_accessibility()
+
+    def _sync_guide_accessibility(self):
+        label = "Collapse guide" if self._expanded else "Expand guide"
+        self.setAccessibleName(label)
+        self.setToolTip(label)
+
+    def _get_reveal(self):
+        return self._reveal
+
+    def _set_reveal(self, value):
+        self._reveal = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    revealProgress = Property(float, _get_reveal, _set_reveal)
+
+    def set_expanded(self, expanded, animate=True):
+        self._expanded = bool(expanded)
+        self._sync_guide_accessibility()
+        target = 1.0 if self._expanded else 0.0
+        self._animation.stop()
+        if not animate or not self.isVisible():
+            self._reveal = target
+            self.update()
+            return
+        self._animation.setStartValue(self._reveal)
+        self._animation.setEndValue(target)
+        self._animation.start()
+
+    def sizeHint(self):
+        metrics = self.fontMetrics()
+        text_width = max(
+            metrics.horizontalAdvance("Expand"),
+            metrics.horizontalAdvance("Collapse"),
+        )
+        width = text_width + 6 + 9 + 18
+        height = max(25, metrics.height() + 10)
+        return QSize(width, height)
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setFont(self.font())
+        metrics = painter.fontMetrics()
+        reveal = self._reveal
+        bounds = QRectF(self.rect())
+        label_width = max(
+            metrics.horizontalAdvance("Expand"),
+            metrics.horizontalAdvance("Collapse"),
+        )
+        gap = 6.0
+        chevron_width = 9.0
+        left = max(2.0, (bounds.width() - (label_width + gap + chevron_width)) / 2.0)
+        text_rect = QRectF(left, 0, label_width, bounds.height())
+        theme = rta_theme.current_theme()
+        base = _blend_color(
+            QColor(theme.link), QColor(theme.text_hover), self._hover_level
+        )
+        flags = int(Qt.AlignmentFlag.AlignLeft.value) | int(
+            Qt.AlignmentFlag.AlignVCenter.value
+        )
+        if reveal < 0.999:
+            painter.setOpacity(1.0 - reveal)
+            painter.setPen(base)
+            painter.drawText(
+                text_rect.translated(0, -6.0 * reveal), flags, "Expand"
+            )
+        if reveal > 0.001:
+            painter.setOpacity(reveal)
+            painter.setPen(base)
+            painter.drawText(
+                text_rect.translated(0, 6.0 * (1.0 - reveal)), flags, "Collapse"
+            )
+        painter.setOpacity(1.0)
+        center = QPointF(
+            left + label_width + gap + chevron_width / 2.0,
+            bounds.height() / 2.0,
+        )
+        painter.save()
+        painter.translate(center)
+        painter.rotate(180.0 * reveal)
+        painter.setPen(
+            QPen(
+                base,
+                1.8,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin,
+            )
+        )
+        painter.drawLine(QPointF(-3.5, -1.5), QPointF(0.0, 2.0))
+        painter.drawLine(QPointF(0.0, 2.0), QPointF(3.5, -1.5))
+        painter.restore()
+        painter.end()
+
+
 class VolumeLevelSlider(QSlider):
     """Six-stop slider with visible track markers and direct-click selection."""
     def __init__(self, orientation, parent=None):
         super().__init__(orientation, parent)
+        self._hovered = False
+        self._glow_level = 0.0
+        self._glow_animation = QPropertyAnimation(self, b"glowLevel", self)
+        self._glow_animation.setDuration(170)
+        self._glow_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.sliderPressed.connect(self._refresh_glow)
+        self.sliderReleased.connect(self._refresh_glow)
+
+    def _get_glow_level(self):
+        return self._glow_level
+
+    def _set_glow_level(self, value):
+        self._glow_level = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    glowLevel = Property(float, _get_glow_level, _set_glow_level)
+
+    def _refresh_glow(self, *_args):
+        target = 1.0 if (self._hovered or self.isSliderDown()) else 0.0
+        self._glow_animation.stop()
+        self._glow_animation.setDuration(170 if target else 240)
+        self._glow_animation.setStartValue(self._glow_level)
+        self._glow_animation.setEndValue(target)
+        self._glow_animation.start()
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self._refresh_glow()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self._refresh_glow()
+        super().leaveEvent(event)
+
+    def _paint_handle_glow(self):
+        option, groove, _left, _span = self._track_geometry()
+        option.sliderPosition = self.value()
+        option.sliderValue = self.value()
+        handle = self.style().subControlRect(
+            QStyle.ComplexControl.CC_Slider, option,
+            QStyle.SubControl.SC_SliderHandle, self,
+        )
+        center = QPointF(handle.center())
+        level = self._glow_level
+        # An elliptical halo that fades to zero exactly at the widget's top and
+        # bottom edges, so the glow reads as light around the knob rather than
+        # a bright band cut off by the 22 px track.
+        radius_y = self.height() / 2.0 - 0.5
+        radius_x = radius_y * 1.75
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.save()
+        painter.translate(center)
+        painter.scale(radius_x / radius_y, 1.0)
+        theme = rta_theme.current_theme()
+        glow = QRadialGradient(QPointF(0.0, 0.0), radius_y)
+        glow.setColorAt(0.0, rta_theme.qcolor(theme.accent_soft, round(150 * level)))
+        glow.setColorAt(0.45, rta_theme.qcolor(theme.accent_mid, round(78 * level)))
+        glow.setColorAt(0.78, rta_theme.qcolor(theme.accent, round(26 * level)))
+        glow.setColorAt(1.0, rta_theme.qcolor(theme.accent, 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(glow)
+        painter.drawEllipse(QPointF(0.0, 0.0), radius_y, radius_y)
+        painter.restore()
+        painter.end()
 
     def _track_geometry(self):
         option = QStyleOptionSlider()
@@ -644,6 +993,8 @@ class VolumeLevelSlider(QSlider):
         super().paintEvent(event)
         if self.maximum() <= self.minimum():
             return
+        if self._glow_level > 0.001:
+            self._paint_handle_glow()
         option, groove, _left, _span = self._track_geometry()
         # QRect.center() truncates, which put the 4 px markers a pixel above
         # the groove's true middle. Use the float centre of the bar instead.
@@ -651,6 +1002,7 @@ class VolumeLevelSlider(QSlider):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
+        theme = rta_theme.current_theme()
         for value in range(self.minimum(), self.maximum() + 1):
             option.sliderPosition = value
             option.sliderValue = value
@@ -659,7 +1011,9 @@ class VolumeLevelSlider(QSlider):
                 QStyle.SubControl.SC_SliderHandle, self,
             )
             x = handle.left() + handle.width() / 2.0
-            painter.setBrush(QColor("#F5ECFF" if value == self.value() else "#9B7DB1"))
+            painter.setBrush(
+                QColor(theme.slider_dot_active if value == self.value() else theme.slider_dot)
+            )
             painter.drawEllipse(QRectF(x - 2.0, groove_center_y - 2.0, 4.0, 4.0))
         painter.end()
 
@@ -746,6 +1100,48 @@ class ModernSpinBox(QSpinBox):
         self.setMouseTracking(True)
         self.lineEdit().setMouseTracking(True)
         self.lineEdit().installEventFilter(self)
+        # Give the number a little breathing room from the field's left edge.
+        self.lineEdit().setTextMargins(6, 0, 0, 0)
+        self._hover_levels = [0.0, 0.0]
+        self._press_levels = [0.0, 0.0]
+        self._arrow_timer = QTimer(self)
+        self._arrow_timer.setInterval(16)
+        self._arrow_timer.timeout.connect(self._advance_arrow_levels)
+
+    def _target_arrow_levels(self):
+        hover_targets = [
+            1.0 if self._arrow_hover == index else 0.0 for index in (0, 1)
+        ]
+        press_targets = [
+            1.0 if self._arrow_pressed == index else 0.0 for index in (0, 1)
+        ]
+        return hover_targets, press_targets
+
+    def _refresh_arrow_animation(self):
+        if not self._arrow_timer.isActive():
+            self._arrow_timer.start()
+        if self.isVisible():
+            self.update()
+
+    def _advance_arrow_levels(self):
+        hover_targets, press_targets = self._target_arrow_levels()
+        moving = False
+        for levels, targets in (
+            (self._hover_levels, hover_targets),
+            (self._press_levels, press_targets),
+        ):
+            for index in (0, 1):
+                current = levels[index]
+                target = targets[index]
+                if abs(target - current) <= 0.01:
+                    levels[index] = target
+                else:
+                    levels[index] = current + (target - current) * 0.32
+                    moving = True
+        if self.isVisible():
+            self.update()
+        if not moving:
+            self._arrow_timer.stop()
 
     def eventFilter(self, watched, event):
         if watched is self.lineEdit():
@@ -755,20 +1151,20 @@ class ModernSpinBox(QSpinBox):
                     hover = 0 if event.position().y() < self.height() / 2 else 1
                 if hover != self._arrow_hover:
                     self._arrow_hover = hover
-                    self.update()
+                    self._refresh_arrow_animation()
             elif event.type() == QEvent.Type.Leave:
                 self._arrow_hover = -1
-                self.update()
+                self._refresh_arrow_animation()
             elif event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
                 if event.position().x() >= self.width() - 36:
                     self.setFocus(Qt.FocusReason.MouseFocusReason)
                     self._arrow_pressed = 0 if event.position().y() < self.height() / 2 else 1
                     self.stepBy(1 if self._arrow_pressed == 0 else -1)
-                    self.update()
+                    self._refresh_arrow_animation()
                     return True
             elif event.type() == QEvent.Type.MouseButtonRelease and self._arrow_pressed >= 0:
                 self._arrow_pressed = -1
-                self.update()
+                self._refresh_arrow_animation()
                 return True
         return super().eventFilter(watched, event)
 
@@ -784,7 +1180,7 @@ class ModernSpinBox(QSpinBox):
             self.setFocus(Qt.FocusReason.MouseFocusReason)
             self._arrow_pressed = 0 if event.position().y() < self.height() / 2 else 1
             self.stepBy(1 if self._arrow_pressed == 0 else -1)
-            self.update()
+            self._refresh_arrow_animation()
             event.accept()
             return
         super().mousePressEvent(event)
@@ -792,7 +1188,7 @@ class ModernSpinBox(QSpinBox):
     def mouseReleaseEvent(self, event):
         if self._arrow_pressed >= 0:
             self._arrow_pressed = -1
-            self.update()
+            self._refresh_arrow_animation()
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -803,17 +1199,18 @@ class ModernSpinBox(QSpinBox):
             hover = 0 if event.position().y() < self.height() / 2 else 1
         if hover != self._arrow_hover:
             self._arrow_hover = hover
-            self.update()
+            self._refresh_arrow_animation()
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event):
         self._arrow_hover = -1
-        self.update()
+        self._refresh_arrow_animation()
         super().leaveEvent(event)
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        theme = rta_theme.current_theme()
         segment_left = self.width() - 36
 
         # Paint both halves ourselves. Letting the platform paint the spinbox
@@ -829,7 +1226,7 @@ class ModernSpinBox(QSpinBox):
         # Keep the number area visibly recessed even when it is integrated
         # into the repeat row's single outer outline. The path rounds only
         # its left corners; its right edge meets the arrow divider cleanly.
-        painter.fillPath(field_path, QColor("#120C1C"))
+        painter.fillPath(field_path, QColor(theme.well))
 
         arrow_path = QPainterPath()
         arrow_path.moveTo(segment_left, 0.5)
@@ -839,19 +1236,24 @@ class ModernSpinBox(QSpinBox):
         arrow_path.quadTo(self.width() - 0.5, self.height() - 0.5, self.width() - 10, self.height() - 0.5)
         arrow_path.lineTo(segment_left, self.height() - 0.5)
         arrow_path.closeSubpath()
-        painter.fillPath(arrow_path, QColor("#382545"))
+        painter.fillPath(arrow_path, QColor(theme.arrow_bg))
 
-        if self._arrow_hover == 0 or self._arrow_pressed == 0:
-            color = "#8B5CF6" if self._arrow_pressed == 0 else "#604078"
-            painter.fillPath(self._arrow_half_path(segment_left, upper=True), QColor(color))
-        if self._arrow_hover == 1 or self._arrow_pressed == 1:
-            color = "#8B5CF6" if self._arrow_pressed == 1 else "#604078"
-            painter.fillPath(self._arrow_half_path(segment_left, upper=False), QColor(color))
+        for index, upper in ((0, True), (1, False)):
+            hover = self._hover_levels[index]
+            press = self._press_levels[index]
+            if hover <= 0.002 and press <= 0.002:
+                continue
+            color = _blend_color(QColor(theme.arrow_bg), QColor(theme.arrow_hover), hover)
+            color = _blend_color(color, QColor(theme.accent), press)
+            painter.fillPath(self._arrow_half_path(segment_left, upper=upper), color)
 
         # Draw the number-entry outline only. Its right edge is the divider;
         # the arrow segment has no enclosing stroke around its outside.
         if not self._integrated:
-            border_color = QColor("#B99BFF") if self.hasFocus() else QColor(173, 139, 205, 120)
+            border_color = (
+                QColor(theme.accent_border) if self.hasFocus()
+                else rta_theme.qcolor(theme.control_border, 120)
+            )
             painter.setPen(QPen(border_color, 1.0))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawPath(field_path)
@@ -859,10 +1261,10 @@ class ModernSpinBox(QSpinBox):
         else:
             # The repeat row provides the only outer outline; retain the
             # internal divider between the number and arrow segment.
-            painter.setPen(QPen(QColor(173, 139, 205, 100), 0.8))
+            painter.setPen(QPen(rta_theme.qcolor(theme.control_border, 100), 0.8))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawLine(segment_left, 1, segment_left, self.height() - 1)
-        painter.setPen(QPen(QColor("#F4EAFF"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.setPen(QPen(QColor(theme.glyph), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         center_x = self.width() - 18
         upper_y = max(10, self.height() // 4)
         lower_y = min(self.height() - 10, (self.height() * 3) // 4)
@@ -908,6 +1310,49 @@ class VerticalRepeatSwitch(QWidget):
         self._thumb_animation = QPropertyAnimation(self, b"thumbPosition", self)
         self._thumb_animation.setDuration(230)
         self._thumb_animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self._hover_level = 0.0
+        self._press_level = 0.0
+        self._hover_animation = QPropertyAnimation(self, b"hoverLevel", self)
+        self._hover_animation.setDuration(170)
+        self._hover_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._press_animation = QPropertyAnimation(self, b"pressLevel", self)
+        self._press_animation.setDuration(120)
+        self._press_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+    def _get_hover_level(self):
+        return self._hover_level
+
+    def _set_hover_level(self, value):
+        self._hover_level = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    hoverLevel = Property(float, _get_hover_level, _set_hover_level)
+
+    def _get_press_level(self):
+        return self._press_level
+
+    def _set_press_level(self, value):
+        self._press_level = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    pressLevel = Property(float, _get_press_level, _set_press_level)
+
+    @staticmethod
+    def _animate_level(animation, current, target, duration):
+        animation.stop()
+        animation.setDuration(duration)
+        animation.setStartValue(float(current))
+        animation.setEndValue(float(target))
+        animation.start()
+
+    def enterEvent(self, event):
+        self._animate_level(self._hover_animation, self._hover_level, 1.0, 170)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._animate_level(self._hover_animation, self._hover_level, 0.0, 220)
+        self._animate_level(self._press_animation, self._press_level, 0.0, 140)
+        super().leaveEvent(event)
 
     def _get_thumb_position(self):
         return self._thumb_position
@@ -931,38 +1376,97 @@ class VerticalRepeatSwitch(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
+            self._animate_level(self._press_animation, self._press_level, 1.0, 90)
             self.set_count_mode(not self._count_mode)
             self.toggled.emit(self._count_mode)
             event.accept()
             return
         super().mousePressEvent(event)
 
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._animate_level(self._press_animation, self._press_level, 0.0, 180)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        theme = rta_theme.current_theme()
         track = QRectF(2, 2, self.width() - 4, self.height() - 4)
+        hover = self._hover_level
+        press = self._press_level
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#8B5CF6"))
+        painter.setBrush(QColor(theme.accent))
         painter.drawRoundedRect(track, track.width() / 2, track.width() / 2)
-        thumb_size = 20
-        thumb_y = 4 + self._thumb_position * (self.height() - thumb_size - 8)
+        if press > 0.001:
+            painter.setBrush(rta_theme.qcolor(theme.window_bg, round(46 * press)))
+            painter.drawRoundedRect(track, track.width() / 2, track.width() / 2)
+        if hover > 0.001:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(
+                QPen(rta_theme.qcolor(theme.accent_light, round(120 * hover)), 1.2)
+            )
+            outline = QRectF(1.1, 1.1, self.width() - 2.2, self.height() - 2.2)
+            painter.drawRoundedRect(
+                outline, outline.width() / 2, outline.width() / 2
+            )
+        thumb_size = 20.0 - 1.8 * press
+        thumb_y = 14.0 + self._thumb_position * (self.height() - 28.0) - thumb_size / 2.0
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#FFFFFF"))
+        painter.setBrush(QColor(theme.switch_thumb))
         painter.drawEllipse(QRectF((self.width() - thumb_size) / 2, thumb_y, thumb_size, thumb_size))
         painter.end()
 
 
 class ModernComboBox(QComboBox):
-    """Theme-matched dropdown with a crisp custom chevron."""
+    """Theme-matched dropdown with a crisp custom rotating chevron."""
+
+    def __init__(self, parent=None, **kwargs):
+        super().__init__(parent, **kwargs)
+        self._chevron_progress = 0.0
+        self._chevron_animation = QPropertyAnimation(self, b"chevronProgress", self)
+        self._chevron_animation.setDuration(180)
+        self._chevron_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+    def _get_chevron_progress(self):
+        return self._chevron_progress
+
+    def _set_chevron_progress(self, value):
+        self._chevron_progress = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    chevronProgress = Property(
+        float, _get_chevron_progress, _set_chevron_progress
+    )
+
+    def _animate_chevron(self, opened):
+        self._chevron_animation.stop()
+        self._chevron_animation.setStartValue(self._chevron_progress)
+        self._chevron_animation.setEndValue(1.0 if opened else 0.0)
+        self._chevron_animation.start()
+
+    def showPopup(self):
+        self._animate_chevron(True)
+        super().showPopup()
+
+    def hidePopup(self):
+        self._animate_chevron(False)
+        super().hidePopup()
+
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor("#E8DCFF"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        center_x = self.width() - 17
-        center_y = self.height() // 2
-        painter.drawLine(center_x - 4, center_y - 2, center_x, center_y + 2)
-        painter.drawLine(center_x, center_y + 2, center_x + 4, center_y - 2)
+        theme = rta_theme.current_theme()
+        painter.setPen(QPen(QColor(theme.glyph), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.save()
+        painter.translate(self.width() - 17, self.height() / 2.0)
+        painter.rotate(180.0 * self._chevron_progress)
+        painter.drawLine(-4, -2, 0, 2)
+        painter.drawLine(0, 2, 4, -2)
+        painter.restore()
         painter.end()
 
 
@@ -972,12 +1476,54 @@ class PillCheckBox(QCheckBox):
         super().__init__(parent)
         self._progress = 1.0 if self.isChecked() else 0.0
         self._keyboard_focus = False
+        self._hover_level = 0.0
+        self._press_level = 0.0
         self.setFixedSize(46, 28)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.toggled.connect(self._animate_toggle)
         self._animation = QPropertyAnimation(self, b"knobProgress", self)
         self._animation.setDuration(210)
         self._animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self._hover_animation = QPropertyAnimation(self, b"hoverLevel", self)
+        self._hover_animation.setDuration(170)
+        self._hover_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._press_animation = QPropertyAnimation(self, b"pressLevel", self)
+        self._press_animation.setDuration(120)
+        self._press_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+    def _get_hover_level(self):
+        return self._hover_level
+
+    def _set_hover_level(self, value):
+        self._hover_level = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    hoverLevel = Property(float, _get_hover_level, _set_hover_level)
+
+    def _get_press_level(self):
+        return self._press_level
+
+    def _set_press_level(self, value):
+        self._press_level = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    pressLevel = Property(float, _get_press_level, _set_press_level)
+
+    def _animate_level(self, animation, current, target, duration):
+        animation.stop()
+        animation.setDuration(duration)
+        animation.setStartValue(float(current))
+        animation.setEndValue(float(target))
+        animation.start()
+
+    def enterEvent(self, event):
+        self._animate_level(self._hover_animation, self._hover_level, 1.0, 170)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._animate_level(self._hover_animation, self._hover_level, 0.0, 220)
+        self._animate_level(self._press_animation, self._press_level, 0.0, 140)
+        super().leaveEvent(event)
 
     def hitButton(self, position):
         # The native checkbox indicator is not painted; the full custom pill is clickable.
@@ -1007,8 +1553,15 @@ class PillCheckBox(QCheckBox):
 
     def mousePressEvent(self, event):
         self._keyboard_focus = False
+        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
+            self._animate_level(self._press_animation, self._press_level, 1.0, 90)
         self.update()
         super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._animate_level(self._press_animation, self._press_level, 0.0, 180)
+        super().mouseReleaseEvent(event)
 
     def focusInEvent(self, event):
         self._keyboard_focus = event.reason() in (
@@ -1027,21 +1580,40 @@ class PillCheckBox(QCheckBox):
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        off = QColor("#3C304A")
-        on = QColor("#8B5CF6")
+        theme = rta_theme.current_theme()
+        off = QColor(theme.switch_off)
+        on = QColor(theme.accent)
         t = self._progress
         color = QColor(*(round(a + (b - a) * t) for a, b in zip(
             (off.red(), off.green(), off.blue()), (on.red(), on.green(), on.blue())
         )))
+        hover = self._hover_level
+        press = self._press_level
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(color)
         painter.drawRoundedRect(1, 2, 44, 24, 12, 12)
-        painter.setBrush(QColor("#FFFFFF"))
-        painter.drawEllipse(QRectF(3 + 22 * self._progress, 5, 18, 18))
+        if press > 0.001:
+            painter.setBrush(rta_theme.qcolor(theme.window_bg, round(46 * press)))
+            painter.drawRoundedRect(1, 2, 44, 24, 12, 12)
+        knob = 18.0 - 1.6 * press
+        knob_x = 12.0 + 22.0 * self._progress - knob / 2.0
+        knob_y = 14.0 - knob / 2.0
+        painter.setBrush(QColor(theme.switch_thumb))
+        painter.drawEllipse(QRectF(knob_x, knob_y, knob, knob))
+        if hover > 0.001:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(
+                QPen(rta_theme.qcolor(theme.accent_light, round(120 * hover)), 1.2)
+            )
+            painter.drawRoundedRect(
+                QRectF(0.7, 1.7, 44.6, 24.6), 12.3, 12.3
+            )
         if self._keyboard_focus:
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QPen(QColor("#C4B5FD"), 1.5))
-            painter.drawRoundedRect(0, 1, 45, 26, 13, 13)
+            painter.setPen(QPen(QColor(theme.link), 1.4))
+            painter.drawRoundedRect(
+                QRectF(0.75, 1.75, 44.5, 24.5), 12.25, 12.25
+            )
         painter.end()
 
 
@@ -1073,7 +1645,7 @@ class FadeLabel(QLabel):
     def _paint_pill_background(self, painter):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(18, 12, 28, 145))
+        painter.setBrush(rta_theme.qcolor(rta_theme.current_theme().well, 145))
         painter.drawRoundedRect(QRectF(self.rect()), 17, 17)
 
     def paintEvent(self, event):
@@ -1148,22 +1720,24 @@ class StatusBadge(FadeLabel):
         super()._paint_pill_background(painter)
         if self._glow_level <= 0.001:
             return
+        theme = rta_theme.current_theme()
+        strength = theme.aura_strength
         bounds = QRectF(self.rect())
         elapsed = time.monotonic() - self._glow_clock
         pulse = 0.5 + 0.5 * math.sin(elapsed * 2.4)
         level = self._glow_level
         glow = QRadialGradient(bounds.center(), self.width() * 0.62)
         glow.setColorAt(
-            0.0, QColor(168, 121, 255, round((85 + 50 * pulse) * level))
+            0.0, rta_theme.qcolor(theme.accent_mid, round((85 + 50 * pulse) * level * strength))
         )
         glow.setColorAt(
-            0.55, QColor(139, 92, 246, round((42 + 26 * pulse) * level))
+            0.55, rta_theme.qcolor(theme.accent, round((42 + 26 * pulse) * level * strength))
         )
-        glow.setColorAt(1.0, QColor(139, 92, 246, 0))
+        glow.setColorAt(1.0, rta_theme.qcolor(theme.accent, 0))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(glow)
         painter.drawRoundedRect(bounds, 17, 17)
-        rim = QColor(214, 190, 255, round((80 + 100 * pulse) * level))
+        rim = rta_theme.qcolor(theme.accent_bright, round((80 + 100 * pulse) * level))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(rim, 1.1))
         painter.drawRoundedRect(bounds.adjusted(0.55, 0.55, -0.55, -0.55), 16.5, 16.5)
@@ -1190,21 +1764,23 @@ class StatusBadge(FadeLabel):
         level = self._glow_level
         center = QPointF(left + dot_width / 2.0, bounds.center().y())
         radius = 8.0 + 2.5 * pulse
+        theme = rta_theme.current_theme()
+        strength = theme.aura_strength
         halo = QRadialGradient(center, radius)
         halo.setColorAt(
-            0.0, QColor(180, 140, 255, round((150 + 70 * pulse) * level))
+            0.0, rta_theme.qcolor(theme.accent_mid, round((150 + 70 * pulse) * level * strength))
         )
         halo.setColorAt(
-            0.55, QColor(139, 92, 246, round((70 + 40 * pulse) * level))
+            0.55, rta_theme.qcolor(theme.accent, round((70 + 40 * pulse) * level * strength))
         )
-        halo.setColorAt(1.0, QColor(139, 92, 246, 0))
+        halo.setColorAt(1.0, rta_theme.qcolor(theme.accent, 0))
         painter.save()
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(halo)
         painter.drawEllipse(center, radius, radius)
         painter.restore()
         normal = painter.pen().color()
-        active = _blend_color(QColor(167, 139, 250), QColor(216, 180, 254), pulse)
+        active = _blend_color(QColor(theme.accent_dot), QColor(theme.accent_soft), pulse)
         painter.setPen(_blend_color(normal, active, level))
         flags = int(Qt.AlignmentFlag.AlignLeft.value) | int(Qt.AlignmentFlag.AlignVCenter.value)
         painter.drawText(
@@ -1323,11 +1899,13 @@ def _blend_color(first, second, amount):
 
 
 def _paint_pulse_glow(painter, center, radius, pulse):
-    """Paint the soft violet halo used by the splash logo and header accents."""
+    """Paint the soft accent halo used by the splash logo and header accents."""
+    theme = rta_theme.current_theme()
+    strength = theme.aura_strength
     glow = QRadialGradient(center, radius)
-    glow.setColorAt(0.0, QColor(168, 121, 255, round(95 + 45 * pulse)))
-    glow.setColorAt(0.55, QColor(139, 92, 246, round(35 + 22 * pulse)))
-    glow.setColorAt(1.0, QColor(139, 92, 246, 0))
+    glow.setColorAt(0.0, rta_theme.qcolor(theme.accent_mid, round((95 + 45 * pulse) * strength)))
+    glow.setColorAt(0.55, rta_theme.qcolor(theme.accent, round((35 + 22 * pulse) * strength)))
+    glow.setColorAt(1.0, rta_theme.qcolor(theme.accent, 0))
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(glow)
     painter.drawEllipse(center, radius, radius)
@@ -1367,7 +1945,7 @@ class StarBackdrop(QWidget):
         self._resume_timer.stop()
         self._timer.stop()
 
-    def pause_updates(self):
+    def pause_updates(self, resume_ms=None):
         """Freeze the twinkle while a page scrolls, then resume when idle.
 
         Repainting the full backdrop also repaints translucent cards above it,
@@ -1377,7 +1955,9 @@ class StarBackdrop(QWidget):
         if self._timer.isActive():
             self._timer.stop()
         if self.isVisible():
-            self._resume_timer.start()
+            self._resume_timer.start(
+                self.SCROLL_PAUSE_MS if resume_ms is None else int(resume_ms)
+            )
 
     def _resume_updates(self):
         if self.isVisible() and not self._timer.isActive():
@@ -1386,16 +1966,18 @@ class StarBackdrop(QWidget):
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        theme = rta_theme.current_theme()
         gradient = QLinearGradient(0, 0, 0, self.height())
-        gradient.setColorAt(0.0, QColor("#100B1A"))
-        gradient.setColorAt(1.0, QColor("#1B1227"))
+        gradient.setColorAt(0.0, QColor(theme.backdrop_top))
+        gradient.setColorAt(1.0, QColor(theme.backdrop_bottom))
         painter.fillRect(self.rect(), gradient)
         elapsed = time.monotonic() - self._started
         width = max(1, self.width())
         height = max(1, self.height())
         span = max(width, height)
         painter.setPen(Qt.PenStyle.NoPen)
-        # Broad, slow violet auras echo the splash halo across every page.
+        # Broad, slow accent auras echo the splash halo across every page.
+        strength = theme.aura_strength
         auras = (
             (QPointF(width * 0.10, height * 0.04), span * 0.50,
              0.5 + 0.5 * math.sin(elapsed * 0.55), 34, 18),
@@ -1403,13 +1985,16 @@ class StarBackdrop(QWidget):
              0.5 + 0.5 * math.sin(elapsed * 0.43 + 2.2), 28, 14),
         )
         for center, radius, pulse, core_alpha, mid_alpha in auras:
-            strength = 0.55 + 0.45 * pulse
+            level = (0.55 + 0.45 * pulse) * strength
             aura = QRadialGradient(center, radius)
-            aura.setColorAt(0.0, QColor(168, 121, 255, round(core_alpha * strength)))
-            aura.setColorAt(0.5, QColor(139, 92, 246, round(mid_alpha * strength)))
-            aura.setColorAt(1.0, QColor(139, 92, 246, 0))
+            aura.setColorAt(0.0, rta_theme.qcolor(theme.aura_core, round(core_alpha * level)))
+            aura.setColorAt(0.5, rta_theme.qcolor(theme.aura_mid, round(mid_alpha * level)))
+            aura.setColorAt(1.0, rta_theme.qcolor(theme.aura_mid, 0))
             painter.setBrush(aura)
             painter.drawEllipse(center, radius, radius)
+        if not theme.show_stars:
+            painter.end()
+            return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
         for (x, y, radius, alpha), phase, speed in zip(
             self.stars, self._star_phases, self._star_speeds
@@ -1417,7 +2002,7 @@ class StarBackdrop(QWidget):
             # Slow brightness swings give the field noticeable life without
             # making the backdrop feel busy.
             twinkle = 0.62 + 0.38 * math.sin(elapsed * speed + phase)
-            painter.setBrush(QColor(190, 165, 225, max(8, round(alpha * twinkle))))
+            painter.setBrush(rta_theme.qcolor(theme.star, max(8, round(alpha * twinkle))))
             diameter = max(1, round(radius * 2))
             cx, cy = int(x * width), int(y * height)
             painter.drawEllipse(cx - diameter // 2, cy - diameter // 2, diameter, diameter)
@@ -1434,8 +2019,7 @@ class GlowLogo(QWidget):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setFixedSize(42, 42)
-        app_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-        self._logo = QPixmap(str(app_root / "assets" / "RTA-transparent.png"))
+        self._logo = rta_theme.themed_logo()
         self._started = time.monotonic()
         self._timer = QTimer(self)
         self._timer.setInterval(self.UPDATE_MS)
@@ -1473,6 +2057,172 @@ class GlowLogo(QWidget):
         painter.end()
 
 
+_ACTIVITY_ICON_LAYERS = {}
+
+
+def _asset_mtime(path):
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return None
+
+
+def _activity_icon_layers():
+    """Return aligned idle and glowing app-icon layers at icon resolution."""
+    app_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    base_path = app_root / "assets" / "RTA-transparent.png"
+    active_path = app_root / "assets" / "RTA-active.png"
+    key = (
+        str(base_path),
+        _asset_mtime(base_path),
+        str(active_path),
+        _asset_mtime(active_path),
+    )
+    cached = _ACTIVITY_ICON_LAYERS.get(key)
+    if cached is not None:
+        return cached
+
+    size = ActivityIconAnimator.ICON_SIZE
+    idle = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
+    idle.fill(Qt.GlobalColor.transparent)
+    base = QImage(str(base_path))
+    if not base.isNull():
+        span = round(size * ActivityIconAnimator.LOGO_SPAN_RATIO)
+        scaled = base.scaled(
+            span,
+            span,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        painter = QPainter(idle)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawImage(
+            (size - scaled.width()) // 2,
+            (size - scaled.height()) // 2,
+            scaled,
+        )
+        painter.end()
+
+    glowing = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
+    glowing.fill(Qt.GlobalColor.transparent)
+    active = QImage(str(active_path))
+    if active.isNull():
+        glowing = idle
+    else:
+        scaled = active.scaled(
+            size,
+            size,
+            Qt.AspectRatioMode.IgnoreAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        painter = QPainter(glowing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawImage(0, 0, scaled)
+        painter.end()
+
+    _ACTIVITY_ICON_LAYERS.clear()
+    _ACTIVITY_ICON_LAYERS[key] = (idle, glowing)
+    return idle, glowing
+
+
+class ActivityIconAnimator(QObject):
+    """Cross-fade the Dock/taskbar app icon to the glowing logo while active."""
+
+    UPDATE_MS = 45
+    ICON_SIZE = 512
+    LOGO_SPAN_RATIO = 900 / 1024
+    PULSE_RATE = 2.4
+    PULSE_FLOOR = 0.78
+    FADE_RATE = 0.22
+    MIN_STEP = 0.004
+
+    def __init__(self, window):
+        super().__init__(window)
+        self._window = window
+        self._idle_layer, self._active_layer = _activity_icon_layers()
+        self._idle_icon = QIcon(QPixmap.fromImage(self._idle_layer))
+        self._active = False
+        self._level = 0.0
+        self._started = time.monotonic()
+        self._last_alpha = None
+        self._timer = QTimer(self)
+        self._timer.setInterval(self.UPDATE_MS)
+        self._timer.timeout.connect(self._advance)
+        self._apply_icon(0.0)
+
+    @property
+    def active(self):
+        return self._active
+
+    def set_active(self, active):
+        active = bool(active)
+        if active == self._active:
+            return
+        self._active = active
+        if active:
+            self._started = time.monotonic()
+            if not self._timer.isActive():
+                self._timer.start()
+            self._advance()
+        elif self._level <= 0.0:
+            self._apply_icon(0.0)
+            self._timer.stop()
+        elif not self._timer.isActive():
+            self._timer.start()
+
+    def _advance(self):
+        target = 1.0 if self._active else 0.0
+        if abs(target - self._level) > self.MIN_STEP:
+            self._level += (target - self._level) * self.FADE_RATE
+        else:
+            self._level = target
+        if self._active:
+            elapsed = time.monotonic() - self._started
+            pulse = self.PULSE_FLOOR + (1.0 - self.PULSE_FLOOR) * (
+                0.5 + 0.5 * math.sin(elapsed * self.PULSE_RATE)
+            )
+            self._apply_icon(self._level * pulse)
+            return
+        if self._level <= self.MIN_STEP:
+            self._level = 0.0
+            self._apply_icon(0.0)
+            self._timer.stop()
+            return
+        self._apply_icon(self._level)
+
+    def _apply_icon(self, alpha):
+        alpha = max(0.0, min(1.0, float(alpha)))
+        if self._last_alpha is not None and abs(alpha - self._last_alpha) < self.MIN_STEP:
+            return
+        self._last_alpha = alpha
+        if alpha <= 0.0:
+            icon = self._idle_icon
+        else:
+            image = QImage(
+                self.ICON_SIZE,
+                self.ICON_SIZE,
+                QImage.Format.Format_ARGB32_Premultiplied,
+            )
+            image.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(image)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawImage(0, 0, self._idle_layer)
+            painter.setOpacity(alpha)
+            painter.drawImage(0, 0, self._active_layer)
+            painter.end()
+            icon = QIcon(QPixmap.fromImage(image))
+        self._window.setWindowIcon(icon)
+        handle = self._window.windowHandle()
+        if handle is not None:
+            handle.setIcon(icon)
+
+    def stop(self):
+        self._timer.stop()
+        self._active = False
+        self._level = 0.0
+        self._apply_icon(0.0)
+
+
 def _blurred_window_snapshot(window):
     """Return a half-resolution blurred copy of the window for modal backdrops."""
     snapshot = window.grab()
@@ -1506,8 +2256,60 @@ def _blurred_window_snapshot(window):
     return QPixmap.fromImage(image)
 
 
+class DialogRevealEffect(QGraphicsEffect):
+    """Fade and scale an in-window dialog card into place from its center.
+
+    Rendering through an effect keeps the dialog's children from reflowing
+    while it grows. At full size the source is drawn directly so text stays
+    crisp and stops re-rasterising.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._progress = 0.0
+
+    def _get_progress(self):
+        return self._progress
+
+    def _set_progress(self, value):
+        self._progress = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    revealProgress = Property(float, _get_progress, _set_progress)
+
+    def boundingRectFor(self, rect):
+        return rect
+
+    def draw(self, painter):
+        progress = self._progress
+        if progress >= 0.999:
+            self.drawSource(painter)
+            return
+        offset = QPoint()
+        pixmap = self.sourcePixmap(
+            Qt.CoordinateSystem.LogicalCoordinates,
+            offset,
+            QGraphicsEffect.PixmapPadMode.NoPad,
+        )
+        if pixmap.isNull():
+            return
+        center = self.sourceBoundingRect().center()
+        scale = 0.93 + 0.07 * progress
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.setOpacity(progress)
+        painter.translate(center.x(), center.y())
+        painter.scale(scale, scale)
+        painter.translate(-center.x(), -center.y())
+        painter.drawPixmap(QPointF(offset), pixmap)
+        painter.restore()
+
+
 class ModalBackdrop(QWidget):
     """Dimmed, blurred snapshot of the window behind an in-window dialog."""
+
+    FADE_IN_MS = 220
+    FADE_OUT_MS = 150
 
     def __init__(self, window):
         super().__init__(window)
@@ -1534,15 +2336,21 @@ class ModalBackdrop(QWidget):
 
     backdropFade = Property(float, _get_fade, _set_fade)
 
-    def start_fade(self):
+    def create_fade_animation(self, target, duration, easing):
         if self._fade_animation is not None:
             self._fade_animation.stop()
         animation = QPropertyAnimation(self, b"backdropFade", self)
-        animation.setDuration(150)
-        animation.setStartValue(0.0)
-        animation.setEndValue(1.0)
-        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.setDuration(duration)
+        animation.setStartValue(self._fade)
+        animation.setEndValue(float(target))
+        animation.setEasingCurve(easing)
         self._fade_animation = animation
+        return animation
+
+    def start_fade(self):
+        animation = self.create_fade_animation(
+            1.0, self.FADE_IN_MS, QEasingCurve.Type.OutCubic
+        )
         animation.start()
 
     def paintEvent(self, _event):
@@ -1551,7 +2359,10 @@ class ModalBackdrop(QWidget):
         painter.setOpacity(self._fade)
         if not self._snapshot.isNull():
             painter.drawPixmap(self.rect(), self._snapshot)
-        painter.fillRect(self.rect(), QColor(12, 8, 20, 150))
+        painter.fillRect(
+            self.rect(),
+            rta_theme.qcolor(rta_theme.current_theme().modal_dim, 150),
+        )
         painter.end()
 
     def mousePressEvent(self, event):
@@ -1569,12 +2380,9 @@ class InWindowDialog(QDialog):
     with the program buttons while a blurred snapshot dims the rest of the UI.
     """
 
-    CARD_STYLE = (
-        "QDialog#updatePrompt { background: #21172F;"
-        " border: 1px solid rgba(190, 155, 225, 120); border-radius: 18px; }"
-        "QPushButton#confirmButton { background: #8B5CF6; }"
-        "QPushButton#confirmButton:hover { background: #9B70FF; }"
-    )
+    CARD_STYLE = ""
+    OPEN_MS = 220
+    CLOSE_MS = 150
 
     def __init__(self, parent=None, *, width=None):
         window = parent.window() if parent is not None else None
@@ -1588,10 +2396,24 @@ class InWindowDialog(QDialog):
         self._window = window
         self._backdrop = None
         self._dialog_animation = None
+        self._closing = False
+        self._pending_result = None
         self._disabled_widgets = []
         self._dismiss_on_backdrop = True
+        self._theme_extra_css = ""
+        self._theme_styled = False
         if width is not None:
             self.setFixedWidth(width)
+
+    def apply_theme_styles(self, extra=None):
+        """Apply the current theme's dialog styles plus optional caller rules."""
+        if extra is not None:
+            self._theme_extra_css = extra
+        self._theme_styled = True
+        self.setStyleSheet(
+            rta_theme.dialog_stylesheet(getattr(self, "_theme_extra_css", ""))
+        )
+        self.update()
 
     def _content_size(self):
         width = self.width()
@@ -1610,8 +2432,8 @@ class InWindowDialog(QDialog):
     def _prepare_geometry(self):
         if self._window is None:
             return
-        if "border-radius: 18px" not in self.styleSheet():
-            self.setStyleSheet(self.styleSheet() + self.CARD_STYLE)
+        if not self._theme_styled:
+            self.apply_theme_styles()
         width = self.width() or 460
         width = min(width, max(300, self._window.width() - 48))
         self.setFixedWidth(width)
@@ -1652,8 +2474,13 @@ class InWindowDialog(QDialog):
         if self._dialog_animation is not None:
             self._dialog_animation.stop()
             self._dialog_animation = None
+        self._closing = False
+        self._pending_result = None
         self.setGraphicsEffect(None)
         if self._backdrop is not None:
+            if self._backdrop._fade_animation is not None:
+                self._backdrop._fade_animation.stop()
+                self._backdrop._fade_animation = None
             self._backdrop.hide()
             self._backdrop.deleteLater()
             self._backdrop = None
@@ -1682,28 +2509,74 @@ class InWindowDialog(QDialog):
     def _animate_in(self):
         if self._dialog_animation is not None:
             return
-        # Keep the dialog centered throughout the backdrop fade.
-        effect = QGraphicsOpacityEffect(self)
-        effect.setOpacity(0.0)
-        self.setGraphicsEffect(effect)
+        effect = self.graphicsEffect()
+        if not isinstance(effect, DialogRevealEffect):
+            effect = DialogRevealEffect(self)
+            effect.revealProgress = 0.0
+            self.setGraphicsEffect(effect)
+        animation = QPropertyAnimation(effect, b"revealProgress", self)
+        animation.setDuration(self.OPEN_MS)
+        animation.setStartValue(effect.revealProgress)
+        animation.setEndValue(1.0)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        def finish():
+            if self._dialog_animation is not animation:
+                return
+            effect.revealProgress = 1.0
+            # Keep the effect attached at full size so the dialog's text is
+            # never re-rasterised mid-session (which reads as a glyph shift).
+            self._dialog_animation = None
+
+        animation.finished.connect(finish)
+        self._dialog_animation = animation
+        animation.start()
+
+    def _animate_out(self):
+        if self._dialog_animation is not None:
+            self._dialog_animation.stop()
+        self._dialog_animation = None
         group = QParallelAnimationGroup(self)
-        fade = QPropertyAnimation(effect, b"opacity", self)
-        fade.setDuration(150)
-        fade.setStartValue(0.0)
-        fade.setEndValue(1.0)
-        fade.setEasingCurve(QEasingCurve.Type.OutCubic)
-        group.addAnimation(fade)
+        effect = self.graphicsEffect()
+        if isinstance(effect, DialogRevealEffect):
+            fade = QPropertyAnimation(effect, b"revealProgress", self)
+            fade.setDuration(self.CLOSE_MS)
+            fade.setStartValue(effect.revealProgress)
+            fade.setEndValue(0.0)
+            fade.setEasingCurve(QEasingCurve.Type.InCubic)
+            group.addAnimation(fade)
+        if self._backdrop is not None:
+            fade = self._backdrop.create_fade_animation(
+                0.0, self.CLOSE_MS, QEasingCurve.Type.InCubic
+            )
+            group.addAnimation(fade)
 
         def finish():
             if self._dialog_animation is not group:
                 return
-            # Keep the effect attached at opacity 1 so the dialog's text is
-            # never re-rasterised mid-session (which reads as a glyph shift).
             self._dialog_animation = None
+            result = self._pending_result
+            self._closing = False
+            self._pending_result = None
+            QDialog.done(self, result)
 
         group.finished.connect(finish)
         self._dialog_animation = group
         group.start()
+
+    def done(self, result):
+        if self._closing:
+            return
+        if (
+            self._window is None
+            or self._backdrop is None
+            or not self.isVisible()
+        ):
+            super().done(result)
+            return
+        self._closing = True
+        self._pending_result = result
+        self._animate_out()
 
     def exec(self):
         if self._window is None:
@@ -1726,7 +2599,18 @@ class InWindowDialog(QDialog):
         self._animate_in()
         QTimer.singleShot(0, self._focus_primary)
 
+    def closeEvent(self, event):
+        if self._window is not None and self._backdrop is not None:
+            event.ignore()
+            if not self._closing:
+                self.reject()
+            return
+        super().closeEvent(event)
+
     def keyPressEvent(self, event):
+        if self._closing:
+            event.accept()
+            return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             focused = QApplication.focusWidget()
             target = focused if isinstance(focused, QPushButton) else self._primary_button()
@@ -1746,11 +2630,12 @@ class InWindowDialog(QDialog):
         # embedded translucent dialogs.
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        theme = rta_theme.current_theme()
         bounds = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         card = QPainterPath()
         card.addRoundedRect(bounds, 18, 18)
-        painter.fillPath(card, QColor("#21172F"))
-        painter.setPen(QPen(QColor(190, 155, 225, 120), 1))
+        painter.fillPath(card, QColor(theme.dialog_bg))
+        painter.setPen(QPen(rta_theme.qcolor(theme.border, 120), 1))
         painter.drawPath(card)
         painter.end()
 
@@ -1769,7 +2654,7 @@ def show_app_alert(parent, title, message, *, confirm_text="OK"):
     layout.addWidget(detail)
     buttons = QHBoxLayout()
     buttons.addStretch(1)
-    ok = QPushButton(confirm_text, objectName="enableUpdates")
+    ok = AnimatedButton(confirm_text, objectName="enableUpdates")
     buttons.addWidget(ok)
     layout.addSpacing(4)
     layout.addLayout(buttons)
@@ -1791,15 +2676,29 @@ def ask_app_confirmation(parent, title, message, confirm_text="Continue", cancel
     buttons = QHBoxLayout()
     buttons.setSpacing(8)
     buttons.addStretch(1)
-    cancel = QPushButton(cancel_text)
+    cancel = AnimatedButton(cancel_text)
     cancel.clicked.connect(dialog.reject)
-    confirm = QPushButton(confirm_text, objectName="confirmButton")
+    confirm = AnimatedButton(confirm_text, objectName="confirmButton")
     confirm.clicked.connect(dialog.accept)
     buttons.addWidget(cancel)
     buttons.addWidget(confirm)
     layout.addSpacing(4)
     layout.addLayout(buttons)
     return dialog.exec() == QDialog.DialogCode.Accepted
+
+
+def open_releases_with_warning(parent):
+    """Warn that Releases opens GitHub in the browser, then redirect on confirm."""
+    if not ask_app_confirmation(
+        parent,
+        "Open GitHub Releases?",
+        "Radiant Task Assistant releases are published on GitHub. If you continue, "
+        "you will be redirected away from RTA to the releases page in your web browser.",
+        "Continue to GitHub",
+        "Cancel",
+    ):
+        return False
+    return bool(QDesktopServices.openUrl(QUrl(f"{GITHUB_REPOSITORY_URL}/releases")))
 
 
 class BootSplash(QWidget):
@@ -1821,8 +2720,7 @@ class BootSplash(QWidget):
         rng = random.Random()
         self.stars = _generate_stars(self.STAR_COUNT, rng)
         self._star_phases = [rng.uniform(0.0, math.tau) for _ in self.stars]
-        app_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-        self._logo = QPixmap(str(app_root / "assets" / "RTA-transparent.png"))
+        self._logo = rta_theme.themed_logo()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._advance)
         self._timer.start(35)
@@ -1867,42 +2765,38 @@ class BootSplash(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        theme = rta_theme.current_theme()
         bounds = QRectF(2, 2, self.width() - 4, self.height() - 4)
         panel = QPainterPath()
         panel.addRoundedRect(bounds, 22, 22)
         gradient = QLinearGradient(bounds.topLeft(), bounds.bottomRight())
-        gradient.setColorAt(0.0, QColor("#21172F"))
-        gradient.setColorAt(1.0, QColor("#3A1D49"))
+        gradient.setColorAt(0.0, QColor(theme.dialog_bg))
+        gradient.setColorAt(1.0, QColor(theme.header_end))
         painter.fillPath(panel, gradient)
 
         # Twinkling randomized starfield clipped to the rounded splash panel.
         painter.save()
         painter.setClipPath(panel)
         painter.setPen(Qt.PenStyle.NoPen)
-        for (x, y, radius, alpha), phase in zip(self.stars, self._star_phases):
-            twinkle = 0.72 + 0.28 * math.sin(self._elapsed * 2.1 + phase)
-            color = QColor(196, 176, 235)
-            color.setAlpha(max(12, round(alpha * twinkle)))
-            painter.setBrush(color)
-            diameter = max(1, round(radius * 1.8))
-            cx, cy = int(x * self.width()), int(y * self.height())
-            painter.drawEllipse(cx - diameter // 2, cy - diameter // 2, diameter, diameter)
+        if theme.show_stars:
+            for (x, y, radius, alpha), phase in zip(self.stars, self._star_phases):
+                twinkle = 0.72 + 0.28 * math.sin(self._elapsed * 2.1 + phase)
+                color = QColor(theme.star)
+                color.setAlpha(max(12, round(alpha * twinkle)))
+                painter.setBrush(color)
+                diameter = max(1, round(radius * 1.8))
+                cx, cy = int(x * self.width()), int(y * self.height())
+                painter.drawEllipse(cx - diameter // 2, cy - diameter // 2, diameter, diameter)
         painter.restore()
 
-        painter.setPen(QPen(QColor(190, 155, 225, 125), 1.2))
+        painter.setPen(QPen(rta_theme.qcolor(theme.border, 125), 1.2))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPath(panel)
 
         logo_rect = QRectF(18, 24, 54, 54)
         pulse = 0.5 + 0.5 * math.sin(self._elapsed * 2.4)
         glow_radius = 46.0 + 8.0 * pulse
-        glow = QRadialGradient(logo_rect.center(), glow_radius)
-        glow.setColorAt(0.0, QColor(168, 121, 255, round(95 + 45 * pulse)))
-        glow.setColorAt(0.55, QColor(139, 92, 246, round(35 + 22 * pulse)))
-        glow.setColorAt(1.0, QColor(139, 92, 246, 0))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(glow)
-        painter.drawEllipse(logo_rect.center(), glow_radius, glow_radius)
+        _paint_pulse_glow(painter, logo_rect.center(), glow_radius, pulse)
 
         if not self._logo.isNull():
             scale = 1.0 + 0.035 * math.sin(self._elapsed * 3.2)
@@ -1914,13 +2808,13 @@ class BootSplash(QWidget):
             )
             painter.restore()
 
-        painter.setPen(QColor("#F3ECFA"))
+        painter.setPen(QColor(theme.text))
         painter.setFont(QFont("Arial", 18, QFont.Weight.Bold))
         painter.drawText(QRectF(78, 28, 330, 42), Qt.AlignmentFlag.AlignVCenter, APP_NAME)
-        painter.setPen(QColor("#C4B5FD"))
+        painter.setPen(QColor(theme.link))
         painter.setFont(QFont("Arial", 10, QFont.Weight.Bold))
         painter.drawText(QRectF(80, 72, 160, 24), Qt.AlignmentFlag.AlignVCenter, f"v{APP_VERSION}")
-        painter.setPen(QColor("#D0C2DF"))
+        painter.setPen(QColor(theme.subtitle))
         painter.setFont(QFont("Arial", 11))
         painter.drawText(
             QRectF(30, 118, 390, 26), Qt.AlignmentFlag.AlignVCenter,
@@ -1929,7 +2823,7 @@ class BootSplash(QWidget):
 
         track = QRectF(30, 170, self.width() - 60, 8)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(173, 139, 205, 55))
+        painter.setBrush(rta_theme.qcolor(theme.control_border, 55))
         painter.drawRoundedRect(track, 4, 4)
         progress = max(0.0, min(1.0, self._progress))
         if progress > 0.0:
@@ -1940,8 +2834,8 @@ class BootSplash(QWidget):
             fill_path = QPainterPath()
             fill_path.addRoundedRect(fill, 4, 4)
             fill_gradient = QLinearGradient(fill.topLeft(), fill.topRight())
-            fill_gradient.setColorAt(0.0, QColor("#8B5CF6"))
-            fill_gradient.setColorAt(1.0, QColor("#C4B5FD"))
+            fill_gradient.setColorAt(0.0, QColor(theme.progress_fill))
+            fill_gradient.setColorAt(1.0, QColor(theme.progress_fill))
             painter.setBrush(fill_gradient)
             painter.drawPath(fill_path)
 
@@ -1981,6 +2875,60 @@ class UptimeBadge(QLabel):
         self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._hover_level = 0.0
+        self._press_level = 0.0
+        self._pulse_level = 0.0
+        self._hover_animation = QPropertyAnimation(self, b"hoverLevel", self)
+        self._hover_animation.setDuration(170)
+        self._hover_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._press_animation = QPropertyAnimation(self, b"pressLevel", self)
+        self._press_animation.setDuration(120)
+        self._press_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._pulse_animation = QPropertyAnimation(self, b"pulseLevel", self)
+        self._pulse_animation.setDuration(320)
+        self._pulse_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+    def _get_hover_level(self):
+        return self._hover_level
+
+    def _set_hover_level(self, value):
+        self._hover_level = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    hoverLevel = Property(float, _get_hover_level, _set_hover_level)
+
+    def _get_press_level(self):
+        return self._press_level
+
+    def _set_press_level(self, value):
+        self._press_level = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    pressLevel = Property(float, _get_press_level, _set_press_level)
+
+    def _get_pulse_level(self):
+        return self._pulse_level
+
+    def _set_pulse_level(self, value):
+        self._pulse_level = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    pulseLevel = Property(float, _get_pulse_level, _set_pulse_level)
+
+    @staticmethod
+    def _animate_level(animation, current, target, duration):
+        animation.stop()
+        animation.setDuration(duration)
+        animation.setStartValue(float(current))
+        animation.setEndValue(float(target))
+        animation.start()
+
+    def _play_pulse(self):
+        self._pulse_animation.stop()
+        self._pulse_level = 1.0
+        self._pulse_animation.setStartValue(1.0)
+        self._pulse_animation.setEndValue(0.0)
+        self._pulse_animation.start()
 
     def sizeHint(self):
         base = super().sizeHint()
@@ -1989,24 +2937,45 @@ class UptimeBadge(QLabel):
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        theme = rta_theme.current_theme()
         bounds = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         radius = min(bounds.height() / 2, 9.0)
-        highlighted = self._hovered or self._pressed or self.hasFocus()
-        painter.setPen(
-            QPen(QColor(190, 155, 235, 165) if highlighted else QColor(173, 139, 205, 75), 1)
+        level = max(
+            self._hover_level,
+            self._press_level,
+            1.0 if self.hasFocus() else 0.0,
         )
-        painter.setBrush(
-            QColor(30, 20, 46, 185) if highlighted else QColor(18, 12, 28, 130)
+        border = _blend_color(
+            rta_theme.qcolor(theme.control_border, 75),
+            rta_theme.qcolor(theme.border, 165),
+            level,
         )
+        fill = _blend_color(
+            rta_theme.qcolor(theme.well, 130),
+            rta_theme.qcolor(theme.well_hover, 185),
+            level,
+        )
+        painter.setPen(QPen(border, 1))
+        painter.setBrush(fill)
         painter.drawRoundedRect(bounds, radius, radius)
+        if self._pulse_level > 0.001:
+            pulse = self._pulse_level
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(rta_theme.qcolor(theme.accent_light, round(80 * pulse)))
+            painter.drawRoundedRect(bounds, radius, radius)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(rta_theme.qcolor(theme.accent_soft, round(150 * pulse)), 1.2))
+            painter.drawRoundedRect(
+                bounds.adjusted(1.0, 1.0, -1.0, -1.0), radius - 1, radius - 1
+            )
         icon_rect = QRectF(bounds.x() + 5, bounds.y(), 13, bounds.height())
-        painter.setPen(QColor("#D8B4FE") if highlighted else QColor("#A78BFA"))
+        painter.setPen(_blend_color(QColor(theme.uptime_icon), QColor(theme.uptime_icon_hover), level))
         painter.drawText(
             icon_rect,
             Qt.AlignmentFlag.AlignCenter,
             "↺",
         )
-        painter.setPen(QColor("#F3ECFF") if highlighted else QColor("#D8C5F5"))
+        painter.setPen(_blend_color(QColor(theme.hotkey_text), QColor(theme.text), level))
         painter.drawText(
             bounds.adjusted(20, 0, -8, 0),
             Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
@@ -2016,13 +2985,15 @@ class UptimeBadge(QLabel):
 
     def enterEvent(self, event):
         self._hovered = True
+        self._animate_level(self._hover_animation, self._hover_level, 1.0, 170)
         self.update()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         self._hovered = False
         self._pressed = False
-        self.update()
+        self._animate_level(self._hover_animation, self._hover_level, 0.0, 220)
+        self._animate_level(self._press_animation, self._press_level, 0.0, 140)
         super().leaveEvent(event)
 
     def mousePressEvent(self, event):
@@ -2030,7 +3001,7 @@ class UptimeBadge(QLabel):
             event.position().toPoint()
         ):
             self._pressed = True
-            self.update()
+            self._animate_level(self._press_animation, self._press_level, 1.0, 90)
             event.accept()
             return
         super().mousePressEvent(event)
@@ -2040,8 +3011,9 @@ class UptimeBadge(QLabel):
             event.position().toPoint()
         )
         self._pressed = False
-        self.update()
+        self._animate_level(self._press_animation, self._press_level, 0.0, 180)
         if was_pressed and event.button() == Qt.MouseButton.LeftButton:
+            self._play_pulse()
             self.reset_requested.emit()
             event.accept()
             return
@@ -2051,10 +3023,99 @@ class UptimeBadge(QLabel):
         if event.key() in (
             Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space,
         ):
+            self._play_pulse()
             self.reset_requested.emit()
             event.accept()
             return
         super().keyPressEvent(event)
+
+
+class ThemeSwatchButton(QPushButton):
+    """Selectable preview card for one app theme."""
+
+    CARD_WIDTH = 250
+    CARD_HEIGHT = 96
+
+    def __init__(self, theme, parent=None):
+        super().__init__(parent)
+        self._theme = theme
+        self.setCheckable(True)
+        self.setFixedSize(self.CARD_WIDTH, self.CARD_HEIGHT)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAccessibleName(f"{theme.label} theme")
+        self.setToolTip(theme.description)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def enterEvent(self, event):
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, _event):
+        theme = self._theme
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        bounds = QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5)
+        card = QPainterPath()
+        card.addRoundedRect(bounds, 14, 14)
+        painter.setClipPath(card)
+        gradient = QLinearGradient(bounds.topLeft(), bounds.bottomLeft())
+        gradient.setColorAt(0.0, QColor(theme.backdrop_top))
+        gradient.setColorAt(1.0, QColor(theme.backdrop_bottom))
+        painter.fillPath(card, gradient)
+
+        header = QRectF(bounds.left() + 12, bounds.top() + 12, bounds.width() - 24, 34)
+        header_path = QPainterPath()
+        header_path.addRoundedRect(header, 9, 9)
+        header_gradient = QLinearGradient(header.topLeft(), header.topRight())
+        header_gradient.setColorAt(0.0, QColor(theme.header_start))
+        header_gradient.setColorAt(1.0, QColor(theme.header_end))
+        painter.fillPath(header_path, header_gradient)
+        painter.setPen(QPen(rta_theme.qcolor(theme.border, 110), 1))
+        painter.drawPath(header_path)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme.accent))
+        painter.drawEllipse(QPointF(header.left() + 16, header.center().y()), 4.0, 4.0)
+        painter.setPen(QColor(theme.text))
+        font = QFont(self.font())
+        font.setPixelSize(12)
+        font.setWeight(QFont.Weight.Bold)
+        painter.setFont(font)
+        painter.drawText(
+            QRectF(header.left() + 28, header.top(), header.width() - 36, header.height()),
+            int(Qt.AlignmentFlag.AlignLeft.value) | int(Qt.AlignmentFlag.AlignVCenter.value),
+            theme.label,
+        )
+
+        button = QRectF(bounds.left() + 14, header.bottom() + 12, 82, 22)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme.action_button))
+        painter.drawRoundedRect(button, 11, 11)
+        pill = QRectF(button.right() + 10, button.top(), 96, 22)
+        painter.setBrush(rta_theme.qcolor(theme.well, 170))
+        painter.drawRoundedRect(pill, 11, 11)
+        painter.setPen(QPen(rta_theme.qcolor(theme.control_border, 90), 1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(pill, 11, 11)
+        painter.setPen(QColor(theme.action_button_text))
+        painter.drawText(button, Qt.AlignmentFlag.AlignCenter, "Button")
+        painter.setPen(QColor(theme.muted))
+        painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, "Status")
+        painter.setClipping(False)
+
+        ring = QRectF(self.rect()).adjusted(1.1, 1.1, -1.1, -1.1)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if self.isChecked():
+            painter.setPen(QPen(QColor(theme.accent), 2.2))
+            painter.drawRoundedRect(ring, 14, 14)
+        elif self.underMouse() or self.hasFocus():
+            painter.setPen(QPen(rta_theme.qcolor(theme.accent, 150), 1.6))
+            painter.drawRoundedRect(ring, 14, 14)
+        painter.end()
 
 
 class LogBuffer:
@@ -2108,6 +3169,8 @@ class TaskAssistantWindow(QMainWindow):
     macro_hotkey_pressed = Signal()
     macro_play_hotkey_pressed = Signal()
     macro_error = Signal(str)
+    MACRO_RUN_WIDE_MIN_WIDTH = 700
+    AUTOCLICKER_OPTIONS_WIDE_MIN_WIDTH = 880
 
     def __init__(self, startup_progress=None):
         super().__init__()
@@ -2117,8 +3180,11 @@ class TaskAssistantWindow(QMainWindow):
                 startup_progress(status, progress)
 
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
-        self.setMinimumSize(560, 400)
-        self.resize(800, 720)
+        self.activity_icon = ActivityIconAnimator(self)
+        # Allow a compact window while responsive rows stack instead of
+        # clipping. Below this floor controls would run out of room.
+        self.setMinimumSize(640, 480)
+        self.resize(920, 740)
         self.events = queue.Queue()
         self.tesseract_install_prompted = False
         self.windows_uipi_prompted = False
@@ -2126,6 +3192,9 @@ class TaskAssistantWindow(QMainWindow):
         self.automatic = True
         self.assistant = TaskAssistant(self.events.put, lambda: self.automatic)
         self.settings = QSettings("RobloxTaskAssistant", "RobloxTaskAssistant")
+        rta_theme.set_current_theme(
+            self.settings.value("theme", rta_theme.DEFAULT_THEME_KEY)
+        )
         saved_afk_state = self.settings.value("afk_mode_enabled", False)
         if isinstance(saved_afk_state, str):
             saved_afk_state = saved_afk_state.strip().lower() in {"1", "true", "yes", "on"}
@@ -2272,6 +3341,9 @@ class TaskAssistantWindow(QMainWindow):
         self.macro_guide_expanded = False
         report_startup("Building interface", 0.58)
         self._build_ui()
+        if startup_progress is not None:
+            report_startup("Preparing tabs", 0.7)
+            self._prebuild_tab_pages()
         self._refresh_hotkey_display()
         report_startup("Starting shortcuts", 0.82)
         self._start_hotkey_listener()
@@ -2292,15 +3364,7 @@ class TaskAssistantWindow(QMainWindow):
         dialog.setWindowTitle("Update downloaded")
         dialog.setObjectName("updatePrompt")
         dialog.setFixedWidth(440)
-        dialog.setStyleSheet("""
-            QDialog#updatePrompt { background: #21172F; }
-            QLabel { color: #F3ECFA; background: transparent; }
-            QLabel#promptTitle { color: #F4ECFC; font-size: 16px; font-weight: 700; }
-            QLabel#promptDetail { color: #B6A6C9; font-size: 11px; }
-            QPushButton { color: #F2EAF8; border: 0; border-radius: 12px; padding: 8px 14px; font-weight: 700; background: rgba(67, 48, 82, 220); }
-            QPushButton#installUpdate { background: #8B5CF6; }
-            QPushButton#installUpdate:hover { background: #9B70FF; }
-        """)
+        dialog.apply_theme_styles()
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(22, 18, 22, 18)
         layout.setSpacing(8)
@@ -2313,8 +3377,8 @@ class TaskAssistantWindow(QMainWindow):
         layout.addWidget(detail)
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        later = QPushButton("Later")
-        install = QPushButton("Restart to update")
+        later = AnimatedButton("Later")
+        install = AnimatedButton("Restart to update")
         install.setObjectName("installUpdate")
         buttons.addWidget(later)
         buttons.addWidget(install)
@@ -2362,7 +3426,7 @@ class TaskAssistantWindow(QMainWindow):
         self.main_scroll.setWidget(self.main_content)
         self._watch_scroll_activity(self.main_scroll)
         layout = QVBoxLayout(self.main_content)
-        layout.setContentsMargins(0, 16, 0, 14)
+        layout.setContentsMargins(0, 16, 0, 4)
         layout.setSpacing(7)
         layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
@@ -2374,23 +3438,11 @@ class TaskAssistantWindow(QMainWindow):
         self._add_tab_navigation(self.shell_layout, "Desk Assistant")
         self.shell_layout.addWidget(self.pages, 1)
 
-        self.current_card = self._card(layout, "CURRENT ACTIVITY")
-        self.current_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
-        self.current_label = FadeLabel("No task detected", objectName="currentText")
-        self.current_label.setWordWrap(True)
-        self.current_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        self.current_label.setTextFormat(Qt.TextFormat.PlainText)
-        # Keep the activity panel the same height as developer and sound
-        # controls appear or disappear; long messages remain available on hover.
-        self.current_label.setFixedHeight(40)
-        self.current_label.setToolTip("No task detected")
-        self.current_card.layout().addWidget(self.current_label)
-
         actions = QHBoxLayout()
-        self.start_button = QPushButton("Start task scanning", objectName="primaryButton")
+        self.start_button = AnimatedButton("Start task scanning", objectName="primaryButton")
         self.start_button.setFixedHeight(44)
         self.start_button.clicked.connect(self.start)
-        self.stop_button = QPushButton("Stop task scanning", objectName="secondaryButton")
+        self.stop_button = AnimatedButton("Stop task scanning", objectName="secondaryButton")
         self.stop_button.setFixedHeight(44)
         self.stop_button.clicked.connect(self.stop)
         self.stop_button.setEnabled(False)
@@ -2398,6 +3450,19 @@ class TaskAssistantWindow(QMainWindow):
         actions.addWidget(self.stop_button)
         actions.addStretch(1)
         layout.addLayout(actions)
+
+        self.current_card = self._card(layout, "CURRENT ACTIVITY")
+        self.current_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.current_card.layout().setContentsMargins(16, 9, 16, 9)
+        self.current_card.layout().setSpacing(4)
+        self.current_label = FadeLabel("No task detected", objectName="currentText")
+        self.current_label.setWordWrap(True)
+        self.current_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.current_label.setTextFormat(Qt.TextFormat.PlainText)
+        # Keep the activity panel compact while long messages remain on hover.
+        self.current_label.setFixedHeight(24)
+        self.current_label.setToolTip("No task detected")
+        self.current_card.layout().addWidget(self.current_label)
 
         developer_card = self._card(layout)
         self.developer_control_cards.append(developer_card)
@@ -2431,7 +3496,7 @@ class TaskAssistantWindow(QMainWindow):
         self.hotkey_value.setMaximumWidth(190)
         self.hotkey_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.shortcut_controls.addWidget(self.hotkey_value)
-        self.record_hotkey_button = QPushButton("Record", objectName="secondaryButton")
+        self.record_hotkey_button = AnimatedButton("Record", objectName="secondaryButton")
         self.record_hotkey_buttons.append(self.record_hotkey_button)
         self.record_hotkey_button.setFixedWidth(100)
         self.record_hotkey_button.clicked.connect(self.begin_hotkey_recording)
@@ -2486,7 +3551,7 @@ class TaskAssistantWindow(QMainWindow):
         self.guide_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         guide_header = QHBoxLayout()
         guide_header.addWidget(QLabel("HOW THE DESK ASSISTANT WORKS", objectName="sectionTitle"), 1)
-        self.guide_button = QPushButton("Expand  ⌄", objectName="textButton")
+        self.guide_button = ChevronToggleButton()
         self.guide_button.clicked.connect(self.toggle_guide)
         guide_header.addWidget(self.guide_button)
         self.guide_card.layout().addLayout(guide_header)
@@ -2503,7 +3568,7 @@ class TaskAssistantWindow(QMainWindow):
         guide_body = QWidget(objectName="guideBody")
         guide_body.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         guide_layout = QVBoxLayout(guide_body)
-        guide_layout.setContentsMargins(4, 4, 8, 4)
+        guide_layout.setContentsMargins(10, 8, 10, 8)
         guide_layout.setSpacing(10)
         if sys.platform == "win32":
             quick_start = (
@@ -2576,7 +3641,7 @@ class TaskAssistantWindow(QMainWindow):
         log_heading = QHBoxLayout()
         log_heading.addWidget(QLabel("ACTIVITY LOG", objectName="sectionTitle"), 1)
         self.log_history = LogBuffer()
-        self.log_more_button = QPushButton("Load earlier  ⌃", objectName="textButton")
+        self.log_more_button = AnimatedButton("Load earlier  ⌃", objectName="textButton")
         self.log_more_button.setAccessibleName("Load earlier activity log messages")
         self.log_more_button.setToolTip(
             "Show older messages from this session; the log keeps the whole session in memory"
@@ -2588,7 +3653,7 @@ class TaskAssistantWindow(QMainWindow):
         )
         foreground_note = QLabel("Keep Roblox in front for actions", objectName="mutedText")
         foreground_note.setWordWrap(False)
-        foreground_note.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        foreground_note.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
         foreground_note.setToolTip("Roblox must be the foreground app for actions")
         log_heading.addWidget(foreground_note, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.log_card.layout().addLayout(log_heading)
@@ -2618,15 +3683,20 @@ class TaskAssistantWindow(QMainWindow):
         footer.setWordWrap(True)
         self.footer_rows.append(footer_row)
         footer_row.addWidget(footer, 1)
-        self.changelog_button = QPushButton("Changelog  ↗", objectName="textButton")
+        self.changelog_button = AnimatedButton("Changelog", objectName="textButton")
         self.changelog_button.setAccessibleName("View changelog")
         self.changelog_button.clicked.connect(self.open_changelog)
         footer_row.addWidget(self.changelog_button)
-        updates_button = QPushButton("Updates", objectName="textButton")
+        updates_button = AnimatedButton("Updates", objectName="textButton")
         updates_button.clicked.connect(self.show_update_settings)
         footer_row.addWidget(updates_button)
-        releases_button = QPushButton("Releases  ↗", objectName="textButton")
-        releases_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"{GITHUB_REPOSITORY_URL}/releases")))
+        self.theme_button = AnimatedButton("Theme", objectName="textButton")
+        self.theme_button.setAccessibleName("Choose app theme")
+        self.theme_button.setToolTip("Choose how RTA looks")
+        self.theme_button.clicked.connect(self.show_theme_picker)
+        footer_row.addWidget(self.theme_button)
+        releases_button = AnimatedButton("Releases  ↗", objectName="textButton")
+        releases_button.clicked.connect(self.open_releases)
         footer_row.addWidget(releases_button)
         layout.addLayout(footer_row)
         self._apply_styles()
@@ -2636,9 +3706,9 @@ class TaskAssistantWindow(QMainWindow):
 
     def _make_header(self, subtitle, back_button=None):
         header = QFrame(objectName="header")
-        header.setFixedHeight(78)
+        header.setFixedHeight(86)
         header_row = QHBoxLayout(header)
-        header_row.setContentsMargins(20, 12, 18, 12)
+        header_row.setContentsMargins(20, 10, 18, 10)
         header_logo = GlowLogo()
         self.header_logos.append(header_logo)
         header_row.addWidget(header_logo, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -2653,24 +3723,8 @@ class TaskAssistantWindow(QMainWindow):
         name_row.addWidget(version)
         name_row.addStretch(1)
         title_col.addLayout(name_row)
-        subtitle_row = QHBoxLayout()
-        subtitle_row.setContentsMargins(0, 0, 0, 0)
-        subtitle_row.setSpacing(8)
         subtitle_label = FadeLabel(subtitle, objectName="subtitle")
-        subtitle_row.addWidget(subtitle_label, 1)
-        uptime = UptimeBadge()
-        uptime.setAccessibleName("Program uptime; activate to reset")
-        uptime.setToolTip("Total active time for this tab. Click to reset.")
-        uptime.reset_requested.connect(self.reset_uptime)
-        subtitle_row.addWidget(uptime, 0)
-        session_uptime = QLabel("", objectName="sessionUptime")
-        session_uptime.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        session_uptime.setAccessibleName("Session uptime")
-        session_uptime.setToolTip("Time since Radiant Task Assistant launched")
-        subtitle_row.addWidget(session_uptime, 0)
-        title_col.addLayout(subtitle_row)
-        self.uptime_labels.append(uptime)
-        self.session_uptime_labels.append(session_uptime)
+        title_col.addWidget(subtitle_label)
         header_row.addLayout(title_col, 1)
         restart = HoverRestartButton()
         restart.clicked.connect(self.restart)
@@ -2690,12 +3744,34 @@ class TaskAssistantWindow(QMainWindow):
         status.setFixedSize(118, 40)
         status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         controls = QWidget(header)
-        controls_layout = QHBoxLayout(controls)
+        controls_layout = QVBoxLayout(controls)
         controls_layout.setContentsMargins(0, 0, 0, 0)
-        controls_layout.setSpacing(8)
-        controls_layout.addWidget(restart_slot)
-        controls_layout.addWidget(status)
-        header_row.addWidget(controls)
+        controls_layout.setSpacing(3)
+        controls_row = QHBoxLayout()
+        controls_row.setContentsMargins(0, 0, 0, 0)
+        controls_row.setSpacing(8)
+        controls_row.addStretch(1)
+        controls_row.addWidget(restart_slot)
+        controls_row.addWidget(status)
+        controls_layout.addLayout(controls_row)
+        uptime = UptimeBadge()
+        uptime.setAccessibleName("Program uptime; activate to reset")
+        uptime.setToolTip("Total active time for this tab. Click to reset.")
+        uptime.reset_requested.connect(self.reset_uptime)
+        session_uptime = QLabel("", objectName="sessionUptime")
+        session_uptime.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        session_uptime.setAccessibleName("Session uptime")
+        session_uptime.setToolTip("Time since Radiant Task Assistant launched")
+        clock_row = QHBoxLayout()
+        clock_row.setContentsMargins(0, 0, 0, 0)
+        clock_row.setSpacing(8)
+        clock_row.addStretch(1)
+        clock_row.addWidget(uptime, 0, Qt.AlignmentFlag.AlignVCenter)
+        clock_row.addWidget(session_uptime, 0, Qt.AlignmentFlag.AlignVCenter)
+        controls_layout.addLayout(clock_row)
+        self.uptime_labels.append(uptime)
+        self.session_uptime_labels.append(session_uptime)
+        header_row.addWidget(controls, 0, Qt.AlignmentFlag.AlignVCenter)
         self.header_layouts.append((header_row, controls, header, status))
         self.status_badges.append(status)
         return header, restart, status, subtitle_label
@@ -2715,7 +3791,7 @@ class TaskAssistantWindow(QMainWindow):
         layout = QVBoxLayout(page)
         layout.setContentsMargins(22, 18, 22, 18)
         layout.setSpacing(12)
-        back = QPushButton("←  Back", objectName="secondaryButton")
+        back = AnimatedButton("←  Back", objectName="secondaryButton")
         back.setAccessibleName(back_accessible_name)
         back.clicked.connect(back_handler)
         back_row = QHBoxLayout()
@@ -2739,6 +3815,10 @@ class TaskAssistantWindow(QMainWindow):
         self._watch_scroll_activity(viewer)
         layout.addWidget(viewer, 1)
         return page, viewer
+
+    def open_releases(self):
+        """Confirm the external redirect before opening GitHub Releases."""
+        return open_releases_with_warning(self)
 
     def open_changelog(self):
         """Switch the main window to its in-window release notes page."""
@@ -2799,27 +3879,7 @@ class TaskAssistantWindow(QMainWindow):
         dialog.setWindowTitle("Update settings")
         dialog.setObjectName("updatePrompt")
         dialog.setFixedWidth(480)
-        dialog.setStyleSheet("""
-            QDialog#updatePrompt { background: #21172F; }
-            QLabel { color: #F3ECFA; background: transparent; }
-            QLabel#promptTitle { color: #F4ECFC; font-size: 16px; font-weight: 700; }
-            QLabel#promptDetail { color: #B6A6C9; font-size: 11px; }
-            QPushButton { color: #F2EAF8; border: 0; border-radius: 12px; padding: 8px 12px; font-weight: 700; background: rgba(67, 48, 82, 220); }
-            QPushButton:hover { background: #63417E; }
-            QPushButton#enableUpdates { background: #8B5CF6; }
-            QPushButton#enableUpdates:hover { background: #9B70FF; }
-            QPushButton:disabled,
-            QPushButton#enableUpdates:disabled,
-            QPushButton#secondaryButton:disabled {
-                color: #786E83;
-                background: #2A2131;
-                border: 1px solid rgba(173, 139, 205, 45);
-            }
-            QPushButton:disabled:hover,
-            QPushButton#enableUpdates:disabled:hover,
-            QPushButton#secondaryButton:disabled:hover { background: #2A2131; }
-            QPushButton#textAction { color: #C4B5FD; background: transparent; }
-        """)
+        dialog.apply_theme_styles()
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(22, 18, 22, 18)
         layout.setSpacing(8)
@@ -2836,20 +3896,20 @@ class TaskAssistantWindow(QMainWindow):
         actions = QHBoxLayout()
         actions.setSpacing(8)
         actions.addStretch(1)
-        releases_button = QPushButton("Releases ↗")
+        releases_button = AnimatedButton("Releases ↗")
         releases_button.setObjectName("textAction")
-        releases_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"{GITHUB_REPOSITORY_URL}/releases")))
+        releases_button.clicked.connect(self.open_releases)
         permissions_button = None
         if sys.platform == "darwin":
-            permissions_button = QPushButton("Permissions")
+            permissions_button = AnimatedButton("Permissions")
             permissions_button.setObjectName("textAction")
             permissions_button.setToolTip(
                 "Check macOS Screen Recording and Accessibility access"
                 + (" or repair a stale record" if getattr(sys, "frozen", False) else "")
             )
-        close_button = QPushButton("Close")
-        manual_button = QPushButton("Turn off")
-        enable_button = QPushButton("Turn on")
+        close_button = AnimatedButton("Close")
+        manual_button = AnimatedButton("Turn off")
+        enable_button = AnimatedButton("Turn on")
         # Highlight the action that would change the current setting; mute and
         # disable the button that already matches it.
         manual_button.setObjectName("enableUpdates" if enabled else "secondaryButton")
@@ -2912,18 +3972,9 @@ class TaskAssistantWindow(QMainWindow):
         dialog.setWindowTitle("macOS permissions")
         dialog.setObjectName("updatePrompt")
         dialog.setFixedWidth(470)
-        dialog.setStyleSheet("""
-            QDialog#updatePrompt { background: #21172F; }
-            QLabel { color: #F3ECFA; background: transparent; }
-            QLabel#promptTitle { color: #F4ECFC; font-size: 16px; font-weight: 700; }
-            QLabel#promptDetail { color: #B6A6C9; font-size: 11px; }
-            QLabel#permissionStatus { color: #E8E0F0; font-size: 12px; }
-            QPushButton { color: #F2EAF8; border: 0; border-radius: 12px; padding: 8px 12px; font-weight: 700; background: rgba(67, 48, 82, 220); }
-            QPushButton:hover { background: #63417E; }
-            QPushButton#enableUpdates { background: #8B5CF6; }
-            QPushButton#enableUpdates:hover { background: #9B70FF; }
-            QPushButton#textAction { color: #C4B5FD; background: transparent; }
-        """)
+        dialog.apply_theme_styles(
+            f"QLabel#permissionStatus {{ color: {rta_theme.current_theme().log_text}; font-size: 12px; }}"
+        )
         layout = QVBoxLayout(dialog)
         layout.setContentsMargins(22, 18, 22, 18)
         layout.setSpacing(8)
@@ -2999,19 +4050,19 @@ class TaskAssistantWindow(QMainWindow):
         actions = QHBoxLayout()
         actions.setSpacing(8)
         actions.addStretch(1)
-        close_button = QPushButton("Close")
-        open_button = QPushButton("Open Settings")
+        close_button = AnimatedButton("Close")
+        open_button = AnimatedButton("Open Settings")
         repair_button = None
         restart_button = None
         if packaged:
-            repair_button = QPushButton("Repair and Relaunch" if stale else "Repair")
+            repair_button = AnimatedButton("Repair and Relaunch" if stale else "Repair")
             if stale:
                 open_button.setObjectName("textAction")
                 repair_button.setObjectName("enableUpdates")
             else:
                 open_button.setObjectName("enableUpdates")
                 repair_button.setObjectName("textAction")
-                restart_button = QPushButton("Restart RTA")
+                restart_button = AnimatedButton("Restart RTA")
                 restart_button.setObjectName("textAction")
                 restart_button.setToolTip(
                     "Quit and reopen RTA so macOS applies the permission changes"
@@ -3197,7 +4248,7 @@ class TaskAssistantWindow(QMainWindow):
         self.tab_buttons = {}
         for tab_name in ("Desk Assistant", "Autoclicker", "Macro Recorder"):
             object_name = "activeTab" if tab_name == active_tab else "tabButton"
-            button = QPushButton(tab_name, objectName=object_name)
+            button = AnimatedButton(tab_name, objectName=object_name)
             button.setAccessibleName(f"Open {tab_name} tab")
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.clicked.connect(lambda _checked=False, name=tab_name: self.open_tab(name))
@@ -3206,45 +4257,34 @@ class TaskAssistantWindow(QMainWindow):
         row.addStretch(1)
         layout.addLayout(row)
 
-    def open_tab(self, tab_name):
-        previous_tab = getattr(self, "active_tab_name", "")
-        self.active_tab_name = tab_name
-        if previous_tab and previous_tab != tab_name:
-            # Drop cached OCR crops, retry counters, and stall state so the
-            # scanner rescans fresh after a tab switch instead of reusing
-            # stale regions from before.
-            assistant = getattr(self, "assistant", None)
-            if assistant is not None:
-                assistant.request_scan_refresh(
-                    f"Switched to {tab_name}; refreshing scan cache"
-                )
-        self._refresh_uptime_labels()
-        self._set_active_tab(tab_name)
+    def _ensure_tab_page(self, tab_name):
         page = self.tab_pages.get(tab_name)
-        if page is None:
+        if page is not None:
+            return page
+        previous_name = self.active_tab_name
+        self.active_tab_name = tab_name
+        try:
             page = QWidget(objectName="tabPage")
             page.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-            self.tab_pages[tab_name] = page
-            self.pages.addWidget(page)
             page_layout = QVBoxLayout(page)
             page_layout.setContentsMargins(0, 0, 0, 0)
-            self.tab_scroll = QScrollArea()
-            self.tab_scroll.setObjectName("tabScroll")
-            self.tab_scroll.setWidgetResizable(True)
-            self.tab_scroll.setFrameShape(QFrame.Shape.NoFrame)
-            self.tab_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-            self.tab_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-            self.tab_scroll.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-            page_layout.addWidget(self.tab_scroll)
-            self.tab_scrolls[tab_name] = self.tab_scroll
-            self._watch_scroll_activity(self.tab_scroll)
+            tab_scroll = QScrollArea()
+            tab_scroll.setObjectName("tabScroll")
+            tab_scroll.setWidgetResizable(True)
+            tab_scroll.setFrameShape(QFrame.Shape.NoFrame)
+            tab_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            tab_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+            tab_scroll.viewport().setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+            page_layout.addWidget(tab_scroll)
+            self.tab_scrolls[tab_name] = tab_scroll
+            self._watch_scroll_activity(tab_scroll)
             content = QWidget(objectName="mainScrollContent")
             content.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
             content.setMinimumWidth(0)
             content.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            self.tab_scroll.setWidget(content)
+            tab_scroll.setWidget(content)
             layout = QVBoxLayout(content)
-            layout.setContentsMargins(0, 16, 0, 14)
+            layout.setContentsMargins(0, 16, 0, 4)
             layout.setSpacing(7)
             layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
             layout.setAlignment(Qt.AlignmentFlag.AlignTop)
@@ -3262,18 +4302,51 @@ class TaskAssistantWindow(QMainWindow):
             footer_label = QLabel("© 2026 Radiant Task Assistant", objectName="footer")
             footer_label.setWordWrap(True)
             footer_row.addWidget(footer_label, 1)
-            changelog_button = QPushButton("Changelog  ↗", objectName="textButton")
+            changelog_button = AnimatedButton("Changelog", objectName="textButton")
             changelog_button.setAccessibleName("View changelog")
             changelog_button.clicked.connect(self.open_changelog)
             footer_row.addWidget(changelog_button)
-            updates_button = QPushButton("Updates", objectName="textButton")
+            updates_button = AnimatedButton("Updates", objectName="textButton")
             updates_button.clicked.connect(self.show_update_settings)
             footer_row.addWidget(updates_button)
-            releases_button = QPushButton("Releases  ↗", objectName="textButton")
-            releases_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(f"{GITHUB_REPOSITORY_URL}/releases")))
+            releases_button = AnimatedButton("Releases  ↗", objectName="textButton")
+            releases_button.clicked.connect(self.open_releases)
             footer_row.addWidget(releases_button)
             self.footer_rows.append(footer_row)
             layout.addLayout(footer_row)
+            self.tab_pages[tab_name] = page
+            self.pages.addWidget(page)
+        finally:
+            self.active_tab_name = previous_name
+        self._apply_responsive_layout()
+        return page
+
+    def _prebuild_tab_pages(self):
+        """Build the secondary tabs during the splash so first switches do not lag."""
+        for tab_name in ("Autoclicker", "Macro Recorder"):
+            if tab_name not in self.tab_pages:
+                self._ensure_tab_page(tab_name)
+
+    def open_tab(self, tab_name):
+        previous_tab = getattr(self, "active_tab_name", "")
+        self.active_tab_name = tab_name
+        if previous_tab and previous_tab != tab_name:
+            # Drop cached OCR crops, retry counters, and stall state so the
+            # scanner rescans fresh after a tab switch instead of reusing
+            # stale regions from before.
+            assistant = getattr(self, "assistant", None)
+            if assistant is not None:
+                assistant.request_scan_refresh(
+                    f"Switched to {tab_name}; refreshing scan cache"
+                )
+        self._refresh_uptime_labels()
+        self._set_active_tab(tab_name)
+        page = self._ensure_tab_page(tab_name)
+        if tab_name == "Autoclicker":
+            self._refresh_repeat_option_widths()
+        scroll = self.main_scroll if tab_name == "Desk Assistant" else self.tab_scrolls.get(tab_name)
+        if scroll is not None:
+            scroll.verticalScrollBar().setValue(0)
         self._switch_page(page)
         subtitle = {
             "Desk Assistant": "Southwest Florida task handling",
@@ -3281,9 +4354,6 @@ class TaskAssistantWindow(QMainWindow):
             "Macro Recorder": "Record and replay keyboard and mouse input",
         }.get(tab_name, tab_name)
         self._fade_header_subtitle(subtitle)
-        scroll = self.main_scroll if tab_name == "Desk Assistant" else self.tab_scrolls.get(tab_name)
-        if scroll is not None:
-            scroll.verticalScrollBar().setValue(0)
 
     def _reorder_autoclicker_sections(self, layout):
         """Keep developer controls below the run buttons and the log at the bottom."""
@@ -3292,10 +4362,13 @@ class TaskAssistantWindow(QMainWindow):
         for section in sections:
             if section is not None:
                 layout.removeWidget(section)
+        insert_at = layout.indexOf(self.autoclicker_options_row) + 1
         if developer_card is not None:
-            layout.insertWidget(4, developer_card)
-        layout.insertWidget(5, self.autoclicker_guide_card)
-        layout.insertWidget(6, self.autoclick_log_clip)
+            layout.insertWidget(insert_at, developer_card)
+            insert_at += 1
+        layout.insertWidget(insert_at, self.autoclicker_guide_card)
+        insert_at += 1
+        layout.insertWidget(insert_at, self.autoclick_log_clip)
 
     def _build_autoclicker_page(self, layout):
         self.autoclicker_running = False
@@ -3324,9 +4397,16 @@ class TaskAssistantWindow(QMainWindow):
             self.interval_fields.append(field)
         interval_card.layout().addLayout(interval_row)
 
-        options_card = self._card(layout, "CLICK OPTIONS")
+        options_row = QWidget()
+        options_row.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        options_row_layout = QHBoxLayout(options_row)
+        options_row_layout.setContentsMargins(0, 0, 0, 0)
+        options_row_layout.setSpacing(7)
+        self.autoclicker_options_row = options_row
+        self.autoclicker_options_layout = options_row_layout
+        options_card = self._card(options_row_layout, "CLICK OPTIONS")
         options_card.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
         random_toggle = QFrame(objectName="randomIntervalToggle")
         random_toggle.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -3399,8 +4479,12 @@ class TaskAssistantWindow(QMainWindow):
         mouse_row.addWidget(self.mouse_button_combo)
         mouse_row.addStretch(1)
         options_card.layout().addLayout(mouse_row)
+        options_card.layout().addStretch(1)
 
-        repeat_card = self._card(layout, "REPEAT")
+        repeat_card = self._card(options_row_layout, "REPEAT")
+        repeat_card.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
         repeat_card.layout().setContentsMargins(16, 13, 16, 13)
         self.repeat_mode_group = QButtonGroup(self)
         self.repeat_mode_group.setExclusive(True)
@@ -3463,6 +4547,10 @@ class TaskAssistantWindow(QMainWindow):
         repeat_pill_layout.addLayout(repeat_options, 0)
         repeat_pill_layout.addStretch(1)
         repeat_card.layout().addWidget(repeat_pill)
+        repeat_card.layout().addStretch(1)
+        options_row_layout.setStretchFactor(options_card, 1)
+        options_row_layout.setStretchFactor(repeat_card, 1)
+        layout.addWidget(options_row)
         self._refresh_repeat_option_widths()
         self.repeat_count_mode.toggled.connect(self._repeat_mode_changed)
         self.repeat_count_mode.toggled.connect(
@@ -3478,10 +4566,10 @@ class TaskAssistantWindow(QMainWindow):
         self._update_repeat_option_cards()
 
         run_row = QHBoxLayout()
-        self.autoclick_start_button = QPushButton("Start autoclicker", objectName="primaryButton")
+        self.autoclick_start_button = AnimatedButton("Start autoclicker", objectName="primaryButton")
         self.autoclick_start_button.setFixedHeight(44)
         self.autoclick_start_button.clicked.connect(self.start_autoclicker)
-        self.autoclick_stop_button = QPushButton("Stop autoclicker", objectName="secondaryButton")
+        self.autoclick_stop_button = AnimatedButton("Stop autoclicker", objectName="secondaryButton")
         self.autoclick_stop_button.setFixedHeight(44)
         self.autoclick_stop_button.clicked.connect(self.stop_autoclicker)
         run_row.addWidget(self.autoclick_start_button)
@@ -3510,7 +4598,7 @@ class TaskAssistantWindow(QMainWindow):
         self.autoclicker_guide_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         guide_header = QHBoxLayout()
         guide_header.addWidget(QLabel("HOW THE AUTOCLICKER WORKS", objectName="sectionTitle"), 1)
-        self.autoclicker_guide_button = QPushButton("Expand  ⌄", objectName="textButton")
+        self.autoclicker_guide_button = ChevronToggleButton()
         self.autoclicker_guide_button.clicked.connect(self.toggle_autoclicker_guide)
         guide_header.addWidget(self.autoclicker_guide_button)
         self.autoclicker_guide_card.layout().addLayout(guide_header)
@@ -3527,7 +4615,7 @@ class TaskAssistantWindow(QMainWindow):
         guide_body = QWidget(objectName="guideBody")
         guide_body.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         guide_layout = QVBoxLayout(guide_body)
-        guide_layout.setContentsMargins(4, 4, 8, 4)
+        guide_layout.setContentsMargins(10, 8, 10, 8)
         guide_layout.setSpacing(10)
         autoclicker_guide_items = (
             ("Quick start", "Choose a fixed interval or turn on a random range, pick the mouse button, and choose Repeat. Press Start autoclicker to begin and Stop autoclicker to end the run. Clicks pause while RTA is in front and resume when you switch to another app."),
@@ -3564,25 +4652,31 @@ class TaskAssistantWindow(QMainWindow):
         self.autoclicker_guide_animation.finished.connect(self._autoclicker_guide_animation_finished)
 
     def _build_macro_recorder_page(self, layout):
-        run_row = QHBoxLayout()
-        self.macro_start_record_button = QPushButton("Start recording", objectName="primaryButton")
+        run_row = QGridLayout()
+        run_row.setContentsMargins(0, 0, 0, 0)
+        run_row.setHorizontalSpacing(7)
+        run_row.setVerticalSpacing(8)
+        self.macro_run_layout = run_row
+        self.macro_start_record_button = AnimatedButton("Start recording", objectName="primaryButton")
         self.macro_start_record_button.setFixedHeight(44)
         self.macro_start_record_button.clicked.connect(self.start_macro_recording)
-        self.macro_stop_record_button = QPushButton("Stop recording", objectName="secondaryButton")
+        self.macro_stop_record_button = AnimatedButton("Stop recording", objectName="secondaryButton")
         self.macro_stop_record_button.setFixedHeight(44)
         self.macro_stop_record_button.clicked.connect(self._stop_macro_recording_from_button)
-        self.macro_play_button = QPushButton("Play recording", objectName="primaryButton")
+        self.macro_play_button = AnimatedButton("Play recording", objectName="primaryButton")
         self.macro_play_button.setFixedHeight(44)
         self.macro_play_button.clicked.connect(self.play_macro_recording)
-        self.macro_stop_playback_button = QPushButton("Stop playback", objectName="secondaryButton")
+        self.macro_stop_playback_button = AnimatedButton("Stop playback", objectName="secondaryButton")
         self.macro_stop_playback_button.setFixedHeight(44)
         self.macro_stop_playback_button.clicked.connect(self.stop_macro_playback)
-        for button in (
+        self.macro_run_buttons = (
             self.macro_start_record_button, self.macro_stop_record_button,
             self.macro_play_button, self.macro_stop_playback_button,
-        ):
-            run_row.addWidget(button)
-        run_row.addStretch(1)
+        )
+        self._macro_run_compact = False
+        for column, button in enumerate(self.macro_run_buttons):
+            run_row.addWidget(button, 0, column)
+        run_row.setColumnStretch(4, 1)
         layout.addLayout(run_row)
 
         status_card = self._card(layout, "RECORDING")
@@ -3597,16 +4691,16 @@ class TaskAssistantWindow(QMainWindow):
         status_card.layout().addWidget(self.macro_status_detail)
 
         file_row = QHBoxLayout()
-        self.macro_save_button = QPushButton("Save recording…", objectName="secondaryButton")
+        self.macro_save_button = AnimatedButton("Save recording…", objectName="secondaryButton")
         self.macro_save_button.setFixedHeight(36)
         self.macro_save_button.setToolTip(
             "Recordings save to Documents/Radiant Task Assistant/Macros by default."
         )
         self.macro_save_button.clicked.connect(self.save_macro_recording)
-        self.macro_load_button = QPushButton("Load recording…", objectName="secondaryButton")
+        self.macro_load_button = AnimatedButton("Load recording…", objectName="secondaryButton")
         self.macro_load_button.setFixedHeight(36)
         self.macro_load_button.clicked.connect(self.load_macro_recording)
-        self.macro_clear_button = QPushButton("Clear", objectName="secondaryButton")
+        self.macro_clear_button = AnimatedButton("Clear", objectName="secondaryButton")
         self.macro_clear_button.setFixedHeight(36)
         self.macro_clear_button.clicked.connect(self.clear_macro_recording)
         file_row.addWidget(self.macro_save_button)
@@ -3685,7 +4779,7 @@ class TaskAssistantWindow(QMainWindow):
         self.macro_guide_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         guide_header = QHBoxLayout()
         guide_header.addWidget(QLabel("HOW THE MACRO RECORDER WORKS", objectName="sectionTitle"), 1)
-        self.macro_guide_button = QPushButton("Expand  ⌄", objectName="textButton")
+        self.macro_guide_button = ChevronToggleButton()
         self.macro_guide_button.clicked.connect(self.toggle_macro_guide)
         guide_header.addWidget(self.macro_guide_button)
         self.macro_guide_card.layout().addLayout(guide_header)
@@ -3702,7 +4796,7 @@ class TaskAssistantWindow(QMainWindow):
         guide_body = QWidget(objectName="guideBody")
         guide_body.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         guide_layout = QVBoxLayout(guide_body)
-        guide_layout.setContentsMargins(4, 4, 8, 4)
+        guide_layout.setContentsMargins(10, 8, 10, 8)
         guide_layout.setSpacing(10)
         guide_items = (
             ("Quick start", "Select Start recording, perform the actions you want to replay, then stop with Stop recording or the activation shortcut. Select Play recording to replay; a three-second countdown gives you time to switch to the game."),
@@ -3755,7 +4849,7 @@ class TaskAssistantWindow(QMainWindow):
         layout.insertWidget(5, self.macro_log_clip)
 
     def _macro_guide_height(self):
-        return max(72, min(320, self.height() - 560))
+        return self._expanded_guide_height()
 
     def _macro_guide_animation_finished(self):
         if not self.macro_guide_expanded:
@@ -3772,11 +4866,11 @@ class TaskAssistantWindow(QMainWindow):
         self.macro_guide_animation.stop()
         self.macro_guide_scroll.show()
         if self.macro_guide_expanded:
-            self.macro_guide_button.setText("Collapse  ⌃")
+            self.macro_guide_button.set_expanded(True)
             self.macro_guide_scroll.setMinimumHeight(0)
             start, end = self.macro_guide_scroll.height(), self._macro_guide_height()
         else:
-            self.macro_guide_button.setText("Expand  ⌄")
+            self.macro_guide_button.set_expanded(False)
             start, end = self.macro_guide_scroll.height(), 0
         self.macro_guide_min_animation.setStartValue(0)
         self.macro_guide_min_animation.setEndValue(0)
@@ -3901,8 +4995,9 @@ class TaskAssistantWindow(QMainWindow):
         if not hasattr(self, "macro_log"):
             return
         stamp = time.strftime("%H:%M:%S")
+        stamp_color = rta_theme.current_theme().muted
         self.macro_log.append(
-            f"<span style='color:#B6A6C9'>[{stamp}]</span>  {html.escape(str(message))}"
+            f"<span style='color:{stamp_color}'>[{stamp}]</span>  {html.escape(str(message))}"
         )
         scrollbar = self.macro_log.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
@@ -5048,13 +6143,27 @@ class TaskAssistantWindow(QMainWindow):
         """Match the repeat option cards to the styled radio label's width."""
         if not hasattr(self, "repeat_count_mode"):
             return
-        self.repeat_count_mode.ensurePolished()
+        for widget in (
+            self.repeat_count_mode,
+            self.repeat_count_field,
+            self.repeat_count_option_card,
+        ):
+            widget.ensurePolished()
         count_row = self.repeat_count_row
         count_margins = count_row.contentsMargins()
+        radio_width = max(
+            self.repeat_count_mode.sizeHint().width(),
+            self.repeat_count_mode.fontMetrics().horizontalAdvance(
+                self.repeat_count_mode.text()
+            )
+            + 14
+            + 10
+            + 24,
+        )
         repeat_option_width = min(
-            420,
-            self.repeat_count_mode.sizeHint().width()
-            + self.repeat_count_field.width()
+            440,
+            radio_width
+            + self.repeat_count_field.minimumWidth()
             + count_row.spacing()
             + count_margins.left()
             + count_margins.right()
@@ -5085,7 +6194,7 @@ class TaskAssistantWindow(QMainWindow):
             self.repeat_count_mode.setChecked(True)
 
     def _autoclicker_guide_height(self):
-        return max(72, min(320, self.height() - 560))
+        return self._expanded_guide_height()
 
     def _update_random_interval_toggle_style(self, checked):
         self.random_interval_toggle.setProperty("selected", bool(checked))
@@ -5118,11 +6227,11 @@ class TaskAssistantWindow(QMainWindow):
         self.autoclicker_guide_animation.stop()
         self.autoclicker_guide_scroll.show()
         if self.autoclicker_guide_expanded:
-            self.autoclicker_guide_button.setText("Collapse  ⌃")
+            self.autoclicker_guide_button.set_expanded(True)
             self.autoclicker_guide_scroll.setMinimumHeight(0)
             start, end = self.autoclicker_guide_scroll.height(), self._autoclicker_guide_height()
         else:
-            self.autoclicker_guide_button.setText("Expand  ⌄")
+            self.autoclicker_guide_button.set_expanded(False)
             start, end = self.autoclicker_guide_scroll.height(), 0
         self.autoclicker_guide_min_animation.setStartValue(0)
         self.autoclicker_guide_min_animation.setEndValue(0)
@@ -5179,8 +6288,6 @@ class TaskAssistantWindow(QMainWindow):
         self.autoclicker_running = True
         self.autoclicker_focus_paused = False
         self.autoclick_count = 0
-        self._program_active_seconds["Autoclicker"] = 0.0
-        self._refresh_uptime_labels()
         self._update_status_badge()
         self._apply_button_states(
             (self.autoclick_start_button, self.autoclick_stop_button),
@@ -5196,8 +6303,6 @@ class TaskAssistantWindow(QMainWindow):
         self.autoclicker_running = False
         self.autoclicker_focus_paused = False
         self.autoclick_timer.stop()
-        self._program_active_seconds["Autoclicker"] = 0.0
-        self._refresh_uptime_labels()
         self._update_status_badge()
         self._apply_button_states(
             (self.autoclick_start_button, self.autoclick_stop_button),
@@ -5211,7 +6316,8 @@ class TaskAssistantWindow(QMainWindow):
         if not hasattr(self, "autoclick_log"):
             return
         stamp = time.strftime("%H:%M:%S")
-        self.autoclick_log.append(f"<span style='color:#B6A6C9'>[{stamp}]</span>  {html.escape(message)}")
+        stamp_color = rta_theme.current_theme().muted
+        self.autoclick_log.append(f"<span style='color:{stamp_color}'>[{stamp}]</span>  {html.escape(message)}")
         scrollbar = self.autoclick_log.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
 
@@ -5304,18 +6410,20 @@ class TaskAssistantWindow(QMainWindow):
             row.addWidget(sound_label, 1)
             label_list.append(sound_label)
 
-            choose_button = QPushButton("Choose MP3", objectName="soundChooseButton")
+            choose_button = AnimatedButton("Choose MP3", objectName="soundChooseButton")
             choose_button.setFixedSize(112, 36)
             choose_button.clicked.connect(choose_callback)
             row.addWidget(choose_button)
-            preview_button = QPushButton("Preview", objectName="soundCompactButton")
+            preview_button = AnimatedButton("Preview", objectName="soundCompactButton")
             preview_button.setFixedSize(76, 30)
             preview_button.setEnabled(bool(path and Path(path).is_file()))
             preview_button.clicked.connect(preview_callback)
             row.addWidget(preview_button)
             preview_list.append(preview_button)
-            reset_button = QPushButton("Reset", objectName="soundCompactButton")
-            reset_button.setFixedSize(76, 30)
+            reset_button = AnimatedButton("↺", objectName="soundResetButton")
+            reset_button.setFixedSize(36, 30)
+            reset_button.setAccessibleName(f"Reset {title}")
+            reset_button.setToolTip(f"Reset {title} to the default sound")
             reset_button.clicked.connect(reset_callback)
             row.addWidget(reset_button)
             options_layout.addLayout(row)
@@ -5827,7 +6935,7 @@ class TaskAssistantWindow(QMainWindow):
         value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.hotkey_values.append(value)
         controls.addWidget(value)
-        record = QPushButton("Record", objectName="secondaryButton")
+        record = AnimatedButton("Record", objectName="secondaryButton")
         record.setFixedWidth(100)
         record.clicked.connect(self.begin_hotkey_recording)
         self.record_hotkey_buttons.append(record)
@@ -5836,30 +6944,33 @@ class TaskAssistantWindow(QMainWindow):
         self.shortcut_rows.append((shortcut_row, controls, toggle.width() + 8))
         card.layout().addWidget(shortcut_container)
 
-        macro_play_container = QWidget()
-        macro_play_row = QHBoxLayout(macro_play_container)
-        macro_play_row.setContentsMargins(0, 0, 0, 0)
-        macro_play_row.setSpacing(8)
-        macro_play_text = QVBoxLayout()
-        macro_play_text.addWidget(QLabel("Macro play shortcut", objectName="strongText"))
-        macro_play_text.addWidget(QLabel("Toggles macro playback start and stop.", objectName="mutedText"))
-        macro_play_row.addLayout(macro_play_text, 1)
-        macro_play_controls = QHBoxLayout()
-        macro_play_controls.setSpacing(8)
-        macro_play_value = QLabel("No shortcut saved", objectName="hotkeyValue")
-        macro_play_value.setMinimumWidth(100)
-        macro_play_value.setMaximumWidth(190)
-        macro_play_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.macro_play_hotkey_values.append(macro_play_value)
-        macro_play_controls.addWidget(macro_play_value)
-        macro_play_record = QPushButton("Record", objectName="secondaryButton")
-        macro_play_record.setFixedWidth(100)
-        macro_play_record.clicked.connect(self.begin_macro_play_hotkey_recording)
-        self.macro_play_record_buttons.append(macro_play_record)
-        macro_play_controls.addWidget(macro_play_record)
-        macro_play_row.addLayout(macro_play_controls)
-        self.shortcut_rows.append((macro_play_row, macro_play_controls, toggle.width() + 8))
-        card.layout().addWidget(macro_play_container)
+        macro_play_record = None
+        macro_play_value = None
+        if self.active_tab_name != "Autoclicker":
+            macro_play_container = QWidget()
+            macro_play_row = QHBoxLayout(macro_play_container)
+            macro_play_row.setContentsMargins(0, 0, 0, 0)
+            macro_play_row.setSpacing(8)
+            macro_play_text = QVBoxLayout()
+            macro_play_text.addWidget(QLabel("Macro play shortcut", objectName="strongText"))
+            macro_play_text.addWidget(QLabel("Toggles macro playback start and stop.", objectName="mutedText"))
+            macro_play_row.addLayout(macro_play_text, 1)
+            macro_play_controls = QHBoxLayout()
+            macro_play_controls.setSpacing(8)
+            macro_play_value = QLabel("No shortcut saved", objectName="hotkeyValue")
+            macro_play_value.setMinimumWidth(100)
+            macro_play_value.setMaximumWidth(190)
+            macro_play_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.macro_play_hotkey_values.append(macro_play_value)
+            macro_play_controls.addWidget(macro_play_value)
+            macro_play_record = AnimatedButton("Record", objectName="secondaryButton")
+            macro_play_record.setFixedWidth(100)
+            macro_play_record.clicked.connect(self.begin_macro_play_hotkey_recording)
+            self.macro_play_record_buttons.append(macro_play_record)
+            macro_play_controls.addWidget(macro_play_record)
+            macro_play_row.addLayout(macro_play_controls)
+            self.shortcut_rows.append((macro_play_row, macro_play_controls, toggle.width() + 8))
+            card.layout().addWidget(macro_play_container)
         self._add_shortcut_sound_controls(card.layout())
         if include_monitor_options:
             self._add_tab_monitor_options(card.layout())
@@ -5867,8 +6978,9 @@ class TaskAssistantWindow(QMainWindow):
         if not self._hotkeys_supported():
             record.setEnabled(False)
             value.setText("Keyboard shortcut support unavailable")
-            macro_play_record.setEnabled(False)
-            macro_play_value.setText("Keyboard shortcut support unavailable")
+            if macro_play_record is not None:
+                macro_play_record.setEnabled(False)
+                macro_play_value.setText("Keyboard shortcut support unavailable")
 
     def _watch_scroll_activity(self, scrollable):
         """Pause backdrop animation while a scrollable view is moving."""
@@ -5877,43 +6989,90 @@ class TaskAssistantWindow(QMainWindow):
         )
 
     def _switch_page(self, page):
-        """Fade the previous view over a fully laid-out destination."""
+        """Collapse the current page upward, then expand the new page down."""
+        phase = getattr(self, "_page_phase", None)
         if self.pages.currentWidget() is page:
+            if phase == "collapse":
+                # Clicking the tab that is currently collapsing cancels the
+                # switch and rolls the same page back down.
+                animation = getattr(self, "_page_animation", None)
+                if animation is not None:
+                    animation.stop()
+                self._page_target = page
+                self._start_page_expand(page, start_height=max(1, page.height()))
             return
-        previous = getattr(self, '_page_cover', None)
+        self._page_target = page
+        if phase == "collapse":
+            # Let the running collapse finish, then expand the newest tab.
+            return
+        if phase == "expand":
+            animation = getattr(self, "_page_animation", None)
+            if animation is not None:
+                animation.stop()
+            self._page_phase = None
+        self._start_page_collapse()
+
+    def _start_page_collapse(self):
+        current = self.pages.currentWidget()
+        if current is None:
+            return
+        self.background.pause_updates(420)
+        current.setMinimumHeight(0)
+        start_height = max(1, current.height())
+        animation = QPropertyAnimation(current, b"maximumHeight", self)
+        animation.setDuration(170)
+        animation.setStartValue(start_height)
+        animation.setEndValue(0)
+        animation.setEasingCurve(QEasingCurve.Type.InCubic)
+        animation.finished.connect(self._finish_page_collapse)
+        self._page_animation = animation
+        self._page_phase = "collapse"
+        animation.start()
+
+    def _finish_page_collapse(self):
+        if getattr(self, "_page_phase", None) != "collapse":
+            return
+        previous = self.pages.currentWidget()
+        target = getattr(self, "_page_target", None)
+        if target is None or self.pages.indexOf(target) < 0:
+            if previous is not None:
+                previous.setMaximumHeight(16777215)
+            self._page_animation = None
+            self._page_phase = None
+            return
+        target.setMinimumHeight(0)
+        target.setMaximumHeight(0)
+        self.pages.setCurrentWidget(target)
         if previous is not None:
-            previous.hide()
-            previous.deleteLater()
-            self._page_cover = None
-        origin = self.pages.mapTo(self, QPoint(0, 0))
-        snapshot = self.grab(QRect(origin, self.pages.size())) if self.isVisible() else None
-        self.pages.setCurrentWidget(page)
-        self._refresh_widget_layouts(page)
-        if snapshot is None:
+            previous.setMaximumHeight(16777215)
+        self._refresh_widget_layouts(target)
+        self._start_page_expand(target, start_height=0)
+
+    def _start_page_expand(self, page, start_height=0):
+        page.setMinimumHeight(0)
+        page.setMaximumHeight(max(0, start_height))
+        page.show()
+        target_height = max(1, self.pages.height())
+        animation = QPropertyAnimation(page, b"maximumHeight", self)
+        animation.setDuration(240)
+        animation.setStartValue(max(0, start_height))
+        animation.setEndValue(target_height)
+        animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        animation.finished.connect(self._finish_page_expand)
+        self._page_animation = animation
+        self._page_phase = "expand"
+        animation.start()
+
+    def _finish_page_expand(self):
+        if getattr(self, "_page_phase", None) != "expand":
             return
-        cover = QLabel(self.pages)
-        cover.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        cover.setGeometry(self.pages.rect())
-        cover.setPixmap(snapshot)
-        effect = QGraphicsOpacityEffect(cover)
-        effect.setOpacity(1.0)
-        cover.setGraphicsEffect(effect)
-        self._page_cover = cover
-        cover.show()
-        cover.raise_()
-        fade = QPropertyAnimation(effect, b"opacity", cover)
-        fade.setDuration(230)
-        fade.setStartValue(1.0)
-        fade.setEndValue(0.0)
-        fade.setEasingCurve(QEasingCurve.Type.InOutSine)
-
-        def finish():
-            if self._page_cover is cover:
-                self._page_cover = None
-                cover.deleteLater()
-
-        fade.finished.connect(finish)
-        fade.start()
+        page = self.pages.currentWidget()
+        if page is not None:
+            page.setMinimumHeight(0)
+            page.setMaximumHeight(16777215)
+            self._refresh_widget_layouts(page)
+        self._page_animation = None
+        self._page_phase = None
 
     def _fade_header_subtitle(self, text):
         if self.main_header_subtitle is not None:
@@ -5947,103 +7106,95 @@ class TaskAssistantWindow(QMainWindow):
         return clip
 
     def _apply_styles(self):
-        self.setStyleSheet("""
-            QMainWindow { background: #100B1A; }
-            QWidget#backdrop { color: #F5ECFF; }
-            QStackedWidget#tabPages { background: transparent; border: 0; }
-            QWidget#deskPage, QWidget#tabPage, QWidget#changelogPage, QWidget#preReleaseHistoryPage { background: transparent; }
-            QFrame#header {
-                border: 1px solid rgba(190, 155, 225, 85); border-radius: 20px;
-                background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #21172F, stop:1 #3A1D49);
-            }
-            QFrame#card {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(58, 38, 82, 185), stop:0.55 rgba(40, 29, 55, 170), stop:1 rgba(60, 35, 79, 180));
-                border: 1px solid rgba(190, 152, 236, 125); border-radius: 17px;
-            }
-            QLabel { color: #F3ECFA; background: transparent; }
-            QLabel#appTitle { font-size: 24px; font-weight: 700; }
-            QLabel#version { color: #C4B5FD; font-size: 11px; font-weight: 700; padding-bottom: 3px; }
-            QLabel#subtitle { color: #D0C2DF; font-size: 11px; }
-            QLabel#sessionUptime { color: #A996BB; font-size: 9px; font-weight: 600; }
-            QLabel#statusBadge { color: #F5ECFF; background: rgba(18, 12, 28, 145); border-radius: 17px; padding: 8px 12px; font-weight: 700; }
-            QLabel#sectionTitle { color: #BFAED0; font-size: 10px; font-weight: 700; }
-            QLabel#currentText { color: #F0E9F6; font-size: 14px; padding-top: 3px; }
-            QLabel#strongText { color: #F0E9F6; font-size: 13px; font-weight: 700; }
-            QLabel#hotkeyValue { color: #D8C5F5; background: rgba(18, 12, 28, 145); border: 1px solid rgba(173, 139, 205, 95); border-radius: 9px; padding: 6px 9px; font-size: 10px; font-weight: 700; }
-            QLabel#mutedText, QLabel#footer { color: #B6A6C9; font-size: 10px; }
-            QLabel#guideHeading { color: #F4ECFC; font-size: 11px; font-weight: 700; }
-            QLabel#guideDetail { color: #DDD2E9; font-size: 11px; }
-            QPushButton { color: #F2EAF8; border: 0; border-radius: 13px; padding: 9px 16px; font-weight: 700; }
-            QPushButton#primaryButton { background: #8B5CF6; min-width: 150px; }
-            QPushButton#primaryButton:hover { background: #9B70FF; }
-            QPushButton#soundChooseButton { background: rgba(67, 48, 82, 220); min-width: 0; padding: 9px 8px; }
-            QPushButton#soundChooseButton:hover { background: #8B5CF6; }
-            QPushButton#soundChooseButton:pressed { background: #7445CA; }
-            QPushButton#soundCompactButton { background: rgba(67, 48, 82, 220); padding: 5px 8px; }
-            QPushButton#soundCompactButton:hover { background: rgba(88, 63, 107, 235); }
-            QFrame#soundVolumeWell { background: rgba(15, 10, 22, 145); border: 1px solid rgba(173, 139, 205, 60); border-radius: 12px; }
-            QSlider#soundVolumeSlider { background: transparent; min-height: 22px; }
-            QSlider#soundVolumeSlider::groove:horizontal { height: 6px; background: #21172C; border: 1px solid rgba(173, 139, 205, 90); border-radius: 3px; }
-            QSlider#soundVolumeSlider::sub-page:horizontal { background: #6841A8; border-radius: 3px; }
-            QSlider#soundVolumeSlider::add-page:horizontal { background: #21172C; border-radius: 3px; }
-            QSlider#soundVolumeSlider::handle:horizontal { width: 14px; margin: -5px 0; border-radius: 7px; background: #F5ECFF; border: 1px solid #C4B5FD; }
-            QSlider#soundVolumeSlider::handle:horizontal:hover { background: #FFFFFF; border: 2px solid #C4B5FD; }
-            QPushButton#secondaryButton { background: rgba(67, 48, 82, 220); }
-            QPushButton#tabButton { background: rgba(67, 48, 82, 100); border: 1px solid rgba(173, 139, 205, 95); color: #D9CDE7; min-width: 120px; }
-            QPushButton#tabButton:hover { background: rgba(111, 81, 137, 140); }
-            QPushButton#activeTab { background: rgba(139, 92, 246, 40); border: 1px solid #B99BFF; color: #E8DCFF; min-width: 120px; }
-            QPushButton#activeTab:hover { background: rgba(139, 92, 246, 75); }
-            QPushButton#restartButton { background: rgba(67, 48, 82, 220); padding: 7px 9px; min-width: 22px; font-size: 11px; }
-            QPushButton#secondaryButton:hover, QPushButton#restartButton:hover { background: rgba(88, 63, 107, 235); }
-            QPushButton:disabled,
-            QPushButton#primaryButton:disabled,
-            QPushButton#secondaryButton:disabled,
-            QPushButton#soundChooseButton:disabled,
-            QPushButton#restartButton:disabled {
-                color: #786E83;
-                background: rgba(35, 27, 43, 220);
-                border: 1px solid rgba(173, 139, 205, 45);
-            }
-            QPushButton#textButton { color: #C4B5FD; background: transparent; padding: 5px 8px; }
-            QPushButton#textButton:hover { color: #FFFFFF; background: rgba(139, 92, 246, 40); }
-            QCheckBox { spacing: 10px; background: transparent; }
-            QFrame#randomIntervalToggle { background: rgba(18, 12, 28, 70); border: 1px solid rgba(173, 139, 205, 75); border-radius: 19px; }
-            QFrame#randomIntervalToggle[selected="true"] { background: rgba(139, 92, 246, 35); border: 1px solid #8B5CF6; border-radius: 19px; }
-            QLabel#randomIntervalLabel { color: #D9CDE7; font-size: 11px; font-weight: 600; background: transparent; }
-            QSpinBox#numberField { color: #F3ECFA; background: transparent; border: 0; border-radius: 0; padding: 4px 40px 4px 10px; selection-color: #FFFFFF; selection-background-color: #8B5CF6; }
-            QSpinBox#repeatCountField { color: #F3ECFA; background: transparent; border: 0; border-radius: 0; padding: 4px 40px 4px 10px; selection-color: #FFFFFF; selection-background-color: #8B5CF6; }
-            QSpinBox#numberField QLineEdit, QSpinBox#repeatCountField QLineEdit { color: #F3ECFA; background: transparent; border: 0; }
-            QSpinBox#numberField::up-button, QSpinBox#numberField::down-button,
-            QSpinBox#repeatCountField::up-button, QSpinBox#repeatCountField::down-button { subcontrol-origin: border; width: 36px; height: 17px; margin: 0; padding: 0; border: 0; background: transparent; }
-            QSpinBox#numberField::up-arrow, QSpinBox#numberField::down-arrow,
-            QSpinBox#repeatCountField::up-arrow, QSpinBox#repeatCountField::down-arrow { width: 0; height: 0; image: none; }
-            QComboBox#mouseButtonCombo { color: #F3ECFA; background: rgba(18, 12, 28, 190); border: 1px solid rgba(173, 139, 205, 120); border-radius: 10px; padding: 4px 34px 4px 10px; selection-background-color: #8B5CF6; }
-            QComboBox#mouseButtonCombo:focus { border: 1px solid #B99BFF; }
-            QComboBox#mouseButtonCombo::drop-down { subcontrol-origin: border; subcontrol-position: top right; width: 31px; border: 0; border-left: 1px solid rgba(173, 139, 205, 85); border-top-right-radius: 9px; border-bottom-right-radius: 9px; background: #382545; }
-            QComboBox#mouseButtonCombo::drop-down:hover { background: #63417E; }
-            QComboBox#mouseButtonCombo::down-arrow { width: 0; height: 0; image: none; }
-            QComboBox#mouseButtonCombo QAbstractItemView { color: #F3ECFA; background: #281D37; border: 1px solid rgba(173, 139, 205, 150); border-radius: 11px; padding: 5px; outline: 0; selection-background-color: transparent; }
-            QComboBox#mouseButtonCombo QAbstractItemView::item { min-height: 34px; padding: 6px 10px; border-radius: 7px; color: #E8DFF1; }
-            QComboBox#mouseButtonCombo QAbstractItemView::item:hover { background: rgba(139, 92, 246, 85); }
-            QComboBox#mouseButtonCombo QAbstractItemView::item:selected { background: #8B5CF6; color: #FFFFFF; }
-            QFrame#repeatModePill { background: transparent; border: 0; border-radius: 14px; }
-            QFrame#repeatOptionCard { background: rgba(18, 12, 28, 50); border: 1px solid rgba(173, 139, 205, 75); border-radius: 12px; }
-            QFrame#repeatOptionCard[selected="true"] { background: rgba(139, 92, 246, 35); border-color: #8B5CF6; }
-            QRadioButton#repeatModeOption { color: #D9CDE7; spacing: 10px; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; }
-            QRadioButton#repeatModeOption:checked { color: #F6EEFF; background: transparent; }
-            QRadioButton#repeatModeOption::indicator { width: 14px; height: 14px; border: 1px solid #9E83B5; border-radius: 7px; background: rgba(18, 12, 28, 180); }
-            QRadioButton#repeatModeOption::indicator:checked { border: 1px solid #C9AEFF; background: #8B5CF6; }
-            QScrollArea#mainScroll, QScrollArea#tabScroll, QWidget#mainScrollContent,
-            QScrollArea#guideScroll, QScrollArea#guideScroll QWidget { background: transparent; border: 0; }
-            QWidget#guideBody, QWidget#guideItem { background: transparent; }
-            QTextBrowser#changelogViewer, QTextBrowser#preReleaseHistoryViewer { background: rgba(13, 9, 22, 185); color: #E8E0F0; border: 1px solid rgba(118, 89, 143, 125); border-radius: 10px; padding: 10px; font-size: 11px; }
-            QTextEdit#activityLog { background: rgba(13, 9, 22, 185); color: #E8E0F0; border: 1px solid rgba(118, 89, 143, 125); border-radius: 10px; padding: 9px; font-family: Menlo, monospace; font-size: 10px; }
-            QScrollBar:vertical { width: 8px; background: transparent; margin: 4px 2px; border: none; }
-            QScrollBar::handle:vertical { background: #76539A; border: none; border-radius: 4px; min-height: 30px; margin: 1px; }
-            QScrollBar::handle:vertical:hover { background: #A77BDF; }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; width: 0; border: none; }
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; border: none; }
-        """)
+        self.setStyleSheet(rta_theme.stylesheet())
+
+    def apply_theme(self, key):
+        """Switch to a theme preset, persist it and repaint the window live."""
+        key = rta_theme.set_current_theme(key)
+        if hasattr(self, "settings"):
+            self.settings.setValue("theme", key)
+        self._apply_styles()
+        for logo in self.header_logos:
+            logo._logo = rta_theme.themed_logo()
+        for dialog in self.findChildren(InWindowDialog):
+            dialog.apply_theme_styles()
+        self._refresh_log_theme()
+        for widget in self.findChildren(QWidget):
+            widget.update()
+        self.update()
+
+    def _refresh_log_theme(self):
+        """Re-render the activity log so existing timestamps take the new colours."""
+        log_box = getattr(self, "log_box", None)
+        history = getattr(self, "log_history", None)
+        if log_box is None or history is None:
+            return
+        scrollbar = log_box.verticalScrollBar()
+        at_bottom = scrollbar.value() >= scrollbar.maximum() - 2
+        log_box.clear()
+        for stamp, message in history.visible():
+            log_box.append(self._log_html(stamp, message))
+        if at_bottom:
+            scrollbar = log_box.verticalScrollBar()
+            scrollbar.setValue(scrollbar.maximum())
+
+    def show_theme_picker(self):
+        dialog = InWindowDialog(self)
+        dialog.setWindowTitle("App theme")
+        dialog.setObjectName("updatePrompt")
+        dialog.setFixedWidth(560)
+        dialog.apply_theme_styles()
+        layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.setSpacing(10)
+        title = QLabel("App theme")
+        title.setObjectName("promptTitle")
+        layout.addWidget(title)
+        detail = QLabel("Pick how RTA looks. Your choice is saved automatically.")
+        detail.setObjectName("promptDetail")
+        detail.setWordWrap(True)
+        layout.addWidget(detail)
+        grid = QGridLayout()
+        grid.setSpacing(10)
+        buttons = {}
+
+        def choose(key):
+            self.apply_theme(key)
+            for button_key, button in buttons.items():
+                button.setChecked(button_key == rta_theme.current_theme().key)
+                button.update()
+            dialog.apply_theme_styles()
+            dialog.update()
+
+        for index, theme in enumerate(rta_theme.THEMES.values()):
+            button = ThemeSwatchButton(theme)
+            button.setChecked(theme.key == rta_theme.current_theme().key)
+            button.clicked.connect(lambda _checked=False, k=theme.key: choose(k))
+            grid.addWidget(button, index // 2, index % 2)
+            buttons[theme.key] = button
+        # Keep Done reachable at the minimum window height, even on a resize.
+        previews = QWidget()
+        previews.setLayout(grid)
+        scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(previews)
+        scroll.setStyleSheet('QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }')
+        grid.setContentsMargins(0, 0, 0, 0)
+        dialog.setFixedWidth(584)
+        scroll.setMinimumHeight(210)
+        scroll.setMaximumHeight(grid.sizeHint().height())
+        layout.addWidget(scroll, 1)
+        actions = QHBoxLayout()
+        actions.addStretch(1)
+        close = AnimatedButton("Done", objectName="confirmButton")
+        close.clicked.connect(dialog.accept)
+        actions.addWidget(close)
+        layout.addLayout(actions)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     def _stabilize_header_clocks(self):
         """Give both header clocks a fixed width and tabular digits.
@@ -6065,8 +7216,11 @@ class TaskAssistantWindow(QMainWindow):
                     clock.setFont(font)
                 clock.setFixedWidth(clock.fontMetrics().horizontalAdvance(sample) + padding)
 
+    def _expanded_guide_height(self):
+        return max(140, min(460, self.height() - 360))
+
     def _guide_height(self):
-        return max(72, min(280, self.height() - 560))
+        return self._expanded_guide_height()
 
     def _guide_animation_finished(self):
         if not self.guide_expanded:
@@ -6083,11 +7237,11 @@ class TaskAssistantWindow(QMainWindow):
         self.guide_animation.stop()
         self.guide_scroll.show()
         if self.guide_expanded:
-            self.guide_button.setText("Collapse  ⌃")
+            self.guide_button.set_expanded(True)
             self.guide_scroll.setMinimumHeight(0)
             start, end = self.guide_scroll.height(), self._guide_height()
         else:
-            self.guide_button.setText("Expand  ⌄")
+            self.guide_button.set_expanded(False)
             start, end = self.guide_scroll.height(), 0
         # Animate only the upper bound. Moving min and max together makes the
         # scroll area repeatedly renegotiate its layout while it is resizing.
@@ -6113,8 +7267,31 @@ class TaskAssistantWindow(QMainWindow):
         for section in getattr(self, "sound_option_sections", {}).values():
             self._refresh_widget_layouts(section)
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
+    def _arrange_macro_run_buttons(self, compact):
+        """Keep the four Macro Recorder run buttons from overlapping."""
+        layout = getattr(self, "macro_run_layout", None)
+        if (
+            layout is None
+            or getattr(self, "_macro_run_compact", None) == compact
+        ):
+            return
+        for button in self.macro_run_buttons:
+            layout.removeWidget(button)
+        for column in range(5):
+            layout.setColumnStretch(column, 0)
+        if compact:
+            positions = ((0, 0), (0, 1), (1, 0), (1, 1))
+            layout.setColumnStretch(2, 1)
+        else:
+            positions = ((0, 0), (0, 1), (0, 2), (0, 3))
+            layout.setColumnStretch(4, 1)
+        for button, (row, column) in zip(self.macro_run_buttons, positions):
+            layout.addWidget(button, row, column)
+        layout.invalidate()
+        self._macro_run_compact = compact
+
+    def _apply_responsive_layout(self):
+        """Stack rows that no longer fit side by side at compact widths."""
         if hasattr(self, "autoclick_interval_row"):
             direction = (
                 QBoxLayout.Direction.TopToBottom
@@ -6126,6 +7303,18 @@ class TaskAssistantWindow(QMainWindow):
                 self.autoclick_mouse_row,
             ):
                 responsive_row.setDirection(direction)
+        options_layout = getattr(self, "autoclicker_options_layout", None)
+        if options_layout is not None:
+            options_direction = (
+                QBoxLayout.Direction.TopToBottom
+                if self.width() < self.AUTOCLICKER_OPTIONS_WIDE_MIN_WIDTH
+                else QBoxLayout.Direction.LeftToRight
+            )
+            if options_layout.direction() != options_direction:
+                options_layout.setDirection(options_direction)
+        self._arrange_macro_run_buttons(
+            self.width() < self.MACRO_RUN_WIDE_MIN_WIDTH
+        )
         compact_window = self.width() < 720
         for logo in self.header_logos:
             logo.setVisible(not compact_window)
@@ -6140,17 +7329,20 @@ class TaskAssistantWindow(QMainWindow):
                 else QBoxLayout.Direction.LeftToRight
             )
         for shortcut_row, controls, indent in self.shortcut_rows:
-            compact = self.width() < 720
             shortcut_row.setDirection(
-                QBoxLayout.Direction.TopToBottom if compact
+                QBoxLayout.Direction.TopToBottom if compact_window
                 else QBoxLayout.Direction.LeftToRight
             )
-            shortcut_row.setContentsMargins(0 if compact else indent, 0, 0, 0)
+            shortcut_row.setContentsMargins(0 if compact_window else indent, 0, 0, 0)
             shortcut_row.setAlignment(
                 controls,
-                Qt.AlignmentFlag.AlignLeft if compact
+                Qt.AlignmentFlag.AlignLeft if compact_window
                 else Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
             )
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._apply_responsive_layout()
         if getattr(self, "guide_expanded", False):
             target = self._guide_height()
             if self.guide_animation.state() == QParallelAnimationGroup.State.Running:
@@ -6173,7 +7365,7 @@ class TaskAssistantWindow(QMainWindow):
             cover.deleteLater()
             self._page_cover = None
         for dialog in self.findChildren(InWindowDialog):
-            if dialog.isVisible():
+            if dialog.isVisible() and not dialog._closing:
                 dialog._prepare_geometry()
                 if dialog._backdrop is not None:
                     dialog._backdrop.setGeometry(self.rect())
@@ -6875,6 +8067,8 @@ class TaskAssistantWindow(QMainWindow):
                 button.setObjectName(desired)
                 button.style().unpolish(button)
                 button.style().polish(button)
+                if active and hasattr(button, "pulse"):
+                    button.pulse()
 
     def _update_status_badge(self):
         if getattr(self, "macro_recording", False):
@@ -6890,10 +8084,14 @@ class TaskAssistantWindow(QMainWindow):
             text = "Paused" if getattr(self, "autoclicker_focus_paused", False) else "Running"
         else:
             text = self._scanner_status
+        active = text in StatusBadge.ACTIVE_LABELS
         for badge in getattr(self, "status_badges", []):
             if hasattr(badge, "set_active"):
-                badge.set_active(text in StatusBadge.ACTIVE_LABELS)
+                badge.set_active(active)
             self._fade_label_text(badge, f"●  {text}", out_ms=70, in_ms=150)
+        activity_icon = getattr(self, "activity_icon", None)
+        if activity_icon is not None:
+            activity_icon.set_active(active)
 
     def _scanner_is_active(self):
         thread = getattr(self.assistant, "thread", None)
@@ -6942,7 +8140,7 @@ class TaskAssistantWindow(QMainWindow):
                 "Total time task scanning has been running this session. Click to reset."
             ),
             "Autoclicker": (
-                "Time the autoclicker has been running in the current run. Click to reset."
+                "Total time the autoclicker has been running this session. Click to reset."
             ),
             "Macro Recorder": (
                 "Total time recording or playing macros this session. Click to reset."
@@ -6959,7 +8157,10 @@ class TaskAssistantWindow(QMainWindow):
             label.setText(session_text)
 
     def _log_html(self, stamp, message):
-        return f"<span style='color:#9F8EAF'>{stamp}</span>  {html.escape(message)}"
+        return (
+            f"<span style='color:{rta_theme.current_theme().log_stamp}'>{stamp}</span>  "
+            f"{html.escape(message)}"
+        )
 
     def append_log(self, stamp, message):
         """Record one message and show it, keeping the whole session readable."""
@@ -7138,6 +8339,8 @@ class TaskAssistantWindow(QMainWindow):
         self.stop_macro_playback()
         self.stop_autoclicker()
         self.assistant.stop()
+        if getattr(self, "activity_icon", None) is not None:
+            self.activity_icon.stop()
         self._remove_hotkey_monitors()
         thread = self.assistant.thread
         if thread and thread.is_alive():
@@ -7192,6 +8395,11 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setStyle("Fusion")
+    rta_theme.set_current_theme(
+        QSettings("RobloxTaskAssistant", "RobloxTaskAssistant").value(
+            "theme", rta_theme.DEFAULT_THEME_KEY
+        )
+    )
 
     splash = BootSplash()
     splash.show()
@@ -7221,7 +8429,9 @@ def main():
             window.events.put(update_info["error"])
             if update_info.get("manual_update"):
                 if ask_app_confirmation(
-                    window, "Manual update needed", update_info["error"],
+                    window, "Manual update needed",
+                    update_info["error"]
+                    + "\n\nOpen Releases will redirect you to GitHub in your web browser.",
                     "Open Releases", "Close",
                 ):
                     QDesktopServices.openUrl(QUrl(f"{GITHUB_REPOSITORY_URL}/releases"))

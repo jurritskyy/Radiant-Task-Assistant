@@ -165,10 +165,12 @@ class DeveloperControlsAnimationTests(unittest.TestCase):
         window = self._window(True)
         window.open_tab("Autoclicker")
         self.app.processEvents()
+        QTest.qWait(450)
         autoclick_clip = window.autoclick_log_clip
         self.assertTrue(autoclick_clip.isVisible())
         window.open_tab("Desk Assistant")
         self.app.processEvents()
+        QTest.qWait(450)
 
         window.developer_check.setChecked(False)
         self.app.processEvents()
@@ -187,6 +189,7 @@ class DeveloperControlsAnimationTests(unittest.TestCase):
         self.assertTrue(window.automatic_clip.isVisible())
         window.open_tab("Autoclicker")
         self.app.processEvents()
+        QTest.qWait(450)
         self.assertTrue(autoclick_clip.isVisible())
 
 

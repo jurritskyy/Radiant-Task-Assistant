@@ -50,10 +50,11 @@ class ActionButtonFocusTests(unittest.TestCase):
         window.close()
         self.app.processEvents()
 
-    def test_autoclicker_buttons_keep_scroll_position_and_reset_timer(self):
+    def test_autoclicker_buttons_keep_scroll_position_and_clock_across_runs(self):
         window = self._window()
         window.open_tab("Autoclicker")
         self.app.processEvents()
+        QTest.qWait(450)
         bar = window.tab_scrolls["Autoclicker"].verticalScrollBar()
         self.assertGreater(bar.maximum(), 0)
         bar.setValue(0)
@@ -75,18 +76,32 @@ class ActionButtonFocusTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(bar.value(), 0)
         self.assertIs(window.focusWidget(), window.autoclick_start_button)
-        self.assertEqual(window._program_active_seconds["Autoclicker"], 0.0)
-        self.assertIn("Clicking 00:00:00", window.uptime_labels[0].text())
+        self.assertEqual(window._program_active_seconds["Autoclicker"], 7.0)
+        self.assertIn("Clicking 00:00:07", window.uptime_labels[0].text())
         self.assertTrue(
             window.autoclick_log.toPlainText().splitlines()[-1].endswith(
                 "Stopped after 0 scheduled click(s)."
             )
         )
 
+        with patch.object(qt, "rta_app_is_frontmost", return_value=True):
+            QTest.mouseClick(
+                window.autoclick_start_button, Qt.MouseButton.LeftButton
+            )
+            self.app.processEvents()
+        self.assertEqual(window._program_active_seconds["Autoclicker"], 7.0)
+        self.assertIn("Clicking 00:00:07", window.uptime_labels[0].text())
+
+        QTest.mouseClick(window.uptime_labels[0], Qt.MouseButton.LeftButton)
+        self.app.processEvents()
+        self.assertEqual(window._program_active_seconds["Autoclicker"], 0.0)
+        self.assertIn("Clicking 00:00:00", window.uptime_labels[0].text())
+
     def test_autoclicker_defaults_to_one_minute_interval(self):
         window = self._window()
         window.open_tab("Autoclicker")
         self.app.processEvents()
+        QTest.qWait(450)
         self.assertEqual(
             [field.value() for field in window.interval_fields], [0, 1, 0, 0]
         )
@@ -110,6 +125,7 @@ class ActionButtonFocusTests(unittest.TestCase):
 
         window.open_tab("Macro Recorder")
         self.app.processEvents()
+        QTest.qWait(450)
         window._program_active_seconds["Macro Recorder"] = 42.0
         window._program_active_seconds["Desk Assistant"] = 9.0
         window._refresh_uptime_labels()
@@ -125,6 +141,7 @@ class ActionButtonFocusTests(unittest.TestCase):
         # timer display does.
         window.open_tab("Changelog")
         self.app.processEvents()
+        QTest.qWait(450)
         window._program_active_seconds["Desk Assistant"] = 15.0
         window._refresh_uptime_labels()
         QTest.mouseClick(badge, Qt.MouseButton.LeftButton)
@@ -155,6 +172,7 @@ class ActionButtonFocusTests(unittest.TestCase):
         window = self._window()
         window.open_tab("Macro Recorder")
         self.app.processEvents()
+        QTest.qWait(450)
         bar = window.tab_scrolls["Macro Recorder"].verticalScrollBar()
         self.assertGreater(bar.maximum(), 0)
         bar.setValue(0)
