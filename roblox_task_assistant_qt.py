@@ -3498,7 +3498,11 @@ class TaskAssistantWindow(QMainWindow):
         developer_row.addWidget(self.developer_check)
         developer_text = QVBoxLayout()
         developer_text.addWidget(QLabel("Developer tools", objectName="strongText"))
-        developer_text.addWidget(QLabel("Show Automatic actions, Restart, and Activity Log.", objectName="mutedText"))
+        developer_summary = QLabel(
+            "Show Automatic actions, Restart, and Activity Log.", objectName="mutedText"
+        )
+        developer_summary.setWordWrap(True)
+        developer_text.addWidget(developer_summary)
         developer_row.addLayout(developer_text, 1)
         developer_card.layout().addLayout(developer_row)
 
@@ -3508,7 +3512,9 @@ class TaskAssistantWindow(QMainWindow):
         self.shortcut_row.setSpacing(8)
         shortcut_text = QVBoxLayout()
         shortcut_text.addWidget(QLabel("Activation shortcut", objectName="strongText"))
-        shortcut_text.addWidget(QLabel("Press it to start or stop scanning.", objectName="mutedText"))
+        shortcut_note = QLabel("Press it to start or stop scanning.", objectName="mutedText")
+        shortcut_note.setWordWrap(True)
+        shortcut_text.addWidget(shortcut_note)
         self.shortcut_row.addLayout(shortcut_text, 1)
         self.shortcut_controls = QHBoxLayout()
         self.shortcut_controls.setSpacing(8)
@@ -3538,7 +3544,12 @@ class TaskAssistantWindow(QMainWindow):
         afk_row.addWidget(self.afk_check)
         afk_text = QVBoxLayout()
         afk_text.addWidget(QLabel("AFK mode", objectName="strongText"))
-        afk_text.addWidget(QLabel("Reuse cached monitor and phone prompt crops; full-scan if both miss.", objectName="mutedText"))
+        afk_note = QLabel(
+            "Reuse cached monitor and phone prompt crops; full-scan if both miss.",
+            objectName="mutedText",
+        )
+        afk_note.setWordWrap(True)
+        afk_text.addWidget(afk_note)
         afk_row.addLayout(afk_text, 1)
         developer_card.layout().addWidget(self.afk_settings_container)
 
@@ -3560,7 +3571,12 @@ class TaskAssistantWindow(QMainWindow):
         auto_row.addWidget(self.auto_check)
         auto_text = QVBoxLayout()
         auto_text.addWidget(QLabel("Automatic actions", objectName="strongText"))
-        auto_text.addWidget(QLabel("Turn off to monitor tasks without sending clicks or keys.", objectName="mutedText"))
+        auto_note = QLabel(
+            "Turn off to monitor tasks without sending clicks or keys.",
+            objectName="mutedText",
+        )
+        auto_note.setWordWrap(True)
+        auto_text.addWidget(auto_note)
         auto_row.addLayout(auto_text, 1)
         automatic_card.layout().addLayout(auto_row)
 
@@ -3674,8 +3690,8 @@ class TaskAssistantWindow(QMainWindow):
             self.log_more_button, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
         foreground_note = QLabel("Keep Roblox in front for actions", objectName="mutedText")
-        foreground_note.setWordWrap(False)
-        foreground_note.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
+        foreground_note.setWordWrap(True)
+        foreground_note.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         foreground_note.setToolTip("Roblox must be the foreground app for actions")
         log_heading.addWidget(foreground_note, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.log_card.layout().addLayout(log_heading)
@@ -4397,6 +4413,7 @@ class TaskAssistantWindow(QMainWindow):
 
         interval_card = self._card(layout, "CLICK INTERVAL")
         interval_note = QLabel("Choose the delay between mouse clicks.", objectName="mutedText")
+        interval_note.setWordWrap(True)
         interval_card.layout().addWidget(interval_note)
         interval_row = QHBoxLayout()
         self.autoclick_interval_row = interval_row
@@ -4736,10 +4753,12 @@ class TaskAssistantWindow(QMainWindow):
         mouse_text = QVBoxLayout()
         mouse_text.setSpacing(2)
         mouse_text.addWidget(QLabel("Record mouse input", objectName="strongText"))
-        mouse_text.addWidget(QLabel(
+        mouse_note = QLabel(
             "Capture mouse movement, clicks, drags, and scrolling with keyboard input.",
             objectName="mutedText",
-        ))
+        )
+        mouse_note.setWordWrap(True)
+        mouse_text.addWidget(mouse_note)
         mouse_row.addLayout(mouse_text, 1)
         options_card.layout().addLayout(mouse_row)
 
@@ -4752,10 +4771,12 @@ class TaskAssistantWindow(QMainWindow):
         loop_text = QVBoxLayout()
         loop_text.setSpacing(2)
         loop_text.addWidget(QLabel("Loop playback", objectName="strongText"))
-        loop_text.addWidget(QLabel(
+        loop_note = QLabel(
             "Replay the recording continuously until you stop it.",
             objectName="mutedText",
-        ))
+        )
+        loop_note.setWordWrap(True)
+        loop_text.addWidget(loop_note)
         loop_row.addLayout(loop_text, 1)
         options_card.layout().addLayout(loop_row)
 
@@ -4763,9 +4784,11 @@ class TaskAssistantWindow(QMainWindow):
         speed_text = QVBoxLayout()
         speed_text.setSpacing(2)
         speed_text.addWidget(QLabel("Playback speed", objectName="strongText"))
-        speed_text.addWidget(QLabel(
+        speed_note = QLabel(
             "Slow down or speed up the recorded timing.", objectName="mutedText"
-        ))
+        )
+        speed_note.setWordWrap(True)
+        speed_text.addWidget(speed_note)
         speed_row.addLayout(speed_text, 1)
         self.macro_speed_combo = ModernComboBox()
         self.macro_speed_combo.setObjectName("mouseButtonCombo")
@@ -6149,7 +6172,12 @@ class TaskAssistantWindow(QMainWindow):
         row.addWidget(toggle)
         text = QVBoxLayout()
         text.addWidget(QLabel("Automatic actions", objectName="strongText"))
-        text.addWidget(QLabel("Turn off to monitor without sending mouse clicks or keys.", objectName="mutedText"))
+        monitor_note = QLabel(
+            "Turn off to monitor without sending mouse clicks or keys.",
+            objectName="mutedText",
+        )
+        monitor_note.setWordWrap(True)
+        text.addWidget(monitor_note)
         row.addLayout(text, 1)
         card.layout().addLayout(row)
         clip = self._height_clip(container, self.developer_enabled)
@@ -6400,7 +6428,11 @@ class TaskAssistantWindow(QMainWindow):
         description = QVBoxLayout()
         description.setSpacing(2)
         description.addWidget(QLabel("Activation SFX", objectName="strongText"))
-        description.addWidget(QLabel("Play a sound when scanning starts or stops.", objectName="mutedText"))
+        sound_note = QLabel(
+            "Play a sound when scanning starts or stops.", objectName="mutedText"
+        )
+        sound_note.setWordWrap(True)
+        description.addWidget(sound_note)
         header.addLayout(description, 1)
         header_widget.setFixedHeight(max(44, header_widget.sizeHint().height()))
         layout.addWidget(header_widget, 0, Qt.AlignmentFlag.AlignTop)
@@ -6932,7 +6964,11 @@ class TaskAssistantWindow(QMainWindow):
         developer_row.addWidget(toggle)
         description = QVBoxLayout()
         description.addWidget(QLabel("Developer tools", objectName="strongText"))
-        description.addWidget(QLabel("Show Automatic actions, Restart, and Activity Log.", objectName="mutedText"))
+        developer_summary = QLabel(
+            "Show Automatic actions, Restart, and Activity Log.", objectName="mutedText"
+        )
+        developer_summary.setWordWrap(True)
+        description.addWidget(developer_summary)
         developer_row.addLayout(description, 1)
         card.layout().addLayout(developer_row)
 
@@ -6942,7 +6978,12 @@ class TaskAssistantWindow(QMainWindow):
         shortcut_row.setSpacing(8)
         shortcut_text = QVBoxLayout()
         shortcut_text.addWidget(QLabel("Activation shortcut", objectName="strongText"))
-        shortcut_text.addWidget(QLabel("Acts on the selected tab when its feature is available.", objectName="mutedText"))
+        shortcut_note = QLabel(
+            "Acts on the selected tab when its feature is available.",
+            objectName="mutedText",
+        )
+        shortcut_note.setWordWrap(True)
+        shortcut_text.addWidget(shortcut_note)
         shortcut_row.addLayout(shortcut_text, 1)
         controls = QHBoxLayout()
         controls.setSpacing(8)
@@ -6970,7 +7011,11 @@ class TaskAssistantWindow(QMainWindow):
             macro_play_row.setSpacing(8)
             macro_play_text = QVBoxLayout()
             macro_play_text.addWidget(QLabel("Macro play shortcut", objectName="strongText"))
-            macro_play_text.addWidget(QLabel("Toggles macro playback start and stop.", objectName="mutedText"))
+            macro_play_note = QLabel(
+                "Toggles macro playback start and stop.", objectName="mutedText"
+            )
+            macro_play_note.setWordWrap(True)
+            macro_play_text.addWidget(macro_play_note)
             macro_play_row.addLayout(macro_play_text, 1)
             macro_play_controls = QHBoxLayout()
             macro_play_controls.setSpacing(8)
