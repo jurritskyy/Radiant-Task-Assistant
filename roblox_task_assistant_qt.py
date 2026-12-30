@@ -8459,6 +8459,8 @@ class TaskAssistantWindow(QMainWindow):
         self.assistant.stop()
         self._set_status("Stopping" if self.assistant.thread and self.assistant.thread.is_alive() else "Stopped")
 
+    RESTART_SCANNER_GRACE_SECONDS = 1.0
+
     def restart(self):
         self.stop_macro_recording()
         self.stop_macro_playback()
@@ -8469,15 +8471,34 @@ class TaskAssistantWindow(QMainWindow):
         self.current_label.setText("Stopping the scanner before restart…")
         for restart_button in self.restart_buttons:
             restart_button.setEnabled(False)
+        self._restart_started = time.monotonic()
         self.restart_timer = QTimer(self)
         self.restart_timer.timeout.connect(self._finish_restart)
         self.restart_timer.start(100)
 
     def _finish_restart(self):
         thread = self.assistant.thread
-        if thread and thread.is_alive():
+        # A scan cycle can chain several OCR calls, so waiting for the thread
+        # to exit on its own can leave Restart stuck for a long time. Give it
+        # a short grace period (enough to release a held E key) and relaunch
+        # even if an OCR request is still in flight; process replacement ends
+        # the daemon scanner thread.
+        grace_elapsed = (
+            time.monotonic() - getattr(self, "_restart_started", 0.0)
+            >= self.RESTART_SCANNER_GRACE_SECONDS
+        )
+        if thread and thread.is_alive() and not grace_elapsed:
             return
         self.restart_timer.stop()
+        pending_update = str(self.settings.value("pending_update_archive", "") or "")
+        if pending_update and Path(pending_update).is_file():
+            # The normal close path installs the downloaded update first.
+            self.close()
+            return
+        if sys.platform == "darwin" and getattr(sys, "frozen", False):
+            if relaunch_app():
+                QApplication.quit()
+                return
         os.execv(sys.executable, [sys.executable, *sys.argv])
 
     def restart_as_administrator(self):

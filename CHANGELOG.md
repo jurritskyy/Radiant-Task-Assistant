@@ -34,6 +34,7 @@ Release notes for Radiant Task Assistant. Versions before 1.0.0 were private dev
 ### Reliability
 
 - Keeps the computer awake while scanning so system sleep cannot freeze the scanner or drop the game connection.
+- Restart gives an in-flight scan a short grace period and then relaunches without waiting for slow OCR to finish, so the Restart button cannot hang behind a stalled scan cycle.
 - Pauses Autoclicker and Macro Recorder input while RTA is focused. The autoclicker pauses without advancing its run, macro recording ignores input aimed at RTA, and macro playback pauses, releases held inputs, excludes paused time, and resumes when focus returns to the game.
 - Replaces the Windows updater batch script with a hidden PowerShell updater that handles an already-exited app, installs from a temporary folder, validates the new build, retries the swap with rollback, and logs to `%TEMP%\rta-update-install.log`.
 - Detects Windows elevation mismatches before clicking or holding E, and offers a one-time prompt to restart RTA as administrator when Roblox is elevated and RTA is not.
