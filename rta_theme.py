@@ -306,7 +306,7 @@ AMETHYST = Theme(
 QUARTZ = _make_theme(
     "quartz",
     "Quartz",
-    "Light surfaces with a violet accent.",
+    "Light surfaces with a neutral grey accent.",
     window_bg="#F4F2F8",
     backdrop_bottom="#EDEAF4",
     header_start="#FFFFFF",
@@ -317,11 +317,11 @@ QUARTZ = _make_theme(
     well="#EFEBF6",
     control="#E1E1E5",
     control_hover="#CECED5",
-    accent="#7C3AED",
-    accent_hover="#8B5CF6",
-    accent_pressed="#6D28D9",
-    accent_light="#A78BFA",
-    accent_deep="#5B21B6",
+    accent="#6F6F7A",
+    accent_hover="#81818C",
+    accent_pressed="#5A5A65",
+    accent_light="#C2C2CC",
+    accent_deep="#474751",
     action_button="#96969F",
     action_button_hover="#7F7F89",
     action_button_pressed="#666670",
@@ -336,13 +336,13 @@ QUARTZ = _make_theme(
     show_stars=True,
     aura_strength=0.35,
     modal_dim="#1A1226",
-    switch_off="#C9C0DC",
-    slider_dot_active="#7C3AED",
-    slider_dot="#B3A5D0",
+    switch_off="#CACAD2",
+    slider_dot_active="#6F6F7A",
+    slider_dot="#B4B4BF",
     slider_handle="#FFFFFF",
     slider_handle_hover="#F5F3FA",
-    glyph="#3B2E5A",
-    link="#6D28D9",
+    glyph="#3D3D48",
+    link="#55555F",
     panel_border="#CFC6E0",
     logo_tint="#555555",
     logo_dark="#252525",
@@ -464,7 +464,7 @@ ONYX = _make_theme(
     "True black surfaces with a graphite accent.",
     window_bg="#000000",
     backdrop_bottom="#000000",
-    show_stars=False,
+    show_stars=True,
     aura_core="#000000",
     aura_mid="#000000",
     header_start="#000000",
@@ -484,7 +484,7 @@ ONYX = _make_theme(
     muted="#9E9EA8",
     border="#3A3A44",
     control_border="#34343E",
-    star="#B8B8C4",
+    star="#FFFFFF",
     aura_strength=0.35,
     logo_tint="#B8B8B8",
     logo_dark="#5F5F5F",
@@ -493,7 +493,7 @@ ONYX = _make_theme(
 
 THEMES = {
     theme.key: theme
-    for theme in (AMETHYST, QUARTZ, RUBY, JADE, SAPPHIRE, OBSIDIAN, ONYX)
+    for theme in (AMETHYST, QUARTZ, OBSIDIAN, ONYX, RUBY, JADE, SAPPHIRE)
 }
 
 _current = THEMES[DEFAULT_THEME_KEY]
@@ -566,13 +566,13 @@ QPushButton#primaryButton { background: [[action_button]]; color: [[action_butto
 QPushButton#primaryButton:hover { background: [[action_button_hover]]; }
 QPushButton#primaryButton:pressed { background: [[action_button_pressed]]; }
 QPushButton#soundChooseButton { background: [[control:220]]; min-width: 0; padding: 9px 8px; }
-QPushButton#soundChooseButton:hover { background: [[accent]]; color: [[on_accent]]; }
-QPushButton#soundChooseButton:pressed { background: [[accent_pressed]]; }
+QPushButton#soundChooseButton:hover { background: [[action_button_hover]]; color: [[action_button_text]]; }
+QPushButton#soundChooseButton:pressed { background: [[action_button_pressed]]; }
 QPushButton#soundCompactButton { background: [[control:220]]; padding: 5px 8px; }
 QPushButton#soundCompactButton:hover { background: [[control_hover:235]]; }
 QPushButton#soundResetButton { background: [[control:220]]; padding: 0; font-size: 14px; }
 QPushButton#soundResetButton:hover { background: [[control_hover:235]]; }
-QPushButton#soundResetButton:pressed { background: [[accent_pressed]]; }
+QPushButton#soundResetButton:pressed { background: [[action_button_pressed]]; }
 QFrame#soundVolumeWell { background: [[well:145]]; border: 1px solid [[control_border:60]]; border-radius: 12px; }
 QSlider#soundVolumeSlider { background: transparent; min-height: 22px; }
 QSlider#soundVolumeSlider::groove:horizontal { height: 6px; background: [[groove]]; border: 1px solid [[control_border:90]]; border-radius: 3px; }
@@ -585,6 +585,9 @@ QPushButton#tabButton { background: [[control:100]]; border: 1px solid [[control
 QPushButton#tabButton:hover { background: [[tab_hover:140]]; }
 QPushButton#activeTab { background: [[accent:40]]; border: 1px solid [[accent_border]]; color: [[tab_active_text]]; min-width: 120px; }
 QPushButton#activeTab:hover { background: [[accent:75]]; }
+QPushButton#navThemeButton { color: [[muted]]; background: [[control:55]]; border: 1px solid [[control_border:110]]; padding: 3px 10px; font-size: 11px; font-weight: 600; border-radius: 10px; min-width: 0; }
+QPushButton#navThemeButton:hover { color: [[text_hover]]; background: [[control:150]]; }
+QPushButton#navThemeButton:pressed { background: [[accent:45]]; }
 QPushButton#restartButton { background: [[control:220]]; padding: 7px 9px; min-width: 22px; font-size: 11px; }
 QPushButton#secondaryButton:hover, QPushButton#restartButton:hover { background: [[control_hover:235]]; }
 QPushButton:disabled,

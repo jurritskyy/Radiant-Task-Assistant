@@ -82,8 +82,9 @@ To build locally, run `build_macos_app.command` to create `dist/Radiant Task Ass
 
 1. Open Roblox and bring the task card or E prompt into view.
 2. Select **Start task scanning** and keep Roblox in the foreground. RTA waits if another app is active.
-3. Turn on **Developer tools** to show **Automatic actions**, shortcut and sound controls, the **Restart** button, and the **Activity Log**. For a first run, turn **Automatic actions** off to monitor detections, then turn it on when you want clicks and key presses. Use **Record** there to save a modifier-plus-key shortcut. The app uses native macOS key monitoring and requires Input Monitoring permission for global shortcuts. Pick an optional MP3 to play on shortcut toggles; the Dock briefly indicates the same action.
+3. Turn on **Developer tools** to show **Automatic actions**, the **Restart** button, and the **Activity Log**. For a first run, turn **Automatic actions** off to monitor detections, then turn it on when you want clicks and key presses. Use **Record** to save a modifier-plus-key shortcut. The app uses native macOS key monitoring and requires Input Monitoring permission for global shortcuts. Pick an optional MP3 to play on shortcut toggles; the Dock briefly indicates the same action. The activation shortcut, sound controls, and **AFK mode** stay visible; turn on **AFK mode** when the camera stays still to check cached monitor and phone crops before a full-area scan.
 4. Watch **Current Activity** for detections and wait states. Use **Stop task scanning** to pause. Autoclicker and Macro Recorder have their own tabs and controls. Click the **↺** header timer to reset the active tab's clock (or focus it and press Enter or Space).
+5. Choose **Theme** in the tab bar to switch between the seven app themes; your choice is saved for the next launch.
 
 ## How it works
 
@@ -122,7 +123,7 @@ The app includes a **Changelog** button at the bottom of the main window. Its **
 
 ## Updating
 
-The main scanner and version are in `roblox_task_assistant.py`; Windows capture/input adapters are in `rta_platform.py`, the OCR data model and scan state are in `rta_model.py`, OCR engines are in `rta_ocr.py`, and the Qt interface is in `roblox_task_assistant_qt.py`. When preparing a new release, update `APP_VERSION` in the scanner module, the Inno Setup fallback version in `Radiant Task Assistant.iss`, and add a matching `## <version>` section to `CHANGELOG.md` — the release workflow checks that they agree with the release tag. The launcher runs the project-local `.venv` when it exists.
+The main scanner and version are in `roblox_task_assistant.py`; platform capture/input backends and keep-awake helpers are in `rta_platform.py`, the OCR data model and scan state are in `rta_model.py`, OCR engines are in `rta_ocr.py`, app themes are in `rta_theme.py`, and the Qt interface is in `roblox_task_assistant_qt.py`. When preparing a new release, update `APP_VERSION` in the scanner module, the Inno Setup fallback version in `Radiant Task Assistant.iss`, and add a matching `## <version>` section to `CHANGELOG.md` — the release workflow checks that they agree with the release tag. The launcher runs the project-local `.venv` when it exists.
 
 ## License
 

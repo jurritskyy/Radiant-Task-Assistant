@@ -11,6 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QVBoxLayout
 
 import roblox_task_assistant_qt as qt
+import rta_theme
 
 
 class _FakeSettings:
@@ -186,6 +187,48 @@ class ModalMotionTests(unittest.TestCase):
             with patch.object(qt.InWindowDialog, "exec", fake_exec):
                 window.show_update_settings()
             self.assertEqual(opened, [window])
+
+    def test_theme_picker_cancel_restores_previous_theme(self):
+        window = self._window()
+        rta_theme.set_current_theme("amethyst")
+        window.apply_theme("amethyst")
+        self.addCleanup(rta_theme.set_current_theme, "amethyst")
+
+        def find_button(dialog, text):
+            return next(
+                button
+                for button in dialog.findChildren(qt.AnimatedButton)
+                if button.text() == text
+            )
+
+        def fake_cancel(dialog):
+            swatches = dialog.findChildren(qt.ThemeSwatchButton)
+            amethyst = next(button for button in swatches if button._theme.key == "amethyst")
+            quartz = next(button for button in swatches if button._theme.key == "quartz")
+            self.assertTrue(amethyst.is_default)
+            self.assertIn("(default)", amethyst.accessibleName())
+            self.assertFalse(quartz.is_default)
+            quartz.click()
+            self.assertEqual(rta_theme.current_theme().key, "quartz")
+            find_button(dialog, "Cancel").click()
+            return dialog.result()
+
+        with patch.object(qt.InWindowDialog, "exec", fake_cancel):
+            window.show_theme_picker()
+        self.assertEqual(rta_theme.current_theme().key, "amethyst")
+
+        def fake_done(dialog):
+            next(
+                button
+                for button in dialog.findChildren(qt.ThemeSwatchButton)
+                if button._theme.key == "quartz"
+            ).click()
+            find_button(dialog, "Done").click()
+            return dialog.result()
+
+        with patch.object(qt.InWindowDialog, "exec", fake_done):
+            window.show_theme_picker()
+        self.assertEqual(rta_theme.current_theme().key, "quartz")
 
 
 if __name__ == "__main__":

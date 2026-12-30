@@ -126,10 +126,12 @@ class ActivityIconTests(unittest.TestCase):
         window.autoclicker_running = True
         window.autoclicker_focus_paused = True
         window._update_status_badge()
-        self.assertFalse(icon.active)
+        self.assertTrue(icon.active)
+        self.assertIn("Running", window.status_badges[0].text())
         window.autoclicker_focus_paused = False
         window._update_status_badge()
         self.assertTrue(icon.active)
+        self.assertIn("Running", window.status_badges[0].text())
         window.autoclicker_running = False
         window._update_status_badge()
         self.assertFalse(icon.active)

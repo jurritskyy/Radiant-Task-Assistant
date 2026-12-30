@@ -35,7 +35,7 @@ Double-click `Open Radiant Task Assistant.bat`. It checks and installs everythin
 1. Python 3.12 or newer (`py -3` or `python`; it opens the download page if none is found),
 2. the `.venv` environment, created on first run,
 3. the pinned packages from `requirements.txt`, installed only when that file changes,
-4. Tesseract OCR through `winget` when Windows OCR is not enough and Tesseract is missing,
+4. Tesseract OCR through `winget` when it is missing (or opens the UB Mannheim installer page if `winget` is unavailable),
 5. then the app itself.
 
 The window stays open on errors so the message can be read. From a Command Prompt you can also pass `--check` to install everything without starting the app, or `--reinstall` to rebuild `.venv` from scratch.
@@ -88,6 +88,11 @@ To build locally, run `build_windows.bat`. It creates a portable app folder at `
 - Global shortcut recording uses `pynput`. Switching tabs clears cached scan regions and retry state so scanning starts fresh when you return to the Desk Assistant.
 - The scanner relies on the built-in Windows OCR language pack (normally English). If Windows OCR is unavailable, RTA falls back to Tesseract.
 - Click the **↺** header timer to reset the active tab's clock (or focus it and press Enter or Space). Starting or stopping the autoclicker resets its clock too.
+
+## Interface
+
+- Choose **Theme** in the tab bar to switch between the seven app themes; your choice is saved for the next launch.
+- The Activity Log keeps the whole session; choose **Load earlier** to bring back older entries.
 
 ## Safety and use
 

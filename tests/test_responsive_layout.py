@@ -7,7 +7,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QBoxLayout, QLabel
+from PySide6.QtWidgets import QApplication, QBoxLayout, QLabel, QWidget
 
 import roblox_task_assistant_qt as qt
 
@@ -64,9 +64,27 @@ class ResponsiveLayoutTests(unittest.TestCase):
     def _assert_content_fits(self, window, tab_name):
         scroll = self._scroll_for(window, tab_name)
         content = scroll.widget()
-        self.assertLessEqual(content.minimumSizeHint().width(), content.width())
-        if content.layout() is not None:
-            self.assertLessEqual(content.layout().minimumSize().width(), content.width())
+        minimum = content.minimumSizeHint().width()
+        if minimum > content.width():
+            offenders = []
+            for child in content.findChildren(QWidget):
+                if not child.isVisible():
+                    continue
+                child_minimum = child.minimumSizeHint().width()
+                if child_minimum <= content.width():
+                    continue
+                text = ""
+                if hasattr(child, "text") and callable(getattr(child, "text")):
+                    text = str(child.text())[:60]
+                offenders.append(
+                    (child_minimum, child.metaObject().className(), child.objectName(), text)
+                )
+            offenders.sort(reverse=True)
+            self.fail(
+                f"{tab_name} content needs {minimum}px but is {content.width()}px wide; "
+                f"widest widgets: {offenders[:8]}"
+            )
+        self.assertLessEqual(content.layout().minimumSize().width(), content.width())
         self.assertLessEqual(content.width(), scroll.viewport().width())
 
     def test_window_reaches_and_clamps_at_compact_minimum(self):
@@ -131,6 +149,29 @@ class ResponsiveLayoutTests(unittest.TestCase):
         self.assertEqual(buttons[0].y(), buttons[1].y())
         self.assertEqual(buttons[2].y(), buttons[3].y())
         self.assertGreater(buttons[2].y(), buttons[0].y())
+
+    def test_theme_button_sits_quietly_in_the_tab_bar(self):
+        window = self._window()
+        for tab_name in ("Autoclicker", "Macro Recorder"):
+            window.open_tab(tab_name)
+            self.app.processEvents()
+        theme = window.theme_button
+        self.assertIsNotNone(theme)
+        self.assertEqual(theme.objectName(), "navThemeButton")
+        self.assertEqual(theme.text(), "Theme")
+        self.assertTrue(theme.isVisible())
+        tab = window.tab_buttons["Desk Assistant"]
+        self.assertLess(theme.height(), tab.height())
+        self.assertGreater(theme.geometry().left(), tab.geometry().right())
+        self.assertEqual(len(window.footer_rows), 3)
+        for footer_row in window.footer_rows:
+            labels = [
+                footer_row.itemAt(index).widget().text()
+                for index in range(footer_row.count())
+                if footer_row.itemAt(index).widget() is not None
+                and hasattr(footer_row.itemAt(index).widget(), "text")
+            ]
+            self.assertNotIn("Theme", labels)
 
     def test_resizing_back_to_wide_restores_side_by_side_layout(self):
         window = self._window()

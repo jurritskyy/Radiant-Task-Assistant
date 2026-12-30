@@ -13,6 +13,7 @@
 ### Desk Assistant
 
 - **Finding tasks:** RTA scans the play area below the HUD for supported desk requests and labelled E prompts. It remembers where it found a prompt so later scans are faster, and falls back to a full-area scan when a cached crop misses.
+- **AFK mode:** Turn on **AFK mode** when the camera stays still. RTA checks cached monitor and phone prompt crops first, then falls back to a full-area scan if neither matches. A successful full scan refreshes the cached crops.
 - **Desk requests:** PC restarts, payment and checkout checks, chargebacks, merchant onboarding reminders, and receipt resends are handled at the desk. RTA selects a clearly positive reply, makes one quick scan for the task's E prompt, then sends the expected E hold even if the changing label is unreadable. For a new call or email prompt, it still waits for a supported **Answer Call** or **Answer Email** badge before opening the next request.
 - **E prompts:** Prompt labels change with the task, so RTA reads the current label instead of expecting a fixed phrase. It holds E for three seconds, rechecks the prompt, and retries up to three times while it remains. E releases immediately if scanning stops, **Automatic actions** is turned off, or Roblox loses focus.
 - **Walking tasks:** For printing, copies, reports, shredding, and server or UPS errands, RTA clicks only a clearly recognized dismissal or non-walking alternative. It never accepts the errand or sends E. If no safe response is readable, it leaves the task untouched.
@@ -36,13 +37,16 @@
 
 - RTA acts only while Roblox is in the foreground; otherwise it waits.
 - Turn **Automatic actions** off to watch what RTA detects before allowing clicks and key presses.
-- Toggle **Developer tools** to show Automatic actions, shortcut and sound controls, update/restart controls, and the Activity Log.
+- Toggle **Developer tools** to show **Automatic actions**, the **Restart** button, and the Activity Log. The activation shortcut, sound controls, and **AFK mode** stay visible.
+- Choose **Theme** in the tab bar to switch between seven presets: **Amethyst** (the default), **Quartz** (light), **Obsidian**, **Onyx**, **Ruby**, **Jade**, and **Sapphire**. The choice is saved for the next launch.
+- RTA keeps your computer awake while scanning so system sleep does not pause the scanner or drop the game connection.
+- The Activity Log keeps the whole session; choose **Load earlier** to bring back older entries.
 
 ## Requirements and install
 
 - **macOS:** macOS 15 or later on Apple silicon. The packaged app includes the Apple Vision OCR helper and needs Tesseract as a throttled fallback. Screen Recording, Accessibility, and optional Input Monitoring permissions are required. See [the macOS guide](README-macOS.md).
 - **Windows:** Windows 10 or 11 (64-bit). Uses built-in Windows OCR with a detailed focused re-read and Tesseract as a throttled fallback. See [the Windows guide](README-Windows.md).
-- **Downloads:** Tagged GitHub releases provide a macOS disk image and update archive, plus a Windows installer and portable archive. Installs from 0.6.x should update to 1.0.0 manually once because the app bundle was renamed; automatic updates resume after that.
+- **Downloads:** Tagged GitHub releases provide a macOS disk image and update archive, plus a Windows installer and portable archive. Installs from 0.6.x should download and install a current release manually once because the app bundle was renamed; automatic updates resume after that.
 
 ## Quick start
 

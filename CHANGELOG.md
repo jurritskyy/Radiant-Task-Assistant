@@ -2,7 +2,7 @@
 
 Release notes for Radiant Task Assistant. Versions before 1.0.0 were private development builds; see [Pre-release history](CHANGELOG-PRE-RELEASE.md) for the detailed notes.
 
-## 1.1.0 — Faster scanning, one-click setup, app themes, and a consistent interface (2026-12-25)
+## 1.1.0 — Faster scanning, one-click setup, app themes, and a consistent interface (2026-12-30)
 
 ### Faster scanning
 
@@ -48,8 +48,8 @@ Release notes for Radiant Task Assistant. Versions before 1.0.0 were private dev
 
 ### Interface
 
-- Adds **Theme** in the footer with seven presets: **Amethyst** (the original violet look, still the default), **Quartz** (light), **Ruby**, **Jade**, **Sapphire**, **Obsidian** (soft charcoal black) and **Onyx** (true black). Choosing a theme applies it immediately across the window, dialogs, startup screen and custom-painted controls, and the choice is remembered for the next launch.
-- Quartz uses dark stars on its light backdrop and neutral grey action buttons, while Quartz, Obsidian and Onyx each get a logo mark that stays legible against their background.
+- Adds **Theme** in the tab bar with seven presets: **Amethyst** (the original violet look, still the default), **Quartz** (light), **Obsidian** (soft charcoal black), **Onyx** (true black), **Ruby**, **Jade**, and **Sapphire**. Choosing a theme previews it live across the window, dialogs, startup screen and custom-painted controls; **Cancel** restores the previous theme, and the saved choice is remembered for the next launch. Amethyst is marked **DEFAULT**.
+- Quartz uses dark stars on its light backdrop, translucent surfaces that let the starfield show through, and neutral grey action buttons, while Quartz, Obsidian and Onyx each get a logo mark that stays legible against their background. Onyx gets white stars.
 - Shows detailed pre-1.0 history on its own page, opened from the Changelog's Pre-release history link, with the full notes bundled in `CHANGELOG-PRE-RELEASE.md`.
 - Adds a randomized field of 240 background stars that changes on every launch, with noticeable gentle brightness swings. The startup splash gets its own twinkling starfield, pulsing logo glow, and smooth progress bar tied to real startup stages, with at least 1.4 seconds on screen.
 - Brings the startup glow into the main window: a pulsing halo behind the header logo, soft violet auras across the backdrop, violet-tinted card borders and gradients, and a status pill that lights up while scanning, recording, or playing.
@@ -66,7 +66,7 @@ Release notes for Radiant Task Assistant. Versions before 1.0.0 were private dev
 - Recalculates cards, scroll content, and scrollbar ranges on every animation frame, so enabling Developer tools and toggling Activation SFX resize smoothly without chunking or a final snap.
 - The header timer badge is clickable and shows a **↺** icon. Click it (or focus it and press Enter or Space) to reset the active tab's clock, including Desk Assistant and Macro Recorder. The Autoclicker clock still resets when a run starts or stops.
 - Adds tactile motion across the interface: buttons fade in a hover sheen, dip on press, and ripple from the click point; switching tabs pulses the newly active tab; guide toggles rotate a chevron and crossfade their label; spinbox arrows and dropdown chevrons animate between states; pill switches, repeat-mode switches, the volume slider handle, and the header timer badge respond with hover and press transitions.
-- Makes the Current Activity panel more compact and moves it below the Start and Stop buttons, and removes the text offset that made new activity messages jump between positions while fading in.
+- Keeps the Current Activity panel compact below the Start and Stop buttons, gives it a little extra breathing room with the message centered vertically, and removes the text offset that made new activity messages jump between positions while fading in.
 - Builds the Autoclicker and Macro Recorder pages during startup and pauses the starfield during page transitions, so switching tabs stays smooth.
 - Widens the expanded **How it works** guides over a dark changelog-style inset, pairs the Autoclicker **Click options** and **Repeat** cards side by side, moves the active timer and **Up** clock under the status badge, gives the SFX Reset buttons an icon-only **↺** label, shifts Autoclicker numbers inward, trims bottom scroll padding, removes the Macro play shortcut row from the Autoclicker tab, and keeps controls from colliding.
 - Lowers the minimum window size to **640 × 480**: below 880 px the Autoclicker **CLICK OPTIONS** and **REPEAT** cards stack vertically, and below 700 px the Macro Recorder run buttons wrap into two rows so nothing overlaps or clips.

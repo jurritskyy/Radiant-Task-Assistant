@@ -3039,11 +3039,18 @@ class ThemeSwatchButton(QPushButton):
     def __init__(self, theme, parent=None):
         super().__init__(parent)
         self._theme = theme
+        self.is_default = theme.key == rta_theme.DEFAULT_THEME_KEY
         self.setCheckable(True)
         self.setFixedSize(self.CARD_WIDTH, self.CARD_HEIGHT)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setAccessibleName(f"{theme.label} theme")
-        self.setToolTip(theme.description)
+        accessible = f"{theme.label} theme"
+        if self.is_default:
+            accessible += " (default)"
+        self.setAccessibleName(accessible)
+        tooltip = theme.description
+        if self.is_default:
+            tooltip += " This is the default theme."
+        self.setToolTip(tooltip)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
     def enterEvent(self, event):
@@ -3090,6 +3097,18 @@ class ThemeSwatchButton(QPushButton):
             int(Qt.AlignmentFlag.AlignLeft.value) | int(Qt.AlignmentFlag.AlignVCenter.value),
             theme.label,
         )
+        if self.is_default:
+            badge = QRectF(header.right() - 62, header.center().y() - 9, 54, 18)
+            painter.setPen(QPen(rta_theme.qcolor(theme.control_border, 90), 1))
+            painter.setBrush(rta_theme.qcolor(theme.well, 150))
+            painter.drawRoundedRect(badge, 9, 9)
+            badge_font = QFont(self.font())
+            badge_font.setPixelSize(8)
+            badge_font.setWeight(QFont.Weight.Bold)
+            badge_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.4)
+            painter.setFont(badge_font)
+            painter.setPen(QColor(theme.muted))
+            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, "DEFAULT")
 
         button = QRectF(bounds.left() + 14, header.bottom() + 12, 82, 22)
         painter.setPen(Qt.PenStyle.NoPen)
@@ -3314,8 +3333,11 @@ class TaskAssistantWindow(QMainWindow):
         self.header_logos = []
         self.main_header_subtitle = None
         self.restart_buttons = []
+        self.restart_slots = []
         self.header_layouts = []
         self.footer_rows = []
+        self.changelog_button = None
+        self.theme_button = None
         self.uptime_labels = []
         self.session_uptime_labels = []
         self._session_started_at = time.monotonic()
@@ -3453,14 +3475,14 @@ class TaskAssistantWindow(QMainWindow):
 
         self.current_card = self._card(layout, "CURRENT ACTIVITY")
         self.current_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
-        self.current_card.layout().setContentsMargins(16, 9, 16, 9)
-        self.current_card.layout().setSpacing(4)
+        self.current_card.layout().setContentsMargins(16, 11, 16, 11)
+        self.current_card.layout().setSpacing(5)
         self.current_label = FadeLabel("No task detected", objectName="currentText")
         self.current_label.setWordWrap(True)
-        self.current_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.current_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.current_label.setTextFormat(Qt.TextFormat.PlainText)
         # Keep the activity panel compact while long messages remain on hover.
-        self.current_label.setFixedHeight(24)
+        self.current_label.setFixedHeight(28)
         self.current_label.setToolTip("No task detected")
         self.current_card.layout().addWidget(self.current_label)
 
@@ -3677,32 +3699,33 @@ class TaskAssistantWindow(QMainWindow):
         layout.addWidget(self.log_clip, 1)
         layout.setStretchFactor(self.log_clip, 1)
 
-        footer_row = QHBoxLayout()
-        footer_text = "© 2026 Radiant Task Assistant"
-        footer = QLabel(footer_text, objectName="footer")
-        footer.setWordWrap(True)
-        self.footer_rows.append(footer_row)
-        footer_row.addWidget(footer, 1)
-        self.changelog_button = AnimatedButton("Changelog", objectName="textButton")
-        self.changelog_button.setAccessibleName("View changelog")
-        self.changelog_button.clicked.connect(self.open_changelog)
-        footer_row.addWidget(self.changelog_button)
-        updates_button = AnimatedButton("Updates", objectName="textButton")
-        updates_button.clicked.connect(self.show_update_settings)
-        footer_row.addWidget(updates_button)
-        self.theme_button = AnimatedButton("Theme", objectName="textButton")
-        self.theme_button.setAccessibleName("Choose app theme")
-        self.theme_button.setToolTip("Choose how RTA looks")
-        self.theme_button.clicked.connect(self.show_theme_picker)
-        footer_row.addWidget(self.theme_button)
-        releases_button = AnimatedButton("Releases  ↗", objectName="textButton")
-        releases_button.clicked.connect(self.open_releases)
-        footer_row.addWidget(releases_button)
-        layout.addLayout(footer_row)
+        self._add_footer(layout)
         self._apply_styles()
         self._stabilize_header_clocks()
 
         self._refresh_repeat_option_widths()
+
+    def _add_footer(self, layout):
+        """Add the shared footer with Changelog, Updates and Releases."""
+        footer_row = QHBoxLayout()
+        footer = QLabel("© 2026 Radiant Task Assistant", objectName="footer")
+        footer.setWordWrap(True)
+        footer_row.addWidget(footer, 1)
+        changelog_button = AnimatedButton("Changelog", objectName="textButton")
+        changelog_button.setAccessibleName("View changelog")
+        changelog_button.clicked.connect(self.open_changelog)
+        footer_row.addWidget(changelog_button)
+        updates_button = AnimatedButton("Updates", objectName="textButton")
+        updates_button.clicked.connect(self.show_update_settings)
+        footer_row.addWidget(updates_button)
+        releases_button = AnimatedButton("Releases  ↗", objectName="textButton")
+        releases_button.clicked.connect(self.open_releases)
+        footer_row.addWidget(releases_button)
+        self.footer_rows.append(footer_row)
+        if self.changelog_button is None:
+            self.changelog_button = changelog_button
+        layout.addLayout(footer_row)
+        return footer_row
 
     def _make_header(self, subtitle, back_button=None):
         header = QFrame(objectName="header")
@@ -3734,6 +3757,7 @@ class TaskAssistantWindow(QMainWindow):
         # Developer tools visibility must not resize the header or move Status.
         restart_slot = QWidget()
         restart_slot.setFixedSize(98, 40)
+        self.restart_slots.append(restart_slot)
         restart_slot_layout = QHBoxLayout(restart_slot)
         restart_slot_layout.setContentsMargins(0, 0, 0, 0)
         restart_slot_layout.setSpacing(0)
@@ -4255,6 +4279,14 @@ class TaskAssistantWindow(QMainWindow):
             row.addWidget(button)
             self.tab_buttons[tab_name] = button
         row.addStretch(1)
+        theme_button = AnimatedButton("Theme", objectName="navThemeButton")
+        theme_button.setAccessibleName("Choose app theme")
+        theme_button.setToolTip("Choose how RTA looks")
+        theme_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        theme_button.setFixedHeight(28)
+        theme_button.clicked.connect(self.show_theme_picker)
+        row.addWidget(theme_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.theme_button = theme_button
         layout.addLayout(row)
 
     def _ensure_tab_page(self, tab_name):
@@ -4298,22 +4330,7 @@ class TaskAssistantWindow(QMainWindow):
             elif tab_name == "Macro Recorder":
                 self._reorder_macro_recorder_sections(layout)
             layout.addStretch(1)
-            footer_row = QHBoxLayout()
-            footer_label = QLabel("© 2026 Radiant Task Assistant", objectName="footer")
-            footer_label.setWordWrap(True)
-            footer_row.addWidget(footer_label, 1)
-            changelog_button = AnimatedButton("Changelog", objectName="textButton")
-            changelog_button.setAccessibleName("View changelog")
-            changelog_button.clicked.connect(self.open_changelog)
-            footer_row.addWidget(changelog_button)
-            updates_button = AnimatedButton("Updates", objectName="textButton")
-            updates_button.clicked.connect(self.show_update_settings)
-            footer_row.addWidget(updates_button)
-            releases_button = AnimatedButton("Releases  ↗", objectName="textButton")
-            releases_button.clicked.connect(self.open_releases)
-            footer_row.addWidget(releases_button)
-            self.footer_rows.append(footer_row)
-            layout.addLayout(footer_row)
+            self._add_footer(layout)
             self.tab_pages[tab_name] = page
             self.pages.addWidget(page)
         finally:
@@ -7139,6 +7156,7 @@ class TaskAssistantWindow(QMainWindow):
             scrollbar.setValue(scrollbar.maximum())
 
     def show_theme_picker(self):
+        previous_key = rta_theme.current_theme().key
         dialog = InWindowDialog(self)
         dialog.setWindowTitle("App theme")
         dialog.setObjectName("updatePrompt")
@@ -7150,7 +7168,7 @@ class TaskAssistantWindow(QMainWindow):
         title = QLabel("App theme")
         title.setObjectName("promptTitle")
         layout.addWidget(title)
-        detail = QLabel("Pick how RTA looks. Your choice is saved automatically.")
+        detail = QLabel("Pick how RTA looks. Changes preview live; Cancel restores your previous theme.")
         detail.setObjectName("promptDetail")
         detail.setWordWrap(True)
         layout.addWidget(detail)
@@ -7186,14 +7204,21 @@ class TaskAssistantWindow(QMainWindow):
         scroll.setMaximumHeight(grid.sizeHint().height())
         layout.addWidget(scroll, 1)
         actions = QHBoxLayout()
+        actions.setSpacing(8)
         actions.addStretch(1)
+        cancel = AnimatedButton("Cancel", objectName="secondaryButton")
+        cancel.clicked.connect(dialog.reject)
+        actions.addWidget(cancel)
         close = AnimatedButton("Done", objectName="confirmButton")
         close.clicked.connect(dialog.accept)
         actions.addWidget(close)
         layout.addLayout(actions)
+        result = QDialog.DialogCode.Rejected
         try:
-            dialog.exec()
+            result = dialog.exec()
         finally:
+            if result != QDialog.DialogCode.Accepted:
+                self.apply_theme(previous_key)
             dialog.deleteLater()
 
     def _stabilize_header_clocks(self):
@@ -7318,6 +7343,10 @@ class TaskAssistantWindow(QMainWindow):
         compact_window = self.width() < 720
         for logo in self.header_logos:
             logo.setVisible(not compact_window)
+        for restart_slot in self.restart_slots:
+            # A fixed 98 px placeholder would prevent the header from fitting
+            # inside a 640 px window on platforms with wider title fonts.
+            restart_slot.setVisible(not compact_window)
         for header_row, controls, header, status in self.header_layouts:
             # Keep status/restart beside the title at compact widths instead
             # of dropping the status badge onto a second row.
@@ -8081,7 +8110,7 @@ class TaskAssistantWindow(QMainWindow):
             else:
                 text = "Playing"
         elif getattr(self, "autoclicker_running", False):
-            text = "Paused" if getattr(self, "autoclicker_focus_paused", False) else "Running"
+            text = "Running"
         else:
             text = self._scanner_status
         active = text in StatusBadge.ACTIVE_LABELS

@@ -15,7 +15,7 @@ class WindowsUpdateScriptTests(unittest.TestCase):
     def test_script_tolerates_exited_process_and_unlocks_install_folder(self):
         script = auto_updater._windows_update_script(
             1234,
-            r"C:\Temp\rta-update-1.0.10.zip",
+            r"C:\Temp\rta-update-1.1.0.zip",
             r"C:\Temp\rta-update-work",
             r"C:\Users\MEDION\AppData\Local\Programs\Radiant Task Assistant",
         )
@@ -48,7 +48,7 @@ class WindowsUpdateScriptTests(unittest.TestCase):
             install_dir.mkdir()
             exe = install_dir / "Radiant Task Assistant.exe"
             exe.write_bytes(b"")
-            archive = root / "rta-update-1.0.10.zip"
+            archive = root / "rta-update-1.1.0.zip"
             archive.write_bytes(b"")
             work = root / "work"
             work.mkdir()
