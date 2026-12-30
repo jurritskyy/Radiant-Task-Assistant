@@ -199,6 +199,42 @@ class ResponsiveLayoutTests(unittest.TestCase):
             ]
             self.assertNotIn("Theme", labels)
 
+    def test_repeat_count_option_stacks_when_metrics_need_more_room(self):
+        window = self._window()
+        self._shrink_to_compact(window)
+        window.open_tab("Autoclicker")
+        self.app.processEvents()
+        QTest.qWait(420)
+        with patch.object(qt.TaskAssistantWindow, "REPEAT_OPTION_COMPACT_ROOM", 0):
+            window._refresh_repeat_option_widths()
+            self.app.processEvents()
+            self.assertTrue(window._repeat_options_stacked)
+            self.assertIn("\n", window.repeat_count_mode.text())
+            self.assertEqual(
+                window.repeat_count_mode.accessibleName(),
+                "Repeat a set number of times",
+            )
+            option_card = window.repeat_count_option_card
+            self.assertLessEqual(option_card.geometry().right(), option_card.parentWidget().width())
+            self.assertLessEqual(
+                window.repeat_count_field.geometry().right(), option_card.width()
+            )
+            self.assertIs(
+                window.repeat_count_clicks_label.parentWidget(), option_card
+            )
+            self._assert_content_fits(window, "Autoclicker")
+        window._refresh_repeat_option_widths()
+        self.app.processEvents()
+        self.assertFalse(window._repeat_options_stacked)
+        self.assertEqual(
+            window.repeat_count_mode.text(), "Repeat a set number of times"
+        )
+        self.assertIsNot(
+            window.repeat_count_clicks_label.parentWidget(),
+            window.repeat_count_option_card,
+        )
+        self._assert_content_fits(window, "Autoclicker")
+
     def test_resizing_back_to_wide_restores_side_by_side_layout(self):
         window = self._window()
         self._shrink_to_compact(window)

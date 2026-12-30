@@ -3190,6 +3190,12 @@ class TaskAssistantWindow(QMainWindow):
     macro_error = Signal(str)
     MACRO_RUN_WIDE_MIN_WIDTH = 700
     AUTOCLICKER_OPTIONS_WIDE_MIN_WIDTH = 880
+    REPEAT_COUNT_TEXT = "Repeat a set number of times"
+    REPEAT_COUNT_STACKED_TEXT = "Repeat a set\nnumber of times"
+    # Width available inside the stacked Autoclicker REPEAT card at the
+    # 640 px minimum window size. The count option switches to two rows when
+    # its single-line layout cannot fit in this space.
+    REPEAT_OPTION_COMPACT_ROOM = 506
 
     def __init__(self, startup_progress=None):
         super().__init__()
@@ -4536,16 +4542,15 @@ class TaskAssistantWindow(QMainWindow):
         self.repeat_count_option_card = QFrame(objectName="repeatOptionCard")
         # Keep the outline close to the reference: it ends shortly after
         # the count field and its trailing "clicks" label.
-        self.repeat_count_option_card.setMaximumWidth(420)
         self.repeat_count_option_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        count_row = QHBoxLayout(self.repeat_count_option_card)
+        count_row = QGridLayout(self.repeat_count_option_card)
         self.repeat_count_row = count_row
         count_row.setContentsMargins(5, 0, 0, 0)
-        count_row.setSpacing(6)
-        self.repeat_count_mode = QRadioButton("Repeat a set number of times", objectName="repeatModeOption")
-        self.repeat_count_mode.setAccessibleName("Repeat a set number of times")
+        count_row.setHorizontalSpacing(6)
+        count_row.setVerticalSpacing(0)
+        self.repeat_count_mode = QRadioButton(self.REPEAT_COUNT_TEXT, objectName="repeatModeOption")
+        self.repeat_count_mode.setAccessibleName(self.REPEAT_COUNT_TEXT)
         self.repeat_mode_group.addButton(self.repeat_count_mode, 1)
-        count_row.addWidget(self.repeat_count_mode, 1)
         self.repeat_count_field = ModernSpinBox(objectName="repeatCountField")
         self.repeat_count_field.setRange(1, 10000000)
         self.repeat_count_field.setValue(100)
@@ -4554,17 +4559,13 @@ class TaskAssistantWindow(QMainWindow):
         # Match the reference proportions and leave enough room for the option
         # label; the arrows are part of this 150 px field, not a second box.
         self.repeat_count_field.setFixedWidth(150)
-        count_row.addWidget(self.repeat_count_field)
-        count_row.addStretch(1)
         count_with_unit = QWidget()
         count_with_unit_row = QHBoxLayout(count_with_unit)
+        self.repeat_count_with_unit_row = count_with_unit_row
         count_with_unit_row.setContentsMargins(0, 0, 0, 0)
         count_with_unit_row.setSpacing(8)
-        count_with_unit_row.addWidget(self.repeat_count_option_card)
-        clicks_label = QLabel("clicks", objectName="mutedText")
-        clicks_label.setMinimumWidth(clicks_label.sizeHint().width())
-        count_with_unit_row.addWidget(clicks_label, 0, Qt.AlignmentFlag.AlignVCenter)
         count_with_unit_row.addStretch(1)
+        self.repeat_count_clicks_label = QLabel("clicks", objectName="mutedText")
         repeat_options.addWidget(count_with_unit)
         self.repeat_until_option_card = QFrame(objectName="repeatOptionCard")
         self.repeat_until_option_card.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
@@ -6184,38 +6185,127 @@ class TaskAssistantWindow(QMainWindow):
         layout.addWidget(clip)
         self.monitor_containers.append(clip)
 
+    def _arrange_repeat_count_card(self, stacked):
+        """Place the count field beside or below its radio label."""
+        if getattr(self, "_repeat_options_stacked", None) == stacked:
+            return
+        self._repeat_options_stacked = stacked
+        count_row = self.repeat_count_row
+        outer_row = self.repeat_count_with_unit_row
+        clicks_label = self.repeat_count_clicks_label
+        for widget in (
+            self.repeat_count_mode,
+            self.repeat_count_field,
+            clicks_label,
+            self.repeat_count_option_card,
+        ):
+            count_row.removeWidget(widget)
+            outer_row.removeWidget(widget)
+        if stacked:
+            self.repeat_count_mode.setText(self.REPEAT_COUNT_STACKED_TEXT)
+            count_row.setContentsMargins(5, 2, 5, 5)
+            count_row.setHorizontalSpacing(6)
+            count_row.setVerticalSpacing(4)
+            count_row.addWidget(self.repeat_count_mode, 0, 0, 1, 2)
+            count_row.addWidget(self.repeat_count_field, 1, 0)
+            count_row.addWidget(
+                clicks_label,
+                1,
+                1,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            )
+            count_row.setColumnStretch(0, 0)
+            count_row.setColumnStretch(1, 1)
+            outer_row.insertWidget(0, self.repeat_count_option_card)
+        else:
+            self.repeat_count_mode.setText(self.REPEAT_COUNT_TEXT)
+            count_row.setContentsMargins(5, 0, 0, 0)
+            count_row.setHorizontalSpacing(6)
+            count_row.setVerticalSpacing(0)
+            count_row.addWidget(self.repeat_count_mode, 0, 0)
+            count_row.addWidget(self.repeat_count_field, 0, 1)
+            count_row.setColumnStretch(0, 1)
+            count_row.setColumnStretch(1, 0)
+            outer_row.insertWidget(0, self.repeat_count_option_card)
+            outer_row.insertWidget(
+                1, clicks_label, 0, Qt.AlignmentFlag.AlignVCenter
+            )
+        count_row.invalidate()
+
     def _refresh_repeat_option_widths(self):
         """Match the repeat option cards to the styled radio label's width."""
-        if not hasattr(self, "repeat_count_mode"):
+        if not hasattr(self, "repeat_count_mode") or not hasattr(
+            self, "repeat_count_clicks_label"
+        ):
             return
         for widget in (
             self.repeat_count_mode,
             self.repeat_count_field,
             self.repeat_count_option_card,
+            self.repeat_count_clicks_label,
+            self.repeat_until_option_card,
         ):
             widget.ensurePolished()
+        clicks_label = self.repeat_count_clicks_label
+        clicks_label.setMinimumWidth(clicks_label.sizeHint().width())
+        clicks_width = clicks_label.sizeHint().width()
         count_row = self.repeat_count_row
-        count_margins = count_row.contentsMargins()
+        field_width = self.repeat_count_field.minimumWidth()
+        horizontal_spacing = count_row.horizontalSpacing()
+        # Measure the single-line layout first so the visible text does not
+        # affect the breakpoint decision.
+        self.repeat_count_mode.setText(self.REPEAT_COUNT_TEXT)
+        self.repeat_count_mode.ensurePolished()
         radio_width = max(
             self.repeat_count_mode.sizeHint().width(),
             self.repeat_count_mode.fontMetrics().horizontalAdvance(
-                self.repeat_count_mode.text()
+                self.REPEAT_COUNT_TEXT
             )
             + 14
             + 10
             + 24,
         )
-        repeat_option_width = min(
-            440,
+        horizontal_option_width = (
             radio_width
-            + self.repeat_count_field.minimumWidth()
-            + count_row.spacing()
-            + count_margins.left()
-            + count_margins.right()
-            + 2,
+            + field_width
+            + horizontal_spacing
+            + 5
+            + 2
         )
+        horizontal_total = (
+            horizontal_option_width
+            + self.repeat_count_with_unit_row.spacing()
+            + clicks_width
+        )
+        stacked = horizontal_total > self.REPEAT_OPTION_COMPACT_ROOM
+        if stacked:
+            self.repeat_count_mode.setText(self.REPEAT_COUNT_STACKED_TEXT)
+            self.repeat_count_mode.ensurePolished()
+            stacked_radio_width = max(
+                self.repeat_count_mode.sizeHint().width(),
+                max(
+                    self.repeat_count_mode.fontMetrics().horizontalAdvance(line)
+                    for line in self.REPEAT_COUNT_STACKED_TEXT.splitlines()
+                )
+                + 14
+                + 10
+                + 24,
+            )
+            repeat_option_width = (
+                max(
+                    stacked_radio_width,
+                    field_width + horizontal_spacing + clicks_width,
+                )
+                + 5
+                + 5
+                + 2
+            )
+        else:
+            repeat_option_width = horizontal_option_width
+        self._arrange_repeat_count_card(stacked)
         self.repeat_count_option_card.setFixedWidth(repeat_option_width)
         self.repeat_until_option_card.setFixedWidth(repeat_option_width)
+        self.repeat_count_option_card.updateGeometry()
 
     def _repeat_mode_changed(self, checked):
         self.repeat_count_field.setEnabled(True)
