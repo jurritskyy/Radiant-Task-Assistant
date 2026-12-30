@@ -223,16 +223,22 @@ class ResponsiveLayoutTests(unittest.TestCase):
                 window.repeat_count_clicks_label.parentWidget(), option_card
             )
             self._assert_content_fits(window, "Autoclicker")
+        with patch.object(
+            qt.TaskAssistantWindow, "REPEAT_OPTION_COMPACT_ROOM", 100000
+        ):
+            window._refresh_repeat_option_widths()
+            self.app.processEvents()
+            self.assertFalse(window._repeat_options_stacked)
+            self.assertEqual(
+                window.repeat_count_mode.text(), "Repeat a set number of times"
+            )
+            self.assertIsNot(
+                window.repeat_count_clicks_label.parentWidget(),
+                window.repeat_count_option_card,
+            )
+            self._assert_content_fits(window, "Autoclicker")
         window._refresh_repeat_option_widths()
         self.app.processEvents()
-        self.assertFalse(window._repeat_options_stacked)
-        self.assertEqual(
-            window.repeat_count_mode.text(), "Repeat a set number of times"
-        )
-        self.assertIsNot(
-            window.repeat_count_clicks_label.parentWidget(),
-            window.repeat_count_option_card,
-        )
         self._assert_content_fits(window, "Autoclicker")
 
     def test_resizing_back_to_wide_restores_side_by_side_layout(self):
