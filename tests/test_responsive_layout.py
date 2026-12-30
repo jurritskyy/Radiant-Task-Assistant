@@ -71,18 +71,44 @@ class ResponsiveLayoutTests(unittest.TestCase):
                 if not child.isVisible():
                     continue
                 child_minimum = child.minimumSizeHint().width()
-                if child_minimum <= content.width():
-                    continue
                 text = ""
                 if hasattr(child, "text") and callable(getattr(child, "text")):
                     text = str(child.text())[:60]
-                offenders.append(
-                    (child_minimum, child.metaObject().className(), child.objectName(), text)
-                )
+                if child_minimum > content.width():
+                    offenders.append(
+                        (child_minimum, child.metaObject().className(), child.objectName(), text)
+                    )
             offenders.sort(reverse=True)
+            diagnostics = []
+            for child in content.findChildren(QWidget):
+                if not child.isVisible():
+                    continue
+                child_minimum = child.minimumSizeHint().width()
+                if child_minimum < 100:
+                    continue
+                text = ""
+                if hasattr(child, "text") and callable(getattr(child, "text")):
+                    text = str(child.text())[:32]
+                parent_name = (
+                    child.parentWidget().objectName()
+                    if child.parentWidget() is not None else ""
+                )
+                diagnostics.append(
+                    (
+                        child_minimum,
+                        child.sizeHint().width(),
+                        child.width(),
+                        child.metaObject().className(),
+                        child.objectName(),
+                        parent_name,
+                        text,
+                    )
+                )
+            diagnostics.sort(reverse=True)
             self.fail(
                 f"{tab_name} content needs {minimum}px but is {content.width()}px wide; "
-                f"widest widgets: {offenders[:8]}"
+                f"widest widgets: {offenders[:8]}; "
+                f"layout: {diagnostics[:18]}"
             )
         self.assertLessEqual(content.layout().minimumSize().width(), content.width())
         self.assertLessEqual(content.width(), scroll.viewport().width())
