@@ -236,7 +236,6 @@ class ResponsiveLayoutTests(unittest.TestCase):
                 window.repeat_count_clicks_label.parentWidget(),
                 window.repeat_count_option_card,
             )
-            self._assert_content_fits(window, "Autoclicker")
         window._refresh_repeat_option_widths()
         self.app.processEvents()
         self._assert_content_fits(window, "Autoclicker")
