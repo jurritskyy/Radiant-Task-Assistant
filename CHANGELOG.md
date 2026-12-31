@@ -33,6 +33,8 @@ Release notes for Radiant Task Assistant. Versions before 1.0.0 were private dev
 
 ### Reliability
 
+- Stops the desk task-step HUD (**Current task step: Open email**) from classifying an open dialogue card as desk work, so a walking errand such as shredding is never accepted with **On it** when the fast pass misses its request line. With the card body unreadable, the task stays untouched until a focused read identifies it, and the task-step rescue no longer fires while a dialogue card is on screen.
+- Keeps anti-idle effective when the pointer is not over the captured Roblox display (another monitor, the menu bar, or outside the primary display bounds): the nudge now wiggles inside the game's display and then restores the cursor, instead of moving the pointer wherever it happened to sit, so Roblox actually receives the movement and the session is not disconnected for idling.
 - Keeps the computer awake while scanning so system sleep cannot freeze the scanner or drop the game connection.
 - Restart gives an in-flight scan a short grace period and then relaunches without waiting for slow OCR to finish, so the Restart button cannot hang behind a stalled scan cycle.
 - Pauses Autoclicker and Macro Recorder input while RTA is focused. The autoclicker pauses without advancing its run, macro recording ignores input aimed at RTA, and macro playback pauses, releases held inputs, excludes paused time, and resumes when focus returns to the game.

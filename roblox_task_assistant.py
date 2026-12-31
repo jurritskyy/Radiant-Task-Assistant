@@ -524,17 +524,45 @@ def is_positive(text: str) -> bool:
     return False
 
 
+def _is_task_step_hud_line(line: OCRLine) -> bool:
+    """Return whether a line is the game's task-step HUD, not the dialogue card."""
+    text = norm(line.text)
+    return "task step" in text or "current task step" in text
+
+
+def snapshot_shows_dialogue(lines: list[OCRLine]) -> bool:
+    """Return whether grouped OCR lines include a sender or reply button."""
+    return any(
+        any(marker in norm(line.text) for marker in DIALOGUE_MARKERS)
+        or _looks_like_reply(line)
+        for line in lines
+    )
+
+
 def classify_snapshot_text(snapshot: OCRSnapshot) -> str:
     """Classify a snapshot, retrying with the engine's runner-up readings.
 
     The recognizer's top guess for a small or faint line can garble the one
     word that identifies the task ("restart" as "res tart"). Substituting a
     word with its runner-up reading costs nothing and recovers those lines.
+
+    The task-step HUD ("Current task step: Open email") stays on screen above
+    an open dialogue card and classifies as desk on its own. Letting it decide
+    would accept a walking request such as shredding whenever the fast pass
+    missed the request line, so HUD lines only classify a frame that has no
+    other readable text.
     """
-    category = classify_task(snapshot.text)
+    lines = group_words_into_lines(snapshot.words, 8)
+    content_lines = [line for line in lines if not _is_task_step_hud_line(line)]
+    if content_lines:
+        lines = content_lines
+        text = "\n".join(line.text for line in lines)
+    else:
+        text = snapshot.text
+    category = classify_task(text)
     if category != "unknown":
         return category
-    for line in group_words_into_lines(snapshot.words, 8):
+    for line in lines:
         if not any(word.alternatives for word in line.words):
             continue
         for reading in line.readings()[1:]:
@@ -1774,7 +1802,15 @@ class TaskAssistant:
         return image
 
     def maybe_nudge_idle(self):
-        """Reset Roblox's idle timer with a one-pixel pointer move."""
+        """Reset Roblox's idle timer with a tiny pointer wiggle over the game.
+
+        The wiggle has to reach Roblox's own window. Moving the cursor where it
+        happens to sit (another monitor, the menu bar, or outside the primary
+        display bounds) never reaches the game, so its idle timer kept running
+        and the session was disconnected after 20 minutes. When the cursor is
+        not over the captured Roblox display, nudge inside that display instead
+        and put the cursor back where it was.
+        """
         if not self.get_automatic():
             return
         now = time.monotonic()
@@ -1785,11 +1821,22 @@ class TaskAssistant:
             self.idle_nudge_logged = True
             self.emit("Anti-idle enabled: nudging the pointer every 4 minutes while scanning.")
         try:
-            x, y = self.input_backend.pointer_position()
+            origin_x, origin_y = self.input_backend.pointer_position()
             bounds = self.input_backend.bounds()
-            target_x = nudge_pointer_target(x, y, bounds)
+            area = self.capture_rect or bounds
+            left, top, right, bottom = area
+            if left <= origin_x < right and top <= origin_y < bottom:
+                target_x = nudge_pointer_target(origin_x, origin_y, area)
+                if target_x is not None and self.move_pointer(target_x, origin_y):
+                    self.move_pointer(origin_x, origin_y)
+                return
+            if right - left <= 2 or bottom - top <= 2:
+                return
+            x = left + (right - left) // 2
+            y = top + (bottom - top) // 2
+            target_x = nudge_pointer_target(x, y, area)
             if target_x is not None and self.move_pointer(target_x, y):
-                self.move_pointer(x, y)
+                self.move_pointer(origin_x, origin_y)
         except Exception:
             pass
 
@@ -3245,7 +3292,9 @@ class TaskAssistant:
                         if self.stop_event.is_set():
                             break
                         scan.category = classify_snapshot_text(scan.snapshot)
-                        if scan.category == "unknown":
+                        if scan.category == "unknown" and not snapshot_shows_dialogue(
+                            group_words_into_lines(scan.snapshot.words, 8)
+                        ):
                             try:
                                 task_step = read_screen(
                                     image, roi=TASK_STEP_ROI, timeout=1.2,
@@ -3265,7 +3314,7 @@ class TaskAssistant:
                                     image, roi=DIALOGUE_FALLBACK_ROI, timeout=1.6,
                                     psm=6, max_width=1900,
                                 )
-                                dialogue_category = classify_task(dialogue_scan.text)
+                                dialogue_category = classify_snapshot_text(dialogue_scan)
                                 if dialogue_category != "unknown":
                                     scan.snapshot = dialogue_scan
                                     scan.category = dialogue_category

@@ -126,6 +126,55 @@ class ShortCardResponseTests(unittest.TestCase):
         self.assertEqual(point[2], "Can't do it!")
         self.assertTrue(rta.is_walking_dismissal("Cant do it!"))
 
+    def test_task_step_hud_does_not_override_an_open_dialogue_card(self):
+        # Fast OCR often misses the small task line but still reads the
+        # task-step HUD and the reply buttons. The HUD alone classifies as
+        # desk, which used to accept a shred request with "On it".
+        snap = snapshot(
+            task_line("Current task step: Open email", 0.16)
+            + sender()
+            + reply_line("On it", 0.38)
+            + reply_line("Can't do it!", 0.42),
+            VISION_ROI,
+        )
+        full_text = "\n".join(
+            line.text for line in rta.group_words_into_lines(snap.words, 15)
+        )
+        self.assertEqual(rta.classify_task(full_text), "desk")
+        self.assertEqual(rta.classify_snapshot_text(snap), "unknown")
+
+    def test_shred_card_with_task_step_hud_classifies_as_walking(self):
+        snap = snapshot(
+            task_line("Current task step: Open email", 0.16)
+            + sender()
+            + task_line("can you shred them", 0.34)
+            + reply_line("On it", 0.38)
+            + reply_line("Can't do it!", 0.42),
+            VISION_ROI,
+        )
+        self.assertEqual(rta.classify_snapshot_text(snap), "walking")
+        point = rta.find_response(snap, "walking", min_confidence=8)
+        self.assertIsNotNone(point)
+        self.assertEqual(point[2], "Can't do it!")
+
+    def test_desk_card_with_task_step_hud_still_classifies_as_desk(self):
+        snap = snapshot(
+            task_line("Current task step: Open email", 0.16)
+            + sender()
+            + task_line("Please restart the PC", 0.34)
+            + reply_line("On it", 0.38),
+            VISION_ROI,
+        )
+        self.assertEqual(rta.classify_snapshot_text(snap), "desk")
+
+    def test_task_step_hud_alone_without_a_card_still_classifies(self):
+        words = task_line("Current task step: Open email", 0.16)
+        snap = snapshot(words, VISION_ROI)
+        snap.text = "\n".join(
+            line.text for line in rta.group_words_into_lines(words, 15)
+        )
+        self.assertEqual(rta.classify_snapshot_text(snap), "desk")
+
     def test_short_copy_shortcut(self):
         snap = snapshot(
             sender()

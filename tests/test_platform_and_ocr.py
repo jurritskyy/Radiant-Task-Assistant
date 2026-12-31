@@ -733,6 +733,25 @@ class TaskAssistantBackendTests(unittest.TestCase):
         assistant.maybe_nudge_idle()
         self.assertEqual(input_backend.moves, [])
 
+    def test_idle_nudge_wiggles_inside_captured_display_when_cursor_is_elsewhere(self):
+        input_backend = FakeInputBackend(position=(-50, 20), bounds=(0, 0, 1920, 1080))
+        assistant = make_assistant(input_backend=input_backend, automatic=True)
+        assistant.capture_rect = (0, 0, 1920, 1080)
+        assistant.last_idle_nudge = time.monotonic() - rta.IDLE_NUDGE_SECONDS - 1
+        assistant.maybe_nudge_idle()
+        # Center of the captured display, one pixel across, then the cursor
+        # returns to where the user left it.
+        self.assertEqual(input_backend.moves, [(961, 540), (-50, 20)])
+        self.assertEqual(input_backend.position, (-50, 20))
+
+    def test_idle_nudge_from_outside_primary_bounds_uses_desktop_area(self):
+        input_backend = FakeInputBackend(position=(150, 20), bounds=(0, 0, 100, 100))
+        assistant = make_assistant(input_backend=input_backend, automatic=True)
+        assistant.last_idle_nudge = time.monotonic() - rta.IDLE_NUDGE_SECONDS - 1
+        assistant.maybe_nudge_idle()
+        self.assertEqual(input_backend.moves, [(51, 50), (150, 20)])
+        self.assertEqual(input_backend.position, (150, 20))
+
     def test_click_maps_negative_origin_monitor_rect(self):
         image = np.zeros((1080, 1920, 3), dtype=np.uint8)
         snapshot = rta.OCRSnapshot(
