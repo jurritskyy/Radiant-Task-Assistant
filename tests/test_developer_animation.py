@@ -168,7 +168,7 @@ class DeveloperControlsAnimationTests(unittest.TestCase):
         QTest.qWait(450)
         autoclick_clip = window.autoclick_log_clip
         self.assertTrue(autoclick_clip.isVisible())
-        window.open_tab("Desk Assistant")
+        window.open_tab("Job Assistant")
         self.app.processEvents()
         QTest.qWait(450)
 

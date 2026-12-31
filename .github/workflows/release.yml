@@ -211,9 +211,10 @@ jobs:
     runs-on: ubuntu-latest
     needs: [prepare-release, macos, windows]
     steps:
+      # Read the Changelog from the commit this run built (the tag on a tag
+      # push, main on a re-dispatch) so the notes match the shipped build even
+      # when a release is rebuilt from newer commits than its tag.
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ env.RELEASE_TAG }}
       - name: Fill in release notes from the Changelog
         run: |
           python3 - <<'PY'

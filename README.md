@@ -4,13 +4,13 @@
   <img src="assets/RTA-transparent.png" alt="RTA logo" width="180">
 </p>
 
-**Radiant Task Assistant (RTA)** is a desktop helper for the Roblox game **Southwest Florida**. It watches the screen for supported job tasks, and includes separate **Autoclicker** and **Macro Recorder** tools for keyboard and mouse input. The Desk Assistant rules are specific to Southwest Florida; the Autoclicker and Macro Recorder are general-purpose tools.
+**Radiant Task Assistant (RTA)** is a desktop helper for the Roblox game **Southwest Florida**. It watches the screen for supported job tasks, and includes separate **Autoclicker** and **Macro Recorder** tools for keyboard and mouse input. The Job Assistant rules are specific to Southwest Florida; the Autoclicker and Macro Recorder are general-purpose tools.
 
 > **Use responsibly:** RTA is an unofficial helper and is not affiliated with Roblox Corporation. Automation may violate the game's rules and put your account at risk, so supervise it while it runs. Screen reading stays on your computer; the only network activity is optional update checks against GitHub releases.
 
 ## How it works
 
-### Desk Assistant
+### Job Assistant
 
 - **Finding tasks:** RTA scans the play area below the HUD for supported desk requests and labelled E prompts. It remembers where it found a prompt so later scans are faster, and falls back to a full-area scan when a cached crop misses.
 - **AFK mode:** Turn on **AFK mode** when the camera stays still. RTA checks cached monitor and phone prompt crops first, then falls back to a full-area scan if neither matches. A successful full scan refreshes the cached crops.

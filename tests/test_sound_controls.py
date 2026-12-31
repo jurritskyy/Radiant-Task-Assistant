@@ -100,7 +100,7 @@ class SoundAnimationLayoutTests(unittest.TestCase):
             window = qt.TaskAssistantWindow()
         window.resize(900, 720)
         window.show()
-        window.open_tab("Desk Assistant")
+        window.open_tab("Job Assistant")
         self.app.processEvents()
         QTest.qWait(300)
         self.addCleanup(self._close, window)

@@ -88,7 +88,7 @@ To build locally, run `build_macos_app.command` to create `dist/Radiant Task Ass
 
 ## How it works
 
-### Desk Assistant
+### Job Assistant
 
 - **Task detection:** Apple Vision performs fast full-frame scans of the play area below the HUD and re-reads focused task-card and reply crops with its accurate model. Tesseract is a throttled fallback. RTA captures the display that holds the Roblox window, so secondary monitors work too. It remembers where it found a prompt so later scans are faster, and rescans the full play area when a cached crop misses. AFK mode checks cached monitor and phone crops first. The packaged app includes the Apple Vision helper, so no Swift command line tools are needed; source runs compile the helper in the background and use Tesseract while it builds.
 - **Desk requests:** PC restarts, payment and checkout checks, chargebacks, merchant onboarding reminders, and receipt resends are handled at the desk. RTA selects a clearly positive reply, makes one quick scan for the task's E prompt, then sends the expected E hold even if the changing label is unreadable. At the desk it still requires a supported **Answer Call** or **Answer Email** prompt before opening the next request.

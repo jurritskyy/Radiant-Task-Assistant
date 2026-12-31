@@ -2,7 +2,7 @@
 
 Release notes for Radiant Task Assistant. Versions before 1.0.0 were private development builds; see [Pre-release history](CHANGELOG-PRE-RELEASE.md) for the detailed notes.
 
-## 1.1.0 — Faster scanning, one-click setup, app themes, and a consistent interface (2026-12-30)
+## 1.1.0 — Faster scanning, one-click setup, app themes, and a consistent interface (2026-12-31)
 
 ### Faster scanning
 
@@ -49,7 +49,10 @@ Release notes for Radiant Task Assistant. Versions before 1.0.0 were private dev
 
 ### Interface
 
+- Renames the Desk Assistant tab to **Job Assistant**, since it handles all supported Southwest Florida job tasks, not only desk tasks.
+- Adds a collapsible work-in-progress **Job** selector to the Job Assistant tab, showing the current job when closed: **Fintech** is available now, and **Edy's Guns & Ammo** is listed as coming soon.
 - Adds **Theme** in the tab bar with seven presets: **Amethyst** (the original violet look, still the default), **Quartz** (light), **Obsidian** (soft charcoal black), **Onyx** (true black), **Ruby**, **Jade**, and **Sapphire**. Choosing a theme previews it live across the window, dialogs, startup screen and custom-painted controls; **Cancel** restores the previous theme, and the saved choice is remembered for the next launch. Amethyst is marked **DEFAULT**.
+- Theme changes dissolve instead of cutting: the previous look is held in a snapshot that fades out over the restyled window, theme picker included, so previewing, applying and cancelling all crossfade, and quick successive picks chain without flashing. The selector's swatch cards fade their hover outline and selected ring in and out rather than snapping them on, and the fade ignores mouse events so the picker stays clickable throughout.
 - Quartz uses dark stars on its light backdrop, translucent surfaces that let the starfield show through, and neutral grey action buttons, while Quartz, Obsidian and Onyx each get a logo mark that stays legible against their background. Onyx gets white stars.
 - Shows detailed pre-1.0 history on its own page, opened from the Changelog's Pre-release history link, with the full notes bundled in `CHANGELOG-PRE-RELEASE.md`.
 - Adds a randomized field of 240 background stars that changes on every launch, with noticeable gentle brightness swings. The startup splash gets its own twinkling starfield, pulsing logo glow, and smooth progress bar tied to real startup stages, with at least 1.4 seconds on screen.
@@ -65,7 +68,7 @@ Release notes for Radiant Task Assistant. Versions before 1.0.0 were private dev
 - Gives the header uptime clocks fixed-width tabular digits so they do not jitter every second, and keeps Sound effects cards closed on inactive tabs when SFX is turned off.
 - Fixes the header status pill clipping the end of **Recording**, and keeps the page from scrolling to the bottom when starting or stopping the autoclicker or scan controls. The autoclicker header clock keeps accumulating across runs and resets only from the timer badge.
 - Recalculates cards, scroll content, and scrollbar ranges on every animation frame, so enabling Developer tools and toggling Activation SFX resize smoothly without chunking or a final snap.
-- The header timer badge is clickable and shows a **↺** icon. Click it (or focus it and press Enter or Space) to reset the active tab's clock, including Desk Assistant and Macro Recorder. The Autoclicker clock still resets when a run starts or stops.
+- The header timer badge is clickable and shows a **↺** icon. Click it (or focus it and press Enter or Space) to reset the active tab's clock, including Job Assistant and Macro Recorder. The Autoclicker clock still resets when a run starts or stops.
 - Adds tactile motion across the interface: buttons fade in a hover sheen, dip on press, and ripple from the click point; switching tabs pulses the newly active tab; guide toggles rotate a chevron and crossfade their label; spinbox arrows and dropdown chevrons animate between states; pill switches, repeat-mode switches, the volume slider handle, and the header timer badge respond with hover and press transitions.
 - Keeps the Current Activity panel compact below the Start and Stop buttons, gives it a little extra breathing room with the message centered vertically, and removes the text offset that made new activity messages jump between positions while fading in.
 - Builds the Autoclicker and Macro Recorder pages during startup and pauses the starfield during page transitions, so switching tabs stays smooth.

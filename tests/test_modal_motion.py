@@ -223,7 +223,7 @@ class ModalMotionTests(unittest.TestCase):
                 for button in dialog.findChildren(qt.ThemeSwatchButton)
                 if button._theme.key == "quartz"
             ).click()
-            find_button(dialog, "Done").click()
+            find_button(dialog, "Apply").click()
             return dialog.result()
 
         with patch.object(qt.InWindowDialog, "exec", fake_done):

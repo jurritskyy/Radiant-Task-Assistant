@@ -1,6 +1,6 @@
 # Radiant Task Assistant on Windows
 
-The **Desk Assistant** is a desktop helper for supported desk tasks and labelled E prompts in the Roblox game **Southwest Florida**. It includes separate **Autoclicker** and **Macro Recorder** tools on their own tabs. RTA is an unofficial helper and is not affiliated with Roblox Corporation; automation may violate the game's rules and risk your account, so supervise it while it runs. Screen reading happens locally on your PC; the only network activity is optional update checks against GitHub releases.
+**Radiant Task Assistant (RTA)** is a desktop helper for supported job tasks and labelled E prompts in the Roblox game **Southwest Florida**. It includes separate **Autoclicker** and **Macro Recorder** tools on their own tabs. RTA is an unofficial helper and is not affiliated with Roblox Corporation; automation may violate the game's rules and risk your account, so supervise it while it runs. Screen reading happens locally on your PC; the only network activity is optional update checks against GitHub releases.
 
 ## Requirements
 
@@ -57,7 +57,7 @@ To build locally, run `build_windows.bat`. It creates a portable app folder at `
 
 ## Screen reading and input on Windows
 
-### Desk Assistant
+### Job Assistant
 
 - **Task detection:** Built-in Windows OCR performs fast full-frame scans of the play area below the HUD and re-reads focused task-card and reply crops with a larger, more detailed image. Tesseract is a throttled fallback. RTA remembers where it found a prompt so later scans are faster, and rescans the full play area when a cached crop misses. AFK mode checks cached monitor and phone crops first.
 - **Desk requests:** PC restarts, payment and checkout checks, chargebacks, merchant onboarding reminders, and receipt resends are handled at the desk. RTA selects a clearly positive reply, makes one quick scan for the task's E prompt, then sends the expected E hold even if the changing label is unreadable. At the desk it still requires a supported **Answer Call** or **Answer Email** prompt before opening the next request.
@@ -85,7 +85,7 @@ To build locally, run `build_windows.bat`. It creates a portable app folder at `
 - Clicks use Windows `SendInput` in absolute virtual-desktop coordinates: RTA moves the pointer, confirms it with `GetCursorPos`, hovers briefly, confirms the cursor stayed on the reply, then clicks. E is sent by scan code and released if Roblox loses focus.
 - Windows silently blocks synthetic input from a normal app to an elevated app (UIPI). Before clicking or holding E, RTA detects the elevation mismatch and offers to restart itself as administrator so both apps run at the same privilege level.
 - Keep Roblox and RTA in the same interactive desktop session. Windows secure desktops such as UAC prompts and lock screens cannot be captured or controlled.
-- Global shortcut recording uses `pynput`. Switching tabs clears cached scan regions and retry state so scanning starts fresh when you return to the Desk Assistant.
+- Global shortcut recording uses `pynput`. Switching tabs clears cached scan regions and retry state so scanning starts fresh when you return to the Job Assistant.
 - The scanner relies on the built-in Windows OCR language pack (normally English). If Windows OCR is unavailable, RTA falls back to Tesseract.
 - Click the **↺** header timer to reset the active tab's clock (or focus it and press Enter or Space). Starting or stopping the autoclicker resets its clock too.
 
@@ -96,7 +96,7 @@ To build locally, run `build_windows.bat`. It creates a portable app folder at `
 
 ## Safety and use
 
-Start with **Automatic actions** turned off to review detections. Turn it on only when you want the app to click or send keys. Keep Roblox in the foreground while the Desk Assistant is running; it waits instead of acting when another app is active.
+Start with **Automatic actions** turned off to review detections. Turn it on only when you want the app to click or send keys. Keep Roblox in the foreground while the Job Assistant is running; it waits instead of acting when another app is active.
 
 **Fintech tip:** prefer desk tasks. After a task completes and its green confirmation clears, sit at a different second-floor desk to get a new task immediately instead of waiting at the same one.
 

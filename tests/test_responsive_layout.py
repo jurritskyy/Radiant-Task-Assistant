@@ -59,7 +59,7 @@ class ResponsiveLayoutTests(unittest.TestCase):
         QTest.qWait(120)
 
     def _scroll_for(self, window, tab_name):
-        return window.main_scroll if tab_name == "Desk Assistant" else window.tab_scrolls[tab_name]
+        return window.main_scroll if tab_name == "Job Assistant" else window.tab_scrolls[tab_name]
 
     def _assert_content_fits(self, window, tab_name):
         scroll = self._scroll_for(window, tab_name)
@@ -122,7 +122,7 @@ class ResponsiveLayoutTests(unittest.TestCase):
         window.resize(400, 300)
         self.app.processEvents()
         self.assertEqual((window.width(), window.height()), (640, 480))
-        for tab_name in ("Desk Assistant", "Autoclicker", "Macro Recorder"):
+        for tab_name in ("Job Assistant", "Autoclicker", "Macro Recorder"):
             window.open_tab(tab_name)
             self.app.processEvents()
             QTest.qWait(420)
@@ -132,10 +132,10 @@ class ResponsiveLayoutTests(unittest.TestCase):
         window = self._window()
         self._shrink_to_compact(window)
 
-        window.open_tab("Desk Assistant")
+        window.open_tab("Job Assistant")
         self.app.processEvents()
         QTest.qWait(420)
-        self._assert_content_fits(window, "Desk Assistant")
+        self._assert_content_fits(window, "Job Assistant")
         note = next(
             label for label in window.log_card.findChildren(QLabel)
             if label.text() == "Keep Roblox in front for actions"
@@ -186,7 +186,7 @@ class ResponsiveLayoutTests(unittest.TestCase):
         self.assertEqual(theme.objectName(), "navThemeButton")
         self.assertEqual(theme.text(), "Theme")
         self.assertTrue(theme.isVisible())
-        tab = window.tab_buttons["Desk Assistant"]
+        tab = window.tab_buttons["Job Assistant"]
         self.assertLess(theme.height(), tab.height())
         self.assertGreater(theme.geometry().left(), tab.geometry().right())
         self.assertEqual(len(window.footer_rows), 3)

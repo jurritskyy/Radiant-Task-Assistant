@@ -754,9 +754,10 @@ class AnimatedButton(QPushButton):
 class ChevronToggleButton(AnimatedButton):
     """Expand/collapse button whose chevron rotates and label crossfades."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, target_name="guide"):
         super().__init__("", objectName="textButton", parent=parent)
         self._expanded = False
+        self._target_name = target_name
         self._reveal = 0.0
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._animation = QPropertyAnimation(self, b"revealProgress", self)
@@ -765,7 +766,7 @@ class ChevronToggleButton(AnimatedButton):
         self._sync_guide_accessibility()
 
     def _sync_guide_accessibility(self):
-        label = "Collapse guide" if self._expanded else "Expand guide"
+        label = f"{'Collapse' if self._expanded else 'Expand'} {self._target_name}"
         self.setAccessibleName(label)
         self.setToolTip(label)
 
@@ -3030,15 +3031,95 @@ class UptimeBadge(QLabel):
         super().keyPressEvent(event)
 
 
+class ThemeTransitionOverlay(QWidget):
+    """Crossfades a snapshot of the old theme over the restyled window.
+
+    A theme switch is one synchronous stylesheet swap, so on its own it cuts
+    straight from one palette to the next. Holding the previous frame on top
+    and fading it out turns that cut into a short dissolve. The snapshot is
+    taken through the window, so the theme picker dialog dissolves with
+    everything else, and grabbing while an earlier fade is still running makes
+    rapid switching chain smoothly instead of flashing. Mouse events pass
+    straight through, so the picker stays clickable mid-fade.
+    """
+
+    FADE_MS = 260
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.setObjectName("themeTransition")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._snapshot = QPixmap()
+        self._opacity = 0.0
+        self._animation = QPropertyAnimation(self, b"snapshotOpacity", self)
+        self._animation.setEasingCurve(QEasingCurve.Type.InOutQuad)
+        self._animation.finished.connect(self._finish)
+
+    def _get_opacity(self):
+        return self._opacity
+
+    def _set_opacity(self, value):
+        self._opacity = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    snapshotOpacity = Property(float, _get_opacity, _set_opacity)
+
+    def hold(self, snapshot):
+        """Freeze the current frame on top before the new theme is applied."""
+        self._animation.stop()
+        self._snapshot = snapshot
+        self._opacity = 1.0
+        self.setGeometry(self.parentWidget().rect())
+        self.show()
+        self.raise_()
+        self.update()
+
+    def release(self):
+        """Fade the held frame out to reveal the new theme underneath."""
+        self._animation.stop()
+        self._animation.setDuration(max(1, round(self.FADE_MS * self._opacity)))
+        self._animation.setStartValue(self._opacity)
+        self._animation.setEndValue(0.0)
+        self._animation.start()
+
+    def _finish(self):
+        self.hide()
+        self._snapshot = QPixmap()
+
+    def paintEvent(self, _event):
+        if self._snapshot.isNull() or self._opacity <= 0.0:
+            return
+        parent = self.parentWidget()
+        if parent is not None and self.size() != parent.size():
+            self.setGeometry(parent.rect())
+        painter = QPainter(self)
+        painter.setOpacity(self._opacity)
+        painter.drawPixmap(
+            QRectF(self.rect()), self._snapshot, QRectF(self._snapshot.rect())
+        )
+        painter.end()
+
+
 class ThemeSwatchButton(QPushButton):
     """Selectable preview card for one app theme."""
 
     CARD_WIDTH = 250
     CARD_HEIGHT = 96
+    HOVER_MS = 160
+    SELECT_MS = 220
 
     def __init__(self, theme, parent=None):
         super().__init__(parent)
         self._theme = theme
+        self._hover_level = 0.0
+        self._selection_level = 0.0
+        self._hover_animation = QPropertyAnimation(self, b"hoverLevel", self)
+        self._hover_animation.setDuration(self.HOVER_MS)
+        self._hover_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._selection_animation = QPropertyAnimation(self, b"selectionLevel", self)
+        self._selection_animation.setDuration(self.SELECT_MS)
+        self._selection_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
         self.is_default = theme.key == rta_theme.DEFAULT_THEME_KEY
         self.setCheckable(True)
         self.setFixedSize(self.CARD_WIDTH, self.CARD_HEIGHT)
@@ -3052,13 +3133,44 @@ class ThemeSwatchButton(QPushButton):
             tooltip += " This is the default theme."
         self.setToolTip(tooltip)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.toggled.connect(self._animate_selection)
+
+    def _get_hover_level(self):
+        return self._hover_level
+
+    def _set_hover_level(self, value):
+        self._hover_level = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    hoverLevel = Property(float, _get_hover_level, _set_hover_level)
+
+    def _get_selection_level(self):
+        return self._selection_level
+
+    def _set_selection_level(self, value):
+        self._selection_level = max(0.0, min(1.0, float(value)))
+        self.update()
+
+    selectionLevel = Property(float, _get_selection_level, _set_selection_level)
+
+    def _animate_selection(self, checked):
+        AnimatedButton._animate_level(
+            self._selection_animation,
+            self._selection_level,
+            1.0 if checked else 0.0,
+            self.SELECT_MS,
+        )
 
     def enterEvent(self, event):
-        self.update()
+        AnimatedButton._animate_level(
+            self._hover_animation, self._hover_level, 1.0, self.HOVER_MS
+        )
         super().enterEvent(event)
 
     def leaveEvent(self, event):
-        self.update()
+        AnimatedButton._animate_level(
+            self._hover_animation, self._hover_level, 0.0, self.HOVER_MS
+        )
         super().leaveEvent(event)
 
     def paintEvent(self, _event):
@@ -3128,11 +3240,23 @@ class ThemeSwatchButton(QPushButton):
 
         ring = QRectF(self.rect()).adjusted(1.1, 1.1, -1.1, -1.1)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        if self.isChecked():
-            painter.setPen(QPen(QColor(theme.accent), 2.2))
+        selection = self._selection_level
+        focus = 1.0 if self.hasFocus() else 0.0
+        outline = max(self._hover_level, focus) * (1.0 - selection)
+        if outline > 0.001:
+            painter.setPen(QPen(rta_theme.qcolor(theme.accent, round(150 * outline)), 1.6))
             painter.drawRoundedRect(ring, 14, 14)
-        elif self.underMouse() or self.hasFocus():
-            painter.setPen(QPen(rta_theme.qcolor(theme.accent, 150), 1.6))
+        if selection > 0.001:
+            # Soft accent bloom behind the ring, so a selection settles in
+            # rather than snapping on with the click.
+            painter.setPen(QPen(rta_theme.qcolor(theme.accent, round(70 * selection)), 5.0))
+            painter.drawRoundedRect(ring, 15, 15)
+            painter.setPen(
+                QPen(
+                    rta_theme.qcolor(theme.accent, round(255 * selection)),
+                    1.4 + 0.8 * selection,
+                )
+            )
             painter.drawRoundedRect(ring, 14, 14)
         painter.end()
 
@@ -3319,6 +3443,8 @@ class TaskAssistantWindow(QMainWindow):
         self.developer_control_cards = []
         self._developer_card_animations = {}
         self._developer_content_animations = {}
+        self.job_expanded = False
+        self._job_animations = {}
         self._restart_fade_animations = {}
         self._visibility_fade_animations = {}
         self.shortcut_rows = []
@@ -3332,7 +3458,7 @@ class TaskAssistantWindow(QMainWindow):
         self.macro_play_hotkey_values = []
         self.macro_play_record_buttons = []
         self.macro_play_hotkey_recording = False
-        self.active_tab_name = "Desk Assistant"
+        self.active_tab_name = "Job Assistant"
         self._relaunching_for_permission_repair = False
         self._scanner_status = "Stopped"
         self.status_badges = []
@@ -3349,7 +3475,7 @@ class TaskAssistantWindow(QMainWindow):
         self._session_started_at = time.monotonic()
         self._uptime_last_sample = self._session_started_at
         self._program_active_seconds = {
-            "Desk Assistant": 0.0,
+            "Job Assistant": 0.0,
             "Autoclicker": 0.0,
             "Macro Recorder": 0.0,
         }
@@ -3433,7 +3559,7 @@ class TaskAssistantWindow(QMainWindow):
         self.shell_layout.setContentsMargins(18, 12, 18, 14)
         self.shell_layout.setSpacing(0)
         self.setCentralWidget(background)
-        self.tab_pages = {"Desk Assistant": root}
+        self.tab_pages = {"Job Assistant": root}
         self.tab_scrolls = {}
         root_layout = QVBoxLayout(root)
         root_layout.setContentsMargins(0, 0, 0, 0)
@@ -3463,7 +3589,7 @@ class TaskAssistantWindow(QMainWindow):
             "Southwest Florida task handling"
         )
         self.shell_layout.addWidget(header)
-        self._add_tab_navigation(self.shell_layout, "Desk Assistant")
+        self._add_tab_navigation(self.shell_layout, "Job Assistant")
         self.shell_layout.addWidget(self.pages, 1)
 
         actions = QHBoxLayout()
@@ -3478,6 +3604,58 @@ class TaskAssistantWindow(QMainWindow):
         actions.addWidget(self.stop_button)
         actions.addStretch(1)
         layout.addLayout(actions)
+
+        self.job_card = self._card(layout)
+        self.job_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.job_card.layout().setContentsMargins(16, 11, 16, 11)
+        self.job_card.layout().setSpacing(6)
+        job_header = QHBoxLayout()
+        job_header.setSpacing(7)
+        job_header.addWidget(QLabel("JOB", objectName="sectionTitle"))
+        self.job_summary = QLabel("Fintech", objectName="strongText")
+        job_header.addWidget(self.job_summary)
+        self.job_wip_badge = QLabel("WIP", objectName="wipBadge")
+        job_header.addWidget(self.job_wip_badge)
+        job_header.addStretch(1)
+        self.job_toggle_button = ChevronToggleButton(target_name="job selector")
+        self.job_toggle_button.clicked.connect(self.toggle_job_selector)
+        job_header.addWidget(self.job_toggle_button)
+        self.job_card.layout().addLayout(job_header)
+
+        self.job_body = QWidget()
+        job_body_layout = QVBoxLayout(self.job_body)
+        job_body_layout.setContentsMargins(0, 2, 0, 0)
+        job_body_layout.setSpacing(6)
+        job_row = QHBoxLayout()
+        job_row.setSpacing(10)
+        self.job_combo = ModernComboBox()
+        self.job_combo.setObjectName("jobCombo")
+        self.job_combo.setAccessibleName("Job")
+        self.job_combo.setFixedHeight(36)
+        self.job_combo.setMinimumWidth(220)
+        self.job_combo.addItem("Fintech", "fintech")
+        self.job_combo.addItem("Edy's Guns & Ammo (coming soon)", "edys-guns-ammo")
+        next_job_item = self.job_combo.model().item(1)
+        if next_job_item is not None:
+            next_job_item.setEnabled(False)
+            next_job_item.setToolTip("Edy's Guns & Ammo support is a work in progress.")
+        self.job_combo.setCurrentIndex(0)
+        self.job_combo.setToolTip(
+            "Job switching is a work in progress. Fintech is the only supported job for now."
+        )
+        self.job_combo.currentIndexChanged.connect(self._job_selection_changed)
+        job_row.addWidget(self.job_combo)
+        job_row.addStretch(1)
+        job_body_layout.addLayout(job_row)
+        job_note = QLabel(
+            "Job switching is coming soon. Fintech is supported now; "
+            "Edy's Guns & Ammo is next.",
+            objectName="mutedText",
+        )
+        job_note.setWordWrap(True)
+        job_body_layout.addWidget(job_note)
+        self.job_body.setVisible(False)
+        self.job_card.layout().addWidget(self.job_body)
 
         self.current_card = self._card(layout, "CURRENT ACTIVITY")
         self.current_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
@@ -3594,7 +3772,7 @@ class TaskAssistantWindow(QMainWindow):
         self.guide_card = self._card(layout)
         self.guide_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         guide_header = QHBoxLayout()
-        guide_header.addWidget(QLabel("HOW THE DESK ASSISTANT WORKS", objectName="sectionTitle"), 1)
+        guide_header.addWidget(QLabel("HOW THE JOB ASSISTANT WORKS", objectName="sectionTitle"), 1)
         self.guide_button = ChevronToggleButton()
         self.guide_button.clicked.connect(self.toggle_guide)
         guide_header.addWidget(self.guide_button)
@@ -4235,9 +4413,9 @@ class TaskAssistantWindow(QMainWindow):
 
     def close_changelog(self):
         """Return to the tab that opened the release notes page."""
-        tab_name = getattr(self, "_tab_before_changelog", "Desk Assistant")
+        tab_name = getattr(self, "_tab_before_changelog", "Job Assistant")
         if tab_name not in self.tab_pages:
-            tab_name = "Desk Assistant"
+            tab_name = "Job Assistant"
         self.open_tab(tab_name)
 
     def close_pre_release_history(self):
@@ -4292,7 +4470,7 @@ class TaskAssistantWindow(QMainWindow):
         row.setContentsMargins(0, 7, 0, 8)
         row.setSpacing(7)
         self.tab_buttons = {}
-        for tab_name in ("Desk Assistant", "Autoclicker", "Macro Recorder"):
+        for tab_name in ("Job Assistant", "Autoclicker", "Macro Recorder"):
             object_name = "activeTab" if tab_name == active_tab else "tabButton"
             button = AnimatedButton(tab_name, objectName=object_name)
             button.setAccessibleName(f"Open {tab_name} tab")
@@ -4383,16 +4561,31 @@ class TaskAssistantWindow(QMainWindow):
         page = self._ensure_tab_page(tab_name)
         if tab_name == "Autoclicker":
             self._refresh_repeat_option_widths()
-        scroll = self.main_scroll if tab_name == "Desk Assistant" else self.tab_scrolls.get(tab_name)
+        scroll = self.main_scroll if tab_name == "Job Assistant" else self.tab_scrolls.get(tab_name)
         if scroll is not None:
             scroll.verticalScrollBar().setValue(0)
         self._switch_page(page)
         subtitle = {
-            "Desk Assistant": "Southwest Florida task handling",
+            "Job Assistant": "Southwest Florida task handling",
             "Autoclicker": "Configurable mouse clicking",
             "Macro Recorder": "Record and replay keyboard and mouse input",
         }.get(tab_name, tab_name)
         self._fade_header_subtitle(subtitle)
+
+    def _job_selection_changed(self, index):
+        if index >= 0:
+            self.job_summary.setText(self.job_combo.itemText(index))
+
+    def toggle_job_selector(self):
+        self.job_expanded = not self.job_expanded
+        self.job_toggle_button.set_expanded(self.job_expanded)
+        self._animate_card_content_visibility(
+            self.job_card,
+            self.job_body,
+            self.job_expanded,
+            self._job_animations,
+            lambda: self.job_expanded,
+        )
 
     def _reorder_autoclicker_sections(self, layout):
         """Keep developer controls below the run buttons and the log at the bottom."""
@@ -7261,19 +7454,35 @@ class TaskAssistantWindow(QMainWindow):
         self.setStyleSheet(rta_theme.stylesheet())
 
     def apply_theme(self, key):
-        """Switch to a theme preset, persist it and repaint the window live."""
-        key = rta_theme.set_current_theme(key)
-        if hasattr(self, "settings"):
-            self.settings.setValue("theme", key)
-        self._apply_styles()
-        for logo in self.header_logos:
-            logo._logo = rta_theme.themed_logo()
-        for dialog in self.findChildren(InWindowDialog):
-            dialog.apply_theme_styles()
-        self._refresh_log_theme()
-        for widget in self.findChildren(QWidget):
-            widget.update()
-        self.update()
+        """Switch to a theme preset, persist it and crossfade to the new look."""
+        overlay = None
+        if self.isVisible() and rta_theme.normalize_key(key) != rta_theme.current_theme().key:
+            overlay = self._hold_theme_snapshot()
+        try:
+            key = rta_theme.set_current_theme(key)
+            if hasattr(self, "settings"):
+                self.settings.setValue("theme", key)
+            self._apply_styles()
+            for logo in self.header_logos:
+                logo._logo = rta_theme.themed_logo()
+            for dialog in self.findChildren(InWindowDialog):
+                dialog.apply_theme_styles()
+            self._refresh_log_theme()
+            for widget in self.findChildren(QWidget):
+                widget.update()
+            self.update()
+        finally:
+            if overlay is not None:
+                overlay.release()
+
+    def _hold_theme_snapshot(self):
+        """Cover the window with its current frame while the theme restyles."""
+        overlay = getattr(self, "_theme_transition", None)
+        if overlay is None:
+            overlay = ThemeTransitionOverlay(self)
+            self._theme_transition = overlay
+        overlay.hold(self.grab())
+        return overlay
 
     def _refresh_log_theme(self):
         """Re-render the activity log so existing timestamps take the new colours."""
@@ -7325,7 +7534,7 @@ class TaskAssistantWindow(QMainWindow):
             button.clicked.connect(lambda _checked=False, k=theme.key: choose(k))
             grid.addWidget(button, index // 2, index % 2)
             buttons[theme.key] = button
-        # Keep Done reachable at the minimum window height, even on a resize.
+        # Keep Apply reachable at the minimum window height, even on a resize.
         previews = QWidget()
         previews.setLayout(grid)
         scroll = QScrollArea()
@@ -7344,7 +7553,7 @@ class TaskAssistantWindow(QMainWindow):
         cancel = AnimatedButton("Cancel", objectName="secondaryButton")
         cancel.clicked.connect(dialog.reject)
         actions.addWidget(cancel)
-        close = AnimatedButton("Done", objectName="confirmButton")
+        close = AnimatedButton("Apply", objectName="confirmButton")
         close.clicked.connect(dialog.accept)
         actions.addWidget(close)
         layout.addLayout(actions)
@@ -8131,7 +8340,7 @@ class TaskAssistantWindow(QMainWindow):
                     "Macro recording started from the activation shortcut."
                 )
             return
-        if self.active_tab_name != "Desk Assistant":
+        if self.active_tab_name != "Job Assistant":
             return
         thread = self.assistant.thread
         if thread and thread.is_alive():
@@ -8268,7 +8477,7 @@ class TaskAssistantWindow(QMainWindow):
     def _uptime_tab_name(self):
         tab = self.active_tab_name
         if tab not in self._program_active_seconds:
-            tab = "Desk Assistant"
+            tab = "Job Assistant"
         return tab
 
     def reset_uptime(self, tab_name=None):
@@ -8284,7 +8493,7 @@ class TaskAssistantWindow(QMainWindow):
         elapsed = max(0.0, now - self._uptime_last_sample)
         self._uptime_last_sample = now
         if self._scanner_is_active():
-            self._program_active_seconds["Desk Assistant"] += elapsed
+            self._program_active_seconds["Job Assistant"] += elapsed
         if getattr(self, "autoclicker_running", False):
             self._program_active_seconds["Autoclicker"] += elapsed
         if getattr(self, "macro_recording", False) or getattr(self, "macro_playing", False):
@@ -8295,12 +8504,12 @@ class TaskAssistantWindow(QMainWindow):
         now = time.monotonic() if now is None else now
         tab = self._uptime_tab_name()
         metric_names = {
-            "Desk Assistant": "Scanning",
+            "Job Assistant": "Scanning",
             "Autoclicker": "Clicking",
             "Macro Recorder": "Active",
         }
         tooltips = {
-            "Desk Assistant": (
+            "Job Assistant": (
                 "Total time task scanning has been running this session. Click to reset."
             ),
             "Autoclicker": (

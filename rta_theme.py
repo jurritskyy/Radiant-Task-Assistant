@@ -15,6 +15,7 @@ import sys
 from dataclasses import dataclass, fields
 from pathlib import Path
 
+import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage, QPixmap
 
@@ -555,6 +556,7 @@ QLabel#subtitle { color: [[subtitle]]; font-size: 11px; }
 QLabel#sessionUptime { color: [[muted_dim]]; font-size: 9px; font-weight: 600; }
 QLabel#statusBadge { color: [[text]]; background: [[well:145]]; border-radius: 17px; padding: 8px 12px; font-weight: 700; }
 QLabel#sectionTitle { color: [[section]]; font-size: 10px; font-weight: 700; }
+QLabel#wipBadge { color: [[heading]]; background: [[accent:40]]; border: 1px solid [[accent_border]]; border-radius: 7px; padding: 1px 6px; font-size: 9px; font-weight: 700; }
 QLabel#currentText { color: [[strong]]; font-size: 14px; }
 QLabel#strongText { color: [[strong]]; font-size: 13px; font-weight: 700; }
 QLabel#hotkeyValue { color: [[hotkey_text]]; background: [[well:145]]; border: 1px solid [[control_border:95]]; border-radius: 9px; padding: 6px 9px; font-size: 10px; font-weight: 700; }
@@ -612,15 +614,16 @@ QSpinBox#numberField::up-button, QSpinBox#numberField::down-button,
 QSpinBox#repeatCountField::up-button, QSpinBox#repeatCountField::down-button { subcontrol-origin: border; width: 36px; height: 17px; margin: 0; padding: 0; border: 0; background: transparent; }
 QSpinBox#numberField::up-arrow, QSpinBox#numberField::down-arrow,
 QSpinBox#repeatCountField::up-arrow, QSpinBox#repeatCountField::down-arrow { width: 0; height: 0; image: none; }
-QComboBox#mouseButtonCombo { color: [[text]]; background: [[well:190]]; border: 1px solid [[control_border:120]]; border-radius: 10px; padding: 4px 34px 4px 10px; selection-background-color: [[accent]]; }
-QComboBox#mouseButtonCombo:focus { border: 1px solid [[accent_border]]; }
-QComboBox#mouseButtonCombo::drop-down { subcontrol-origin: border; subcontrol-position: top right; width: 31px; border: 0; border-left: 1px solid [[control_border:85]]; border-top-right-radius: 9px; border-bottom-right-radius: 9px; background: [[arrow_bg]]; }
-QComboBox#mouseButtonCombo::drop-down:hover { background: [[combo_hover]]; }
-QComboBox#mouseButtonCombo::down-arrow { width: 0; height: 0; image: none; }
-QComboBox#mouseButtonCombo QAbstractItemView { color: [[text]]; background: [[combo_view_bg]]; border: 1px solid [[control_border:150]]; border-radius: 11px; padding: 5px; outline: 0; selection-background-color: transparent; }
-QComboBox#mouseButtonCombo QAbstractItemView::item { min-height: 34px; padding: 6px 10px; border-radius: 7px; color: [[combo_item_text]]; }
-QComboBox#mouseButtonCombo QAbstractItemView::item:hover { background: [[accent:85]]; }
-QComboBox#mouseButtonCombo QAbstractItemView::item:selected { background: [[accent]]; color: [[on_accent]]; }
+QComboBox#mouseButtonCombo, QComboBox#jobCombo { color: [[text]]; background: [[well:190]]; border: 1px solid [[control_border:120]]; border-radius: 10px; padding: 4px 34px 4px 10px; selection-background-color: [[accent]]; }
+QComboBox#mouseButtonCombo:focus, QComboBox#jobCombo:focus { border: 1px solid [[accent_border]]; }
+QComboBox#mouseButtonCombo::drop-down, QComboBox#jobCombo::drop-down { subcontrol-origin: border; subcontrol-position: top right; width: 31px; border: 0; border-left: 1px solid [[control_border:85]]; border-top-right-radius: 9px; border-bottom-right-radius: 9px; background: [[arrow_bg]]; }
+QComboBox#mouseButtonCombo::drop-down:hover, QComboBox#jobCombo::drop-down:hover { background: [[combo_hover]]; }
+QComboBox#mouseButtonCombo::down-arrow, QComboBox#jobCombo::down-arrow { width: 0; height: 0; image: none; }
+QComboBox#mouseButtonCombo QAbstractItemView, QComboBox#jobCombo QAbstractItemView { color: [[text]]; background: [[combo_view_bg]]; border: 1px solid [[control_border:150]]; border-radius: 11px; padding: 5px; outline: 0; selection-background-color: transparent; }
+QComboBox#mouseButtonCombo QAbstractItemView::item, QComboBox#jobCombo QAbstractItemView::item { min-height: 34px; padding: 6px 10px; border-radius: 7px; color: [[combo_item_text]]; }
+QComboBox#mouseButtonCombo QAbstractItemView::item:hover, QComboBox#jobCombo QAbstractItemView::item:hover { background: [[accent:85]]; }
+QComboBox#mouseButtonCombo QAbstractItemView::item:selected, QComboBox#jobCombo QAbstractItemView::item:selected { background: [[accent]]; color: [[on_accent]]; }
+QComboBox#jobCombo QAbstractItemView::item:disabled { color: [[disabled_text]]; }
 QFrame#repeatModePill { background: transparent; border: 0; border-radius: 14px; }
 QFrame#repeatOptionCard { background: [[well:50]]; border: 1px solid [[control_border:75]]; border-radius: 12px; }
 QFrame#repeatOptionCard[selected="true"] { background: [[accent:35]]; border-color: [[accent]]; }
@@ -685,10 +688,27 @@ def dialog_stylesheet(extra="", theme=None):
 # ---------------------------------------------------------------------------
 
 _LOGO_CACHE = {}
+_SCALED_LOGO = None
 
 
 def _app_root():
     return Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+
+
+def _scaled_logo_source():
+    """Load and downscale the logo once so every theme reuses it."""
+    global _SCALED_LOGO
+    if _SCALED_LOGO is None:
+        source = QImage(str(_app_root() / "assets" / "RTA-transparent.png"))
+        if source.isNull():
+            _SCALED_LOGO = QImage()
+        else:
+            _SCALED_LOGO = source.scaled(
+                160, 160,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+    return _SCALED_LOGO
 
 
 def _tint_logo(image, dark, mid, light):
@@ -696,39 +716,44 @@ def _tint_logo(image, dark, mid, light):
 
     The source art carries its shading in its own luminance, so each pixel is
     mapped through a three-stop ramp (dark, mid, light) at the same relative
-    brightness. Alpha is preserved.
+    brightness. Alpha is preserved. Vectorised through numpy; the old
+    per-pixel QColor loop took ~300 ms on first view of each theme.
     """
     image = image.convertToFormat(QImage.Format.Format_ARGB32)
     width, height = image.width(), image.height()
-    samples = []
-    low, high = 255.0, 0.0
-    for y in range(height):
-        for x in range(width):
-            color = image.pixelColor(x, y)
-            alpha = color.alpha()
-            if alpha == 0:
-                continue
-            luminance = 0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue()
-            samples.append((x, y, alpha, luminance))
-            if luminance < low:
-                low = luminance
-            if luminance > high:
-                high = luminance
-    span = max(1.0, high - low)
-    dark_rgb, mid_rgb, light_rgb = _rgb(dark), _rgb(mid), _rgb(light)
-
-    def ramp(amount):
-        if amount < 0.5:
-            a, b, t = dark_rgb, mid_rgb, amount * 2.0
-        else:
-            a, b, t = mid_rgb, light_rgb, (amount - 0.5) * 2.0
-        return tuple(round(p + (q - p) * t) for p, q in zip(a, b))
-
     result = QImage(width, height, QImage.Format.Format_ARGB32)
     result.fill(Qt.GlobalColor.transparent)
-    for x, y, alpha, luminance in samples:
-        red, green, blue = ramp((luminance - low) / span)
-        result.setPixelColor(x, y, QColor(red, green, blue, alpha))
+    if width <= 0 or height <= 0:
+        return result
+    raw = np.frombuffer(image.constBits(), dtype=np.uint8).reshape(height, width, 4)
+    blue = raw[..., 0].astype(np.float64)
+    green = raw[..., 1].astype(np.float64)
+    red = raw[..., 2].astype(np.float64)
+    alpha = raw[..., 3]
+    visible = alpha > 0
+    if not visible.any():
+        return result
+    luminance = 0.299 * red + 0.587 * green + 0.114 * blue
+    visible_lum = luminance[visible]
+    low = float(visible_lum.min())
+    high = float(visible_lum.max())
+    span = max(1.0, high - low)
+    amount = ((luminance - low) / span)[..., None]
+    dark_rgb = np.array(_rgb(dark), dtype=np.float64)
+    mid_rgb = np.array(_rgb(mid), dtype=np.float64)
+    light_rgb = np.array(_rgb(light), dtype=np.float64)
+    lower = amount < 0.5
+    start = np.where(lower, dark_rgb, mid_rgb)
+    end = np.where(lower, mid_rgb, light_rgb)
+    progress = np.where(lower, amount * 2.0, (amount - 0.5) * 2.0)
+    colors = np.rint(start + (end - start) * progress).astype(np.uint8)
+    colors[~visible] = 0
+    pixels = np.frombuffer(result.bits(), dtype=np.uint8).reshape(height, width, 4)
+    # Format_ARGB32 is laid out blue, green, red, alpha in memory here.
+    pixels[..., 0] = colors[..., 2]
+    pixels[..., 1] = colors[..., 1]
+    pixels[..., 2] = colors[..., 0]
+    pixels[..., 3] = np.where(visible, alpha, 0)
     return result
 
 
@@ -738,19 +763,16 @@ def themed_logo(theme=None):
     cached = _LOGO_CACHE.get(theme.key)
     if cached is not None:
         return cached
-    source = QImage(str(_app_root() / "assets" / "RTA-transparent.png"))
-    if source.isNull():
-        pixmap = QPixmap()
-    elif not theme.logo_tint:
-        pixmap = QPixmap.fromImage(source)
+    if not theme.logo_tint:
+        source = QImage(str(_app_root() / "assets" / "RTA-transparent.png"))
+        pixmap = QPixmap.fromImage(source) if not source.isNull() else QPixmap()
     else:
-        scaled = source.scaled(
-            160, 160,
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        pixmap = QPixmap.fromImage(
-            _tint_logo(scaled, theme.logo_dark, theme.logo_tint, theme.logo_light)
-        )
+        scaled = _scaled_logo_source()
+        if scaled.isNull():
+            pixmap = QPixmap()
+        else:
+            pixmap = QPixmap.fromImage(
+                _tint_logo(scaled, theme.logo_dark, theme.logo_tint, theme.logo_light)
+            )
     _LOGO_CACHE[theme.key] = pixmap
     return pixmap
